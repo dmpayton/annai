@@ -179,3 +179,9 @@ def test_build_real_ffmpeg(tmp_path):
          "-of", "default=nw=1:nk=1", str(out)],
         check=True, capture_output=True, text=True)
     assert float(probe.stdout) == pytest.approx(1.6, abs=0.1)
+
+
+@pytest.mark.parametrize("value", ["0", "0M", "-1", "-5K"])
+def test_parse_size_rejects_non_positive(value):
+    with pytest.raises(ValueError, match=f"invalid size '{value}'"):
+        parse_size(value)

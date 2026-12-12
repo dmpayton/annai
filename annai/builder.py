@@ -19,8 +19,12 @@ def parse_size(value: str) -> int:
     v = value.strip().upper()
     try:
         if v and v[-1] in _UNITS:
-            return int(float(v[:-1]) * _UNITS[v[-1]])
-        return int(v)
+            size = int(float(v[:-1]) * _UNITS[v[-1]])
+        else:
+            size = int(v)
+        if size <= 0:
+            raise ValueError
+        return size
     except ValueError:
         raise ValueError(
             f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes"

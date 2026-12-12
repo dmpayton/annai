@@ -16,6 +16,12 @@ VERBS = (
 RESERVED_SCENES = ("_intro", "_outro")
 DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
+_SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur")
+SITE_KEYS = {
+    "base_url": None, "blur": None,
+    "auth": ("hook",), "browser": ("executable",), "style": ("caption_font", "accent", "logo"),
+}
 
 
 class ScenarioError(Exception):
@@ -34,7 +40,11 @@ class Locator(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _bare_string_is_css(cls, data: Any) -> Any:
-        return {"css": data} if isinstance(data, str) else data
+        if isinstance(data, str):
+            if not data.strip():
+                raise ValueError("empty locator")
+            return {"css": data}
+        return data
 
     @model_validator(mode="after")
     def _one_strategy(self) -> "Locator":
@@ -130,7 +140,7 @@ def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
         return {
             "from": _locator(value["from"], "drag.from"),
             "to": _locator(value["to"], "drag.to"),
-            "within": _locator(value["within"], "drag.within") if value.get("within") else None,
+            "within": _locator(value["within"], "drag.within") if "within" in value else None,
         }
     if verb == "run":
         if not isinstance(value, str) or not value:
@@ -214,14 +224,22 @@ def _fmt_validation(exc: ValidationError) -> str:
     )
 
 
+def _reject_unknown(data: dict, allowed, what: str, prefix: str = "") -> None:
+    unknown = [str(k) for k in data if k not in allowed]
+    if unknown:
+        raise ScenarioError(f"{what}: unknown key {prefix + sorted(unknown)[0]!r}")
+
+
 def load_site(path: Path) -> Site:
     data = _read_yaml(path, "site file")
     base = path.parent
+    _reject_unknown(data, SITE_KEYS, f"site file {path}")
     sections = {}
     for key in ("auth", "browser", "style"):
         sections[key] = data.get(key) or {}
         if not isinstance(sections[key], dict):
             raise ScenarioError(f"site file {path}: {key!r} must be a mapping")
+        _reject_unknown(sections[key], SITE_KEYS[key], f"site file {path}", f"{key}.")
     auth, browser, style = sections["auth"], sections["browser"], sections["style"]
     try:
         return Site(
@@ -243,7 +261,12 @@ def _parse_viewport(value: Any) -> tuple[int, int]:
     match = re.fullmatch(r"\s*(\d+)\s*x\s*(\d+)\s*", str(value))
     if not match:
         raise ScenarioError(f"viewport: expected WIDTHxHEIGHT, got {value!r}")
-    return int(match.group(1)), int(match.group(2))
+    width, height = int(match.group(1)), int(match.group(2))
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise ScenarioError(
+            f"viewport: width and height must be positive even numbers (H.264 yuv420p), "
+            f"got {width}x{height}")
+    return width, height
 
 
 def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
@@ -282,6 +305,7 @@ def load_scenario(path: Path) -> Scenario:
     path = Path(path).resolve()
     root = path.parent
     data = _read_yaml(path, "scenario")
+    _reject_unknown(data, SCENARIO_KEYS, f"scenario {path}")
     site_name = data.get("site")
     if not site_name:
         raise ScenarioError("missing key 'site'")
@@ -291,6 +315,11 @@ def load_scenario(path: Path) -> Scenario:
         raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
     scenes = {}
     for name, raw in raw_scenes.items():
+        name = str(name)
+        if not _SCENE_NAME.fullmatch(name):
+            raise ScenarioError(
+                f"scene {name!r}: invalid name (letters, digits, '_', '.', '-'; "
+                "must not start with '.' or '-')")
         if name in RESERVED_SCENES:
             raise ScenarioError(f"scene {name!r}: name is reserved")
         scenes[name] = _parse_scene(name, raw, root)

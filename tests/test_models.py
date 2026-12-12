@@ -164,3 +164,58 @@ def test_site_sections_must_be_mappings(tmp_path, key):
     (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: http://x\n{key}: nope\n")
     with pytest.raises(ScenarioError, match=key):
         load_scenario(path)
+
+
+def test_unknown_scenario_key_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, blurr=[".x"])
+    with pytest.raises(ScenarioError, match=r"t\.yaml.*unknown key 'blurr'"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("extra, key", [
+    ("blurr: ['.x']\n", "blurr"),
+    ("auth: {hook: a.py, token: x}\n", "auth.token"),
+    ("browser: {exe: /x}\n", "browser.exe"),
+    ("style: {colour: red}\n", "style.colour"),
+])
+def test_unknown_site_key_rejected(tmp_path, extra, key):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: http://x\n{extra}")
+    with pytest.raises(ScenarioError, match=rf"demo\.yaml.*unknown key '{key}'"):
+        load_scenario(path)
+
+
+def test_known_site_keys_accepted(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, title="T", blur=[],
+                         viewport="640x360", intro={"card": "I"}, outro={"card": "O"})
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        "base_url: http://x\nauth: {hook: a.py}\nbrowser: {executable: /c}\n"
+        "style: {caption_font: Inter, accent: red, logo: l.svg}\nblur: []\n")
+    assert load_scenario(path).site.style.accent == "red"
+
+
+@pytest.mark.parametrize("name", [".hidden", "a/b", "-x", "a b", ""])
+def test_bad_scene_name_rejected(tmp_path, name):
+    path = make_scenario(tmp_path, {name: {"still": "a.png"}})
+    with pytest.raises(ScenarioError, match="scene .*name"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("name", ["a", "_x", "a.b-c_1", "1st"])
+def test_good_scene_names_accepted(tmp_path, name):
+    assert name in load_scenario(make_scenario(tmp_path, {name: {"still": "a.png"}})).scenes
+
+
+@pytest.mark.parametrize("viewport", ["0x360", "640x0", "641x360", "640x361"])
+def test_bad_viewport_rejected(tmp_path, viewport):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, viewport=viewport)
+    with pytest.raises(ScenarioError, match="viewport"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("within", [{}, None, ""])
+def test_drag_empty_within_rejected(tmp_path, within):
+    path = make_scenario(tmp_path, {"s": {"steps": [
+        {"drag": {"from": "a", "to": "b", "within": within}}]}})
+    with pytest.raises(ScenarioError, match="'s', step 1.*drag.within"):
+        load_scenario(path)
