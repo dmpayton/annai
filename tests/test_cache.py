@@ -422,3 +422,29 @@ def test_status_card_text_and_still_edits_are_rebuild(tmp_path):
     assert status(edited) == {"_intro": "rebuild", "a": "ok", "s": "ok", "_outro": "ok"}
     (tmp_path / "x.png").write_bytes(b"2")
     assert status(sc) == {"_intro": "ok", "a": "ok", "s": "rebuild", "_outro": "ok"}
+
+
+def test_sidecar_and_manifest_writes_are_atomic(tmp_path, monkeypatch):
+    import annai.cache as cache
+    sc = build(tmp_path)
+    take(sc, "a"), built(sc)
+    side_before = sidecar_path(sc, "a").read_text()
+    manifest_before = manifest_path(sc).read_text()
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cache.os, "replace", fail)
+    for write in (lambda: write_sidecar(sc, "a", fingerprint="f"),
+                  lambda: write_manifest(sc, {"a": {}})):
+        try:
+            write()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("expected OSError")
+    assert sidecar_path(sc, "a").read_text() == side_before
+    assert manifest_path(sc).read_text() == manifest_before
+    leftovers = [p.name for d in (clip_dir(sc), manifest_path(sc).parent) for p in d.iterdir()
+                 if p.name.endswith(".part")]
+    assert leftovers == []

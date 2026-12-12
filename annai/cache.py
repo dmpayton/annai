@@ -176,9 +176,19 @@ def write_sidecar(sc: Scenario, scene: str, *, fingerprint: str) -> None:
         "take": uuid.uuid4().hex,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
-    path = sidecar_path(sc, scene)
+    _write_json(sidecar_path(sc, scene), data)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    """Write via a ``.part`` file and ``os.replace``: readers see the old file or the new
+    one, never a torn write; a failed write leaves no ``.part`` behind."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
+    part = path.with_name(f".{path.name}.part")
+    try:
+        part.write_text(json.dumps(data, indent=2))
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict | None:
@@ -212,11 +222,7 @@ def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
     ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap."""
     data = {"built_at": datetime.now(timezone.utc).isoformat(), "max_size": max_size,
             "scenes": entries}
-    path = manifest_path(sc)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.part")
-    part.write_text(json.dumps(data, indent=2))
-    os.replace(part, path)
+    _write_json(manifest_path(sc), data)
 
 
 def read_manifest(sc: Scenario) -> dict | None:
