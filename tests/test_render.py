@@ -112,6 +112,17 @@ def test_key_changes_with_inputs():
     assert len(keys) == 7
 
 
+def test_key_changes_with_blur_radius(monkeypatch):
+    before = job(blur=(".s",)).key
+    monkeypatch.setattr(render, "BLUR_PX", render.BLUR_PX + 3)
+    assert job(blur=(".s",)).key != before
+    # no blur: radius is irrelevant
+    monkeypatch.setattr(render, "BLUR_PX", 9)
+    nb = job().key
+    monkeypatch.setattr(render, "BLUR_PX", 20)
+    assert job().key == nb
+
+
 def test_key_uses_file_bytes(tmp_path):
     f = tmp_path / "p.html"
     f.write_text("<p>1</p>")
@@ -218,3 +229,15 @@ def test_blur_reduces_variance(tmp_path, chromium):
         return a.var()
 
     assert variance(out[blurred]) < variance(out[plain]) * 0.6
+
+
+@pytest.mark.browser
+def test_missing_element_fails_fast(tmp_path, chromium):
+    import time
+    j = RenderJob(html="<p>x</p>", file=None, viewport=VIEWPORT, element="#nope", transparent=True)
+    t = time.monotonic()
+    with pytest.raises(render.RenderError, match="#nope") as ei:
+        render_all([j], tmp_path, chromium)
+    assert time.monotonic() - t < 15
+    assert str(ei.value).count("Chromium render failed") == 1
+    assert not list(tmp_path.glob("*.part")) and not list(tmp_path.glob("*.png"))

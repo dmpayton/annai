@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from annai.cache import clip_dir
@@ -21,6 +22,7 @@ DEFAULT_FONT = '"Inter", "Helvetica Neue", Arial, sans-serif'
 CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
 BLUR_PX = 9
+ELEMENT_TIMEOUT_MS = 5000
 # Colours go into a CSS declaration: allow hex, names and rgb()/hsl() forms only.
 _SAFE_COLOR = re.compile(r"^[#\w\s.,%()/+-]+$")
 _SAFE_FONT = re.compile(r"^[\w\s\"',.-]+$")
@@ -103,6 +105,9 @@ def render_dir(sc: Scenario) -> Path:
 
 @dataclass(frozen=True)
 class RenderJob:
+    """One PNG to render. For file jobs the key hashes only the HTML file's bytes,
+    not any assets (images, CSS, scripts) it links to."""
+
     html: str | None
     file: Path | None
     viewport: tuple[int, int]
@@ -131,6 +136,8 @@ class RenderJob:
         part(f"{self.viewport[0]}x{self.viewport[1]}".encode())
         part((self.element or "").encode())
         part(b"T" if self.transparent else b"F")
+        if self.blur:
+            part(f"blur:{BLUR_PX}".encode())
         for sel in self.blur:
             part(sel.encode())
         for asset in sorted(ASSETS.glob("*.html")):
@@ -146,11 +153,18 @@ def _shoot(page, job: RenderJob, target: Path) -> None:
         page.goto(job.file.as_uri())  # type: ignore[union-attr]
     if job.blur:
         css = "".join(f"{sel}{{filter:blur({BLUR_PX}px) !important}}\n" for sel in job.blur if sel.strip())
-        page.add_style_tag(content=css)
+        try:
+            page.add_style_tag(content=css)
+        except Exception as exc:
+            raise RenderError(f"bad blur selector in {list(job.blur)!r}: {exc}") from exc
     part = target.with_name(target.name + ".part")
     try:
         if job.element:
-            page.locator(job.element).screenshot(path=str(part), omit_background=job.transparent, type="png")
+            try:
+                page.locator(job.element).screenshot(
+                    path=str(part), omit_background=job.transparent, type="png", timeout=ELEMENT_TIMEOUT_MS)
+            except PlaywrightTimeoutError as exc:
+                raise RenderError(f"element {job.element!r} not found or not visible") from exc
         else:
             page.screenshot(path=str(part), omit_background=job.transparent, type="png")
         os.replace(part, target)
@@ -178,8 +192,6 @@ def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -
                     _shoot(page, job, paths[job])
             finally:
                 browser.close()
-    except RenderError:
-        raise
     except Exception as exc:
         raise RenderError(f"Chromium render failed: {exc}") from exc
     return paths
