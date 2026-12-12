@@ -32,6 +32,20 @@ def _json(value) -> bytes:
     return json.dumps(value, sort_keys=True, default=str).encode()
 
 
+def _portable(value, root: Path):
+    """Replace Paths under root with root-relative strings, recursively."""
+    if isinstance(value, Path):
+        try:
+            return value.relative_to(root).as_posix()
+        except ValueError:
+            return str(value)
+    if isinstance(value, dict):
+        return {k: _portable(v, root) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_portable(v, root) for v in value]
+    return value
+
+
 def _file_bytes(path: Path | None) -> bytes:
     if path is None:
         return b""
@@ -58,12 +72,15 @@ def fingerprint(sc: Scenario, scene: str) -> str:
     else:
         body = sc.scenes[scene]
     parts = [
-        _json(body.model_dump(mode="json") if body else None),
+        _json(_portable(body.model_dump() if body else None, sc.root)),
         _json(list(sc.viewport)),
-        _json(sc.site.style.model_dump(mode="json")),
+        _json(_portable(sc.site.style.model_dump(), sc.root)),
     ]
     if scene not in ("_intro", "_outro"):
-        parts += [_json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur)]
+        parts += [
+            _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
+            _json(_portable(sc.site.auth_hook, sc.root)),
+        ]
     h = hashlib.sha256()
     for part in parts:
         h.update(hashlib.sha256(part).digest())

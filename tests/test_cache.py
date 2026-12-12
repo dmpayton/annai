@@ -1,3 +1,5 @@
+import shutil
+
 import yaml
 
 from annai.cache import (
@@ -82,8 +84,9 @@ def test_fingerprint_cards(tmp_path):
     assert fingerprint(make("Other"), "_outro") == fingerprint(make(), "_outro")
     logo.write_text("<svg id='2'/>")
     assert fingerprint(make(), "_intro") != base
+    edited = fingerprint(make(), "_intro")
     logo.unlink()
-    fingerprint(make(), "_intro")  # missing logo must not crash
+    assert fingerprint(make(), "_intro") != edited  # missing logo must not crash
 
 
 def test_sidecar_roundtrip(tmp_path):
@@ -116,3 +119,43 @@ def test_status_sidecar_without_clip_is_missing(tmp_path):
     clip_dir(sc).mkdir(parents=True)
     write_sidecar(sc, "a", trim_start=0, duration=1)
     assert status(sc)["a"] == "missing"
+
+
+def test_fingerprint_tracks_auth_hook(tmp_path):
+    (tmp_path / "sites").mkdir()
+    hook = tmp_path / "sites" / "auth.py"
+    hook.write_text("def cookies(ctx): return []\n")
+    site = "base_url: http://x\nauth:\n  hook: auth.py\n"
+    before = fingerprint(build(tmp_path, site=site), "a")
+    hook.write_text("def cookies(ctx): return [1]\n")
+    assert fingerprint(build(tmp_path, site=site), "a") != before
+
+
+def test_status_stale_when_run_file_edited(tmp_path):
+    (tmp_path / "r.py").write_text("def step(page, ctx): pass\n")
+    sc = build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})
+    clip_dir(sc).mkdir(parents=True)
+    clip_path(sc, "a").write_bytes(b"x")
+    write_sidecar(sc, "a", trim_start=0, duration=1)
+    assert status(sc) == {"a": "ok"}
+    (tmp_path / "r.py").write_text("def step(page, ctx): print(1)\n")
+    assert status(build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})) == {"a": "stale"}
+
+
+def test_fingerprint_independent_of_project_location(tmp_path):
+    scenes = {"a": {"setup": "s.py", "still": None, "steps": [{"run": "r.py"}]}}
+    scenes["a"].pop("still")
+    site = "base_url: http://x\nauth:\n  hook: auth.py\nstyle:\n  logo: logo.svg\n"
+    first = tmp_path / "one"
+    first.mkdir()
+    (first / "sites").mkdir()
+    for name in ("s.py", "r.py"):
+        (first / name).write_text("x\n")
+    (first / "sites" / "auth.py").write_text("y\n")
+    (first / "sites" / "logo.svg").write_text("<svg/>")
+    a = build(first, scenes, site=site, intro={"card": "T"})
+    second = tmp_path / "two" / "deeper"
+    shutil.copytree(first, second)
+    b = build(second, scenes, site=site, intro={"card": "T"})
+    for name in ("a", "_intro"):
+        assert fingerprint(a, name) == fingerprint(b, name)
