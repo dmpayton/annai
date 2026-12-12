@@ -9,9 +9,12 @@ import pytest
 import yaml
 
 from annai import recorder
-from annai.cache import clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path
+from annai.cache import (
+    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, timeline_path,
+)
 from annai.models import load_scenario
 from annai.recorder import RecordError, record_scene
+from annai.timeline import load_timeline
 
 pytestmark = pytest.mark.browser
 SITE = Path(__file__).parent / "fixtures" / "site"
@@ -43,22 +46,31 @@ def other_origin():
     server.shutdown()
 
 
-# A `run` hook asserting the overlay is revealed and shows `expected` as caption.
-CHECK_OVERLAY = """
+# A `run` hook asserting the page is clean: no annai globals, no annai elements
+# besides the blur <style>, and `.secret` (if present) blurred. ORIGIN: the page's origin.
+CHECK_CLEAN = """
 def step(page, ctx):
-    state = page.evaluate('''() => ({
-        cover: getComputedStyle(document.getElementById('annai-cover')).opacity,
-        caption: document.getElementById('annai-caption').textContent,
-        shown: getComputedStyle(document.getElementById('annai-caption')).display,
-        url: location.href})''')
-    assert state['cover'] == '0', state
-    assert state['caption'] == EXPECTED and state['shown'] == 'block', state
+    state = page.evaluate('''() => {
+        const s = document.querySelector('.secret');
+        return {
+            annai: typeof window.annai,
+            ids: [...document.querySelectorAll('[id^=annai]')].map(e => e.id),
+            secret: s ? getComputedStyle(s).filter : null,
+            modal: s ? !!s.closest('dialog:modal') : null,
+            url: location.href,
+        };
+    }''')
+    assert state['annai'] == 'undefined', state
+    assert state['ids'] == ['annai-blur'], state
     assert state['url'].startswith(ORIGIN), state
+    if SECRET:
+        assert 'blur' in (state['secret'] or ''), state
+        assert state['modal'], state
 """
 
 
-def check_overlay(expected, origin):
-    return f"EXPECTED = {expected!r}\nORIGIN = {origin!r}\n{CHECK_OVERLAY}"
+def check_clean(origin, secret=False):
+    return f"ORIGIN = {origin!r}\nSECRET = {secret!r}\n{CHECK_CLEAN}"
 
 
 def mean_luma(png):
@@ -103,6 +115,74 @@ def test_two_step_scene_records_clip_and_sidecar(tmp_path, base_url):
     assert side["duration"] > side["trim_start"]
     assert side["fingerprint"] == fingerprint(sc, "home")
     assert not fail_path(sc, "home").exists()
+    tl = load_timeline(timeline_path(sc, "home"))
+    assert tl.start == side["trim_start"]
+    assert tl.end > tl.start
+
+
+def test_timeline_logs_steps_cursor_and_click(tmp_path, base_url):
+    (tmp_path / "box.py").write_text(
+        "import json\nfrom pathlib import Path\n"
+        "def step(page, ctx):\n"
+        "    b = page.locator('.button').bounding_box()\n"
+        "    Path(__file__).with_name('box.json').write_text(json.dumps(b))\n")
+    sc = make(tmp_path, base_url, {"home": {"start": "/index.html", "steps": [
+        {"hover": {"css": ".item", "nth": "50%"}},
+        {"click": ".button"},
+        {"run": "box.py"},
+    ]}})
+    record_scene(sc, "home")
+    tl = load_timeline(timeline_path(sc, "home"))
+    assert [i for i, _ in tl.steps] == [1, 2, 3]
+    assert tl.start <= tl.steps[0][1] < tl.steps[1][1] < tl.steps[2][1] < tl.end
+    box = json.loads((tmp_path / "box.json").read_text())
+    cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    assert len(tl.clicks) == 1
+    t, x, y = tl.clicks[0]
+    assert abs(x - cx) <= 2 and abs(y - cy) <= 2
+    _, x, y = tl.cursor[-1]
+    assert abs(x - cx) <= 2 and abs(y - cy) <= 2
+    assert tl.steps[1][1] < t < tl.steps[2][1]
+    # the first glide starts from the viewport centre
+    assert tl.cursor[0][1:] == (320, 180)
+
+
+def test_highlight_follows_scroll_and_clear_ends_it(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"x": {"start": "/long.html", "steps": [
+        {"highlight": "#target"},
+        {"scroll": 400},
+        {"highlight": ""},
+        {"hold": "0.5s"},
+    ]}})
+    record_scene(sc, "x")
+    tl = load_timeline(timeline_path(sc, "x"))
+    assert len(tl.highlights) == 1
+    ring = tl.highlights[0]
+    ys = [b[2] for b in ring.boxes]
+    assert abs((ys[0] - ys[-1]) - 400) <= 5, ys
+    assert len(ring.boxes) > 10  # sampled during the smooth scroll
+    t3 = dict(tl.steps)[3]
+    assert abs(ring.until - t3) <= 0.05, (ring.until, t3)
+
+
+def test_calibration_click_matches_video(tmp_path, base_url):
+    """Review Focus 3: a page-side change caused by a logged click shows in the
+    video within two frames (80 ms) of the logged time."""
+    from moviepy import VideoFileClip
+    sc = make(tmp_path, base_url, {"x": {"start": "/flash.html", "steps": [
+        {"click": "#b"}, {"hold": "0.5s"},
+    ]}})
+    record_scene(sc, "x")
+    tl = load_timeline(timeline_path(sc, "x"))
+    (t, _, _), = tl.clicks
+    clip = VideoFileClip(str(clip_path(sc, "x")), audio=False)
+    try:
+        assert clip.get_frame(t - 0.3).mean() > 200  # white before the click
+        dark = next(ft for ft, frame in clip.iter_frames(with_times=True) if frame.mean() < 50)
+    finally:
+        clip.close()
+    print(f"calibration: click logged {t:.3f}, first dark frame {dark:.3f}, diff {dark - t:+.3f}")
+    assert abs(dark - t) <= 0.08, (t, dark)
 
 
 def test_failing_step_keeps_previous_clip(tmp_path, base_url):
@@ -114,6 +194,7 @@ def test_failing_step_keeps_previous_clip(tmp_path, base_url):
     clip.parent.mkdir(parents=True)
     clip.write_bytes(b"previous good clip")
     sidecar_path(sc, "bad").write_text('{"fingerprint": "old"}')
+    timeline_path(sc, "bad").write_text('{"version": 1}')
     with pytest.raises(RecordError) as info:
         record_scene(sc, "bad")
     err = info.value
@@ -122,7 +203,9 @@ def test_failing_step_keeps_previous_clip(tmp_path, base_url):
     assert fail_path(sc, "bad").stat().st_size > 0
     assert clip.read_bytes() == b"previous good clip"
     assert sidecar_path(sc, "bad").read_text() == '{"fingerprint": "old"}'
-    assert sorted(p.name for p in clip_dir(sc).iterdir()) == ["bad.fail.png", "bad.json", "bad.webm"]
+    assert timeline_path(sc, "bad").read_text() == '{"version": 1}'
+    assert sorted(p.name for p in clip_dir(sc).iterdir()) == [
+        "bad.fail.png", "bad.json", "bad.timeline.json", "bad.webm"]
 
 
 def test_setup_failure_is_step_zero(tmp_path, base_url):
@@ -133,32 +216,35 @@ def test_setup_failure_is_step_zero(tmp_path, base_url):
         record_scene(sc, "x")
     assert info.value.step_index == 0
     assert not clip_path(sc, "x").exists()
-    # The fail screenshot shows the page (blank, so white), not the black fade cover.
+    # The fail screenshot shows the page as it is (blank, so white).
     assert mean_luma(fail_path(sc, "x")) > 200
 
 
-def test_caption_on_first_go_without_start(tmp_path, base_url):
-    (tmp_path / "check.py").write_text(check_overlay("First", base_url))
+def test_first_go_marks_start_without_start_page(tmp_path, base_url):
+    (tmp_path / "check.py").write_text(check_clean(base_url))
     sc = make(tmp_path, base_url, {"x": {"steps": [
         {"go": "/index.html", "caption": "First"},
         {"run": "check.py"},
-    ]}})
+    ]}}, blur=[".item"])
     record_scene(sc, "x")
-    assert read_sidecar(sc, "x")["trim_start"] > 0
+    tl = load_timeline(timeline_path(sc, "x"))
+    assert tl.start > 0 and tl.start >= tl.steps[0][1]
+    assert tl.captions == []  # step captions come from the scenario at build time
 
 
-def test_cross_origin_click_re_reveals(tmp_path, base_url, other_origin):
+def test_blur_on_second_origin_inside_modal_dialog(tmp_path, base_url, other_origin):
     (tmp_path / "link.py").write_text(
         "def step(page, ctx):\n"
         "    page.evaluate('''u => { const a = document.createElement('a');\n"
         "        a.id = 'xo'; a.href = u; a.textContent = 'elsewhere';\n"
-        f"        document.body.prepend(a); }}''', {other_origin + '/form.html'!r})\n")
-    (tmp_path / "check.py").write_text(check_overlay("Cross", other_origin))
+        f"        document.body.prepend(a); }}''', {other_origin + '/dialog.html'!r})\n")
+    (tmp_path / "check.py").write_text(check_clean(other_origin, secret=True))
     sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "steps": [
-        {"run": "link.py", "caption": "Cross"},
+        {"run": "link.py"},
         {"click": "#xo"},
+        {"wait_for": ".secret"},
         {"run": "check.py"},
-    ]}})
+    ]}}, site_extra="blur: ['.secret']\n")
     record_scene(sc, "x")
 
 
@@ -236,7 +322,7 @@ def test_highlight_scrolls_target_clear_of_caption_bar(tmp_path, base_url):
         "    r = page.evaluate('() => { const r = (' + RECT + ')(); "
         "return {top: r.top, bottom: r.bottom, vh: innerHeight}; }')\n"
         "    assert r['top'] >= 0 and r['bottom'] <= r['vh'] - CAPTION_CLEARANCE, r\n"
-        "    assert page.locator('#annai-ring').is_visible()\n")
+        "    assert ctx.log.highlight_open\n")
     sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "steps": [
         {"caption": "A caption"},
         {"run": "park.py"},
@@ -246,40 +332,27 @@ def test_highlight_scrolls_target_clear_of_caption_bar(tmp_path, base_url):
     record_scene(sc, "x")
 
 
-def test_setup_navigation_is_not_filmed(tmp_path, base_url, monkeypatch):
+def test_setup_is_not_filmed(tmp_path, base_url):
     (tmp_path / "setup.py").write_text(
+        "from pathlib import Path\n"
         "def setup(ctx):\n"
         "    ctx.go('/form.html')\n"
+        "    Path(__file__).with_name('nav.txt').write_text(str(ctx.log.now()))\n"
         "    ctx.caption('setup caption')\n"
+        "    ctx.highlight('#card2')\n"
         "    ctx.click('#card2')\n"
         "    ctx.hold(1)\n")
-    (tmp_path / "check.py").write_text(check_overlay("Real", base_url))
-    revealed = []
-    original = recorder.Ctx.reveal
-
-    def spy(self):
-        revealed.append(self.page.url)
-        return original(self)
-    monkeypatch.setattr(recorder.Ctx, "reveal", spy)
     sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "setup": "setup.py", "steps": [
-        {"caption": "Real"}, {"run": "check.py"}]}})
+        {"caption": "Real"}, {"hover": ".button"}]}})
     record_scene(sc, "x")
-    assert read_sidecar(sc, "x")["trim_start"] >= 1.0
-    assert revealed[0] == base_url + "/index.html"
-
-
-def test_setup_caption_does_not_leak(tmp_path, base_url):
-    (tmp_path / "setup.py").write_text(
-        "def setup(ctx):\n"
-        "    ctx.go('/index.html')\n"
-        "    ctx.caption('setup caption')\n")
-    (tmp_path / "check.py").write_text(
-        "def step(page, ctx):\n"
-        "    t = page.evaluate(\"document.getElementById('annai-caption').textContent\")\n"
-        "    assert t == '', t\n")
-    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "setup": "setup.py",
-                                         "steps": [{"run": "check.py"}]}})
-    record_scene(sc, "x")
+    tl = load_timeline(timeline_path(sc, "x"))
+    nav = float((tmp_path / "nav.txt").read_text())
+    assert not tl.start <= nav <= tl.end
+    assert tl.start >= nav + 1.0
+    assert tl.captions == [] and tl.highlights == []
+    assert [t < tl.start for t, _, _ in tl.clicks] == [True]
+    # the pointer carries over from setup
+    assert any(t < tl.start for t, _, _ in tl.cursor)
 
 
 def test_highlight_can_be_cleared(tmp_path, base_url):

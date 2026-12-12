@@ -171,3 +171,26 @@ def test_save_creates_parent_compact_and_cleans_part(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         save_timeline(tl, p)
     assert not (p.parent / ".s.timeline.json.part").exists()
+
+
+def test_shift_timeline_moves_every_time():
+    from annai.timeline import Highlight, shift_timeline
+    tl = Timeline(viewport=(640, 360), start=1.0, end=5.0, steps=[(1, 1.2)],
+                  captions=[(2.0, "a")], cursor=[(0.5, 1, 2), (1.5, 3, 4)],
+                  clicks=[(3.0, 5, 6)],
+                  highlights=[Highlight(boxes=[(2.5, 1, 2, 3, 4)], until=4.0)])
+    out = shift_timeline(tl, 0.3)
+    assert (out.start, out.end) == (0.7, 4.7)
+    assert out.steps == [(1, 0.9)] and out.captions == [(1.7, "a")]
+    assert out.cursor == [(0.2, 1, 2), (1.2, 3, 4)] and out.clicks == [(2.7, 5, 6)]
+    assert out.highlights[0].boxes == [(2.2, 1, 2, 3, 4)] and out.highlights[0].until == 3.7
+    assert shift_timeline(tl, 0.0) == tl
+
+
+def test_shift_timeline_keeps_start_in_the_clip():
+    from annai.timeline import shift_timeline
+    tl = Timeline(viewport=(640, 360), start=0.1, end=2.0, steps=[], captions=[],
+                  cursor=[(0.05, 1, 2)], clicks=[], highlights=[])
+    out = shift_timeline(tl, 0.4)
+    assert out.start == 0.0 and out.end == 1.6
+    assert out.cursor == [(-0.35, 1, 2)]  # before the clip: the build holds it at the cut

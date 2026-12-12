@@ -3,7 +3,8 @@ import shutil
 import yaml
 
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, status, write_sidecar,
+    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, status, timeline_path,
+    write_sidecar,
 )
 from annai.models import load_scenario
 
@@ -26,6 +27,7 @@ def test_paths(tmp_path):
     assert clip_path(sc, "a") == tmp_path / "clips" / "t" / "a.webm"
     assert sidecar_path(sc, "a") == tmp_path / "clips" / "t" / "a.json"
     assert fail_path(sc, "a") == tmp_path / "clips" / "t" / "a.fail.png"
+    assert timeline_path(sc, "a") == tmp_path / "clips" / "t" / "a.timeline.json"
 
 
 def test_fingerprint_stable_and_caption_sensitive(tmp_path):

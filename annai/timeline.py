@@ -9,6 +9,13 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 TIMELINE_VERSION = 1
+# Seconds added to ``begin()``'s t0, for a constant bias between logged times and
+# the video. The recorder measures where each clip's video starts (its first
+# frame; see recorder._VideoOrigin) and shifts the timeline to it. Measured with
+# that (calibration browser test, 15 runs, Chromium 1228): a page change caused by
+# a logged click shows in the video 0.000 to +0.025 s after the logged time, mean
+# +0.014 s -- under half a frame and within the frame quantisation, so no offset.
+VIDEO_OFFSET = 0.0
 
 Box = tuple[float, float, float, float]
 
@@ -50,6 +57,25 @@ def load_timeline(path: Path) -> Timeline | None:
     return tl if tl.version == TIMELINE_VERSION else None
 
 
+def shift_timeline(tl: Timeline, dt: float) -> Timeline:
+    """``tl`` with every time moved ``dt`` seconds earlier (``start`` not below 0)."""
+    if not dt:
+        return tl
+    r = lambda v: round(v - dt, 3)  # noqa: E731
+    return tl.model_copy(update={
+        "start": max(0.0, r(tl.start)),
+        "end": r(tl.end),
+        "steps": [(i, r(t)) for i, t in tl.steps],
+        "captions": [(r(t), s) for t, s in tl.captions],
+        "cursor": [(r(t), x, y) for t, x, y in tl.cursor],
+        "clicks": [(r(t), x, y) for t, x, y in tl.clicks],
+        "highlights": [
+            Highlight(boxes=[(r(t), *box) for t, *box in h.boxes], until=r(h.until))
+            for h in tl.highlights
+        ],
+    })
+
+
 def _finite(*values: float) -> None:
     if not all(math.isfinite(v) for v in values):
         raise ValueError(f"non-finite value in timeline event: {values}")
@@ -71,7 +97,7 @@ class TimelineLog:
         self._frozen = False
 
     def begin(self) -> None:
-        self._t0 = self._clock()
+        self._t0 = self._clock() + VIDEO_OFFSET
 
     def now(self) -> float:
         return round(self._clock() - self._t0, 3)

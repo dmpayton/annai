@@ -24,6 +24,10 @@ def sidecar_path(sc: Scenario, scene: str) -> Path:
     return clip_dir(sc) / f"{scene}.json"
 
 
+def timeline_path(sc: Scenario, scene: str) -> Path:
+    return clip_dir(sc) / f"{scene}.timeline.json"
+
+
 def fail_path(sc: Scenario, scene: str) -> Path:
     return clip_dir(sc) / f"{scene}.fail.png"
 
