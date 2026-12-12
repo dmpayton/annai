@@ -329,3 +329,26 @@ def test_go_ends_highlight_before_navigating(tmp_path):
     c.page.goto = lambda url, **kw: seen.append(c.log.highlight_open)
     c.go("/next")
     assert seen == [False]
+
+
+def test_auth_hook_runs_as_setup_so_its_go_is_not_filmed(tmp_path):
+    from annai import recorder
+    from annai.models import Scene, Step
+    hook = tmp_path / "auth.py"
+    hook.write_text(
+        "def cookies(ctx):\n"
+        "    ctx.go('/login')\n"
+        "    ctx.caption('hidden')\n"
+        "    ctx.page.seen = (ctx.log.in_setup, ctx.log.started)\n"
+        "    return []\n")
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h", auth_hook=hook),
+                  scenes={"a": Scene(steps=[Step(verb="hold", arg=0.0)])}, viewport=(1280, 720))
+    log = TimelineLog(sc.viewport)
+    log.begin()
+    c = Ctx(_FakePage(), sc, "a", log)
+    c.page.goto = lambda url, **kw: setattr(c.page, "url", url)
+    recorder._perform(sc, "a", c)
+    assert c.page.seen == (True, False)  # the login page is not the scene start
+    assert not log.in_setup
+    assert log.result().captions == []

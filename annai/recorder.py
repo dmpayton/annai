@@ -378,7 +378,12 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
     page, log = ctx.page, ctx.log
     if sc.site.auth_hook:
         def auth():
-            cookies = load_hook(sc.site.auth_hook, "cookies")(ctx)
+            # Not filmed, like setup: a ctx.go("/login") here must not mark the scene start.
+            log.in_setup = True
+            try:
+                cookies = load_hook(sc.site.auth_hook, "cookies")(ctx)
+            finally:
+                log.in_setup = False
             if cookies:
                 page.context.add_cookies(list(cookies))
         _phase(scene, 0, "auth", auth)

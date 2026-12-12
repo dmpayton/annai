@@ -258,7 +258,7 @@ Hooks are Python files loaded by path.
 | --- | --- | --- |
 | scene `setup:` | `def setup(ctx)` | before the scene starts, not filmed (trimmed off) |
 | step `run:` | `def step(page, ctx)` | during recording, as a step |
-| site `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene; the returned Playwright cookie dicts are added to the context. No hook, no cookies |
+| site `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene, not filmed (like `setup`); the returned Playwright cookie dicts are added to the context. No hook, no cookies |
 
 `ctx` gives hooks the same helpers the verbs use:
 
