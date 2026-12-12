@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from annai.models import Scenario
+from annai.timeline import load_timeline
 
 Status = Literal["ok", "missing", "stale"]
 _MISSING = b"<annai:missing-file>"
@@ -124,7 +125,8 @@ def status(sc: Scenario) -> dict[str, Status]:
     result: dict[str, Status] = {}
     for name in sc.ordered_scene_names():
         side = read_sidecar(sc, name)
-        if side is None or not clip_path(sc, name).exists():
+        if (side is None or not clip_path(sc, name).exists()
+                or load_timeline(timeline_path(sc, name)) is None):
             result[name] = "missing"
         elif side.get("fingerprint") == fingerprint(sc, name):
             result[name] = "ok"

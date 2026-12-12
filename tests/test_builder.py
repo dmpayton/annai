@@ -1,21 +1,26 @@
 import json
-import shutil
+import re
 import subprocess
 import warnings
-from pathlib import Path
 
+import imageio_ffmpeg
+import numpy as np
 import pytest
 import yaml
+from moviepy import ColorClip
+from PIL import Image
 
-from annai import builder
-from annai.builder import (
-    BuildError, build, ffmpeg_args, parse_size, video_bitrate,
-)
-from annai.cache import clip_path, sidecar_path, write_sidecar
+from annai import builder, render
+from annai.builder import BuildError, build, parse_size, video_bitrate
+from annai.cache import clip_path, sidecar_path, timeline_path, write_sidecar
 from annai.models import load_scenario
+from annai.render import RenderJob, caption_html, caption_position, render_dir
+from annai.timeline import Timeline, save_timeline
+
+VP = (64, 48)
 
 
-def make(tmp_path, scenes=None):
+def make(tmp_path, scenes=None, **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     scenes = scenes or {
@@ -23,15 +28,22 @@ def make(tmp_path, scenes=None):
         "b": {"steps": [{"go": "/b"}]},
     }
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes}))
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
 
 
-def record(sc, scene, trim=0.0, duration=2.0):
+def make_timeline(sc, scene, start=0.0, end=2.0, captions=()):
+    save_timeline(Timeline(
+        viewport=sc.viewport, start=start, end=end, steps=[], captions=list(captions),
+        cursor=[], clicks=[], highlights=[]), timeline_path(sc, scene))
+
+
+def record(sc, scene, trim=0.0, duration=2.0, captions=()):
     p = clip_path(sc, scene)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"x")
     write_sidecar(sc, scene, trim_start=trim, duration=duration)
+    make_timeline(sc, scene, trim, duration, captions)
 
 
 def test_parse_size():
@@ -43,21 +55,6 @@ def test_parse_size():
 
 def test_video_bitrate():
     assert video_bitrate(10485760, 264) == int(10485760 * 8 * 0.95 // 264)
-
-
-def test_ffmpeg_args():
-    out = Path("/o/x.mp4")
-    entries = [(Path("/c/a.webm"), 0.8), (Path("/c/b.webm"), 0)]
-    tail = ["-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart"]
-    fc = ("[0:v]trim=start=0.800,setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v0];"
-          "[1:v]setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v1];"
-          "[v0][v1]concat=n=2:v=1:a=0[out]")
-    head = ["ffmpeg", "-y", "-i", "/c/a.webm", "-i", "/c/b.webm", "-filter_complex", fc]
-    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=None) == head + tail + [
-        "-crf", "23", "-preset", "medium", "-an", "/o/x.mp4"]
-    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=300000) == head + tail + [
-        "-b:v", "300000", "-an", "/o/x.mp4"]
 
 
 def test_build_missing_scene_raises(tmp_path):
@@ -79,14 +76,39 @@ def test_build_stale_strict_raises(tmp_path):
         build(sc, strict=True)
 
 
-def stub_run(monkeypatch, calls, rc=0, stderr=""):
-    def fake(args, **kw):
-        calls.append((args, kw))
-        return subprocess.CompletedProcess(args, rc, stdout="", stderr=stderr)
-    monkeypatch.setattr(builder.subprocess, "run", fake)
+class FakeClip:
+    def __init__(self, duration):
+        self.duration = duration
+
+    def close(self):
+        pass
 
 
-def test_build_stale_nonstrict_warns_and_runs(tmp_path, monkeypatch):
+@pytest.fixture
+def fakes(monkeypatch):
+    """Stub the renderer, scene_clip and write_video; record what they were given."""
+    calls = {"jobs": [], "write": [], "render": 0}
+
+    def fake_render(jobs, cache, executable):
+        calls["render"] += 1
+        calls["jobs"] = list(jobs)
+        return {j: cache / "x.png" for j in jobs}
+
+    def fake_scene_clip(video, tl, captions, style):
+        return FakeClip(tl.end - tl.start)
+
+    def fake_write(clips, out, *, bitrate):
+        calls["write"].append((clips, out, bitrate))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+
+    monkeypatch.setattr(builder, "render_all", fake_render)
+    monkeypatch.setattr(builder, "scene_clip", fake_scene_clip)
+    monkeypatch.setattr(builder, "write_video", fake_write)
+    return calls
+
+
+def test_build_stale_nonstrict_warns_and_builds(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a", trim=0.5, duration=2.0)
     record(sc, "b", duration=3.0)
@@ -94,59 +116,68 @@ def test_build_stale_nonstrict_warns_and_runs(tmp_path, monkeypatch):
     data = json.loads(side.read_text())
     data["fingerprint"] = "0" * 64
     side.write_text(json.dumps(data))
-    calls = []
-    stub_run(monkeypatch, calls)
     with pytest.warns(UserWarning, match="b"):
         out = build(sc, max_size=10485760)
-    assert out == tmp_path / "out" / "t.mp4"
-    assert out.parent.is_dir()
-    args = calls[0][0]
-    assert args[0] == "ffmpeg" and args[-1] == str(out)
-    assert args[args.index("-b:v") + 1] == str(video_bitrate(10485760, 4.5))
+    assert out == tmp_path / "out" / "t.mp4" and out.exists()
+    _, _, bitrate = fakes["write"][0]
+    assert bitrate == video_bitrate(10485760, 4.5)
 
 
-def test_build_ok_no_warning_default_crf(tmp_path, monkeypatch):
+def test_build_ok_no_warning_default_crf(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a")
     record(sc, "b")
-    calls = []
-    stub_run(monkeypatch, calls)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         build(sc)
-    assert "-crf" in calls[0][0] and "-b:v" not in calls[0][0]
+    assert fakes["write"][0][2] is None
+    assert len(fakes["write"][0][0]) == 2
 
 
-def test_build_ffmpeg_failure_removes_partial(tmp_path, monkeypatch):
+def test_build_one_render_job_per_distinct_text(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hello"), (1.0, "World")])
+    record(sc, "b", captions=[(0.2, "Hello")])
+    build(sc)
+    assert fakes["render"] == 1
+    texts = {j.html for j in fakes["jobs"]}
+    assert len(fakes["jobs"]) == 2 == len(texts)
+    assert all(j.element == "#wrap" and j.transparent for j in fakes["jobs"])
+    assert all(j.viewport == sc.viewport for j in fakes["jobs"])
+
+
+def test_build_write_failure_is_build_error_and_keeps_old_mp4(tmp_path, monkeypatch, fakes):
     sc = make(tmp_path)
     record(sc, "a")
     record(sc, "b")
     out = tmp_path / "out" / "t.mp4"
+    out.parent.mkdir()
+    out.write_bytes(b"old")
 
-    def fake(args, **kw):
-        out.write_bytes(b"partial")
-        return subprocess.CompletedProcess(args, 1, stdout="", stderr="line1\nboom happened")
+    def boom(clips, out, *, bitrate):
+        raise OSError("disk on fire")
 
-    monkeypatch.setattr(builder.subprocess, "run", fake)
-    with pytest.raises(BuildError, match="boom happened"):
+    monkeypatch.setattr(builder, "write_video", boom)
+    with pytest.raises(BuildError, match="disk on fire"):
         build(sc)
-    assert not out.exists()
+    assert out.read_bytes() == b"old"
 
 
-def test_build_ffmpeg_missing(tmp_path, monkeypatch):
+def test_build_render_error_is_build_error(tmp_path, monkeypatch, fakes):
     sc = make(tmp_path)
-    record(sc, "a")
+    record(sc, "a", captions=[(0.2, "Hi")])
     record(sc, "b")
 
-    def boom(*a, **k):
-        raise FileNotFoundError("ffmpeg")
+    def boom(jobs, cache, executable):
+        raise render.RenderError("no chromium")
 
-    monkeypatch.setattr(builder.subprocess, "run", boom)
-    with pytest.raises(BuildError, match="ffmpeg not found"):
+    monkeypatch.setattr(builder, "render_all", boom)
+    with pytest.raises(BuildError, match="no chromium"):
         build(sc)
+    assert not (tmp_path / "out" / "t.mp4").exists()
 
 
-def test_build_max_size_zero_duration(tmp_path):
+def test_build_max_size_zero_duration(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a", duration=0.0)
     record(sc, "b", duration=0.0)
@@ -159,26 +190,47 @@ def test_parse_size_invalid():
         parse_size("10MB")
 
 
-@pytest.mark.browser
-def test_build_real_ffmpeg(tmp_path):
-    ffmpeg = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
-    sc = make(tmp_path)
-    for scene in ("a", "b"):
-        p = clip_path(sc, scene)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25",
-             "-t", "1", "-c:v", "libvpx", "-g", "1000", str(p)],
-            check=True, capture_output=True)
-    write_sidecar(sc, "a", trim_start=0.4, duration=1.0)
-    write_sidecar(sc, "b", trim_start=0.0, duration=1.0)
+def grey_webm(path, duration=1.0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ColorClip(VP, color=(200, 200, 200), duration=duration).write_videofile(
+        str(path), fps=25, codec="libvpx", audio=False, logger=None)
+
+
+def decode_frame(path, t):
+    proc = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", str(t), "-i", str(path),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True)
+    return np.frombuffer(proc.stdout, np.uint8).reshape(VP[1], VP[0], 3)
+
+
+def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
+    sc = make(tmp_path, viewport="64x48")
+    for name in ("a", "b"):
+        grey_webm(clip_path(sc, name))
+        write_sidecar(sc, name, trim_start=0.0, duration=1.0)
+    make_timeline(sc, "a", 0.0, 1.0, captions=[(0.0, "Hello")])
+    make_timeline(sc, "b", 0.0, 1.0)
+    # seed the cache with a dark caption PNG under the key the build will compute
+    job = RenderJob(caption_html("Hello", sc.site.style, VP), None, VP, "#wrap", True)
+    render_dir(sc).mkdir(parents=True)
+    Image.new("RGBA", (VP[0], 20), (0, 0, 0, 255)).save(render_dir(sc) / f"{job.key}.png")
+
+    def no_browser():
+        raise AssertionError("Chromium must not launch when captions are cached")
+
+    monkeypatch.setattr(render, "sync_playwright", no_browser)
     out = build(sc)
     assert out.exists()
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", str(out)],
-        check=True, capture_output=True, text=True)
-    assert float(probe.stdout) == pytest.approx(1.6, abs=0.1)
+    _, y = caption_position((VP[0], 20), VP)
+    inside = decode_frame(out, 0.5)[min(y + 10, VP[1] - 1), VP[0] // 2].mean()
+    outside = decode_frame(out, 0.5)[2, VP[0] // 2].mean()
+    assert inside < 60 < 150 < outside
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+    assert int(h) * 3600 + int(m) * 60 + float(sec) == pytest.approx(2.0, abs=0.1)
+    assert [p.name for p in out.parent.iterdir()] == ["t.mp4"]
 
 
 @pytest.mark.parametrize("value", ["0", "0M", "-1", "-5K"])

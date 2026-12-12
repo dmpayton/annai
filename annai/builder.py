@@ -1,13 +1,16 @@
-"""Concatenate recorded clips into an mp4 with ffmpeg."""
+"""Composite recorded clips with their overlay and encode the mp4 (MoviePy)."""
 
 import math
 import re
-import subprocess
 import warnings
 from pathlib import Path
 
-from annai.cache import clip_path, read_sidecar, status
+from annai.browser import executable
+from annai.cache import clip_path, status, timeline_path
+from annai.compose import caption_spans, close_clip, scene_clip, write_video
 from annai.models import Scenario
+from annai.render import RenderError, RenderJob, caption_html, render_all, render_dir
+from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
 
@@ -36,32 +39,6 @@ def video_bitrate(max_bytes: int, duration: float) -> int:
     return math.floor(max_bytes * 8 * 0.95 / duration)
 
 
-def ffmpeg_args(
-    entries: list[tuple[Path, float]],
-    out: Path,
-    *,
-    viewport: tuple[int, int],
-    bitrate: int | None,
-) -> list[str]:
-    w, h = viewport
-    args = ["ffmpeg", "-y"]
-    chains = []
-    for i, (path, trim) in enumerate(entries):
-        args += ["-i", str(path)]
-        head = f"trim=start={trim:.3f}," if trim else ""
-        chains.append(
-            f"[{i}:v]{head}setpts=PTS-STARTPTS,fps=25,scale={w}:{h},setsar=1[v{i}]"
-        )
-    inputs = "".join(f"[v{i}]" for i in range(len(entries)))
-    chains.append(f"{inputs}concat=n={len(entries)}:v=1:a=0[out]")
-    rate = ["-b:v", str(bitrate)] if bitrate else ["-crf", "23", "-preset", "medium"]
-    return [
-        *args, "-filter_complex", ";".join(chains), "-map", "[out]",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-        *rate, "-an", str(out),
-    ]
-
-
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
@@ -74,30 +51,39 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             raise BuildError(msg)
         warnings.warn(msg, stacklevel=2)
 
-    entries: list[tuple[Path, float]] = []
-    total = 0.0
+    plans = []  # (name, timeline, [(start, end, text)])
+    jobs: dict[tuple[str, tuple[int, int]], RenderJob] = {}
     for name in states:
-        side = read_sidecar(sc, name) or {}
-        trim = float(side.get("trim_start", 0) or 0)
-        total += float(side.get("duration", 0) or 0) - trim
-        entries.append((clip_path(sc, name).resolve(), trim))
+        tl = load_timeline(timeline_path(sc, name))
+        if tl is None:  # status() checked this; the file changed since
+            raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+        spans = caption_spans(tl, sc.scenes.get(name))
+        for _, _, text in spans:
+            jobs.setdefault((text, tl.viewport), RenderJob(
+                html=caption_html(text, sc.site.style, tl.viewport), file=None,
+                viewport=tl.viewport, element="#wrap", transparent=True))
+        plans.append((name, tl, spans))
 
-    if max_size and total <= 0:
-        raise BuildError("cannot apply --max-size: total clip duration is not positive")
-    bitrate = video_bitrate(max_size, total) if max_size else None
     out = sc.root / "out" / f"{sc.name}.mp4"
+    clips = []
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            ffmpeg_args(entries, out, viewport=sc.viewport, bitrate=bitrate),
-            capture_output=True, text=True,
-        )
-    except FileNotFoundError:
-        raise BuildError("ffmpeg not found on PATH") from None
-    except OSError as e:
-        raise BuildError(f"cannot run ffmpeg: {e}") from e
-    if proc.returncode != 0:
-        out.unlink(missing_ok=True)
-        tail = "\n".join((proc.stderr or "").strip().splitlines()[-15:])
-        raise BuildError(f"ffmpeg failed (exit {proc.returncode}):\n{tail}")
+        pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
+        for name, tl, spans in plans:
+            captions = [(s, e, pngs[jobs[(text, tl.viewport)]]) for s, e, text in spans]
+            clips.append(scene_clip(clip_path(sc, name), tl, captions, sc.site.style))
+        total = sum(c.duration for c in clips)
+        if max_size and total <= 0:
+            raise BuildError("cannot apply --max-size: total clip duration is not positive")
+        bitrate = video_bitrate(max_size, total) if max_size else None
+        done, clips = clips, []  # write_video closes what it is given
+        write_video(done, out, bitrate=bitrate)
+    except BuildError:
+        raise
+    except RenderError as e:
+        raise BuildError(str(e)) from e
+    except (OSError, ValueError, RuntimeError) as e:
+        raise BuildError(f"cannot build {out.name}: {e}") from e
+    finally:
+        for clip in clips:
+            close_clip(clip)
     return out

@@ -7,6 +7,7 @@ from annai.cache import (
     write_sidecar,
 )
 from annai.models import load_scenario
+from annai.timeline import Timeline, save_timeline
 
 
 def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
@@ -19,6 +20,11 @@ def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
+
+
+def seed_timeline(sc, scene):
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                           cursor=[], clicks=[], highlights=[]), timeline_path(sc, scene))
 
 
 def test_paths(tmp_path):
@@ -108,6 +114,8 @@ def test_status_lifecycle(tmp_path):
     clip_path(sc, "a").write_bytes(b"x")
     assert status(sc)["a"] == "missing"  # clip but no sidecar
     write_sidecar(sc, "a", trim_start=0, duration=1)
+    assert status(sc)["a"] == "missing"  # no timeline: recorded before overlay compositing
+    seed_timeline(sc, "a")
     assert status(sc) == {"a": "ok", "b": "missing"}
     edited = build(tmp_path, {
         "a": {"steps": [{"go": "/a"}, {"caption": "Changed"}]},
@@ -139,6 +147,7 @@ def test_status_stale_when_run_file_edited(tmp_path):
     clip_dir(sc).mkdir(parents=True)
     clip_path(sc, "a").write_bytes(b"x")
     write_sidecar(sc, "a", trim_start=0, duration=1)
+    seed_timeline(sc, "a")
     assert status(sc) == {"a": "ok"}
     (tmp_path / "r.py").write_text("def step(page, ctx): print(1)\n")
     assert status(build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})) == {"a": "stale"}
