@@ -1,37 +1,64 @@
 import json
-import shutil
+import re
 import subprocess
 import warnings
-from pathlib import Path
 
+import imageio_ffmpeg
+import numpy as np
 import pytest
 import yaml
+from moviepy import ColorClip
+from PIL import Image
 
-from annai import builder
-from annai.builder import (
-    BuildError, build, ffmpeg_args, parse_size, video_bitrate,
+from annai import builder, render
+from annai.builder import BuildError, build, parse_size, video_bitrate
+from annai.cache import (
+    clip_path, compose_fingerprint, manifest_path, read_manifest, read_sidecar, record_fingerprint,
+    sidecar_path,
+    status, timeline_path, write_sidecar,
 )
-from annai.cache import clip_path, sidecar_path, write_sidecar
 from annai.models import load_scenario
+from annai.render import RenderJob, caption_html, caption_position, render_dir
+from annai.timeline import Timeline, save_timeline
+
+VP = (64, 48)
 
 
-def make(tmp_path, scenes=None):
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+def make(tmp_path, scenes=None, **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     scenes = scenes or {
         "a": {"steps": [{"go": "/a"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
+    touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes}))
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
 
 
-def record(sc, scene, trim=0.0, duration=2.0):
+def make_timeline(sc, scene, start=0.0, end=2.0, captions=()):
+    save_timeline(Timeline(
+        viewport=sc.viewport, start=start, end=end, steps=[], captions=list(captions),
+        cursor=[], clicks=[], highlights=[]), timeline_path(sc, scene))
+
+
+def record(sc, scene, trim=0.0, duration=2.0, captions=()):
     p = clip_path(sc, scene)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"x")
-    write_sidecar(sc, scene, trim_start=trim, duration=duration)
+    write_sidecar(sc, scene, fingerprint=record_fingerprint(sc, scene))
+    make_timeline(sc, scene, trim, duration, captions)
 
 
 def test_parse_size():
@@ -43,21 +70,6 @@ def test_parse_size():
 
 def test_video_bitrate():
     assert video_bitrate(10485760, 264) == int(10485760 * 8 * 0.95 // 264)
-
-
-def test_ffmpeg_args():
-    out = Path("/o/x.mp4")
-    entries = [(Path("/c/a.webm"), 0.8), (Path("/c/b.webm"), 0)]
-    tail = ["-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart"]
-    fc = ("[0:v]trim=start=0.800,setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v0];"
-          "[1:v]setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v1];"
-          "[v0][v1]concat=n=2:v=1:a=0[out]")
-    head = ["ffmpeg", "-y", "-i", "/c/a.webm", "-i", "/c/b.webm", "-filter_complex", fc]
-    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=None) == head + tail + [
-        "-crf", "23", "-preset", "medium", "-an", "/o/x.mp4"]
-    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=300000) == head + tail + [
-        "-b:v", "300000", "-an", "/o/x.mp4"]
 
 
 def test_build_missing_scene_raises(tmp_path):
@@ -73,80 +85,206 @@ def test_build_stale_strict_raises(tmp_path):
     record(sc, "b")
     side = sidecar_path(sc, "b")
     data = json.loads(side.read_text())
-    data["fingerprint"] = "0" * 64
+    data["record_fingerprint"] = "0" * 64
     side.write_text(json.dumps(data))
     with pytest.raises(BuildError, match="b"):
         build(sc, strict=True)
 
 
-def stub_run(monkeypatch, calls, rc=0, stderr=""):
-    def fake(args, **kw):
-        calls.append((args, kw))
-        return subprocess.CompletedProcess(args, rc, stdout="", stderr=stderr)
-    monkeypatch.setattr(builder.subprocess, "run", fake)
+class FakeClip:
+    def __init__(self, duration, size=VP):
+        self.duration = duration
+        self.size = size
+
+    def close(self):
+        pass
 
 
-def test_build_stale_nonstrict_warns_and_runs(tmp_path, monkeypatch):
+@pytest.fixture
+def fakes(monkeypatch):
+    """Stub the renderer, scene_clip and write_video; record what they were given."""
+    calls = {"jobs": [], "write": [], "render": 0}
+
+    def fake_render(jobs, cache, executable):
+        calls["render"] += 1
+        calls["jobs"] = list(jobs)
+        return {j: cache / "x.png" for j in jobs}
+
+    def fake_scene_clip(video, tl, captions, style):
+        return FakeClip(tl.end - tl.start, tl.viewport)
+
+    def fake_write(clips, out, *, bitrate):
+        calls["write"].append((clips, out, bitrate))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+
+    monkeypatch.setattr(builder, "render_all", fake_render)
+    monkeypatch.setattr(builder, "scene_clip", fake_scene_clip)
+    monkeypatch.setattr(builder, "write_video", fake_write)
+    return calls
+
+
+def test_build_stale_nonstrict_warns_and_builds(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a", trim=0.5, duration=2.0)
     record(sc, "b", duration=3.0)
     side = sidecar_path(sc, "b")
     data = json.loads(side.read_text())
-    data["fingerprint"] = "0" * 64
+    data["record_fingerprint"] = "0" * 64
     side.write_text(json.dumps(data))
-    calls = []
-    stub_run(monkeypatch, calls)
     with pytest.warns(UserWarning, match="b"):
         out = build(sc, max_size=10485760)
-    assert out == tmp_path / "out" / "t.mp4"
-    assert out.parent.is_dir()
-    args = calls[0][0]
-    assert args[0] == "ffmpeg" and args[-1] == str(out)
-    assert args[args.index("-b:v") + 1] == str(video_bitrate(10485760, 4.5))
+    assert out == tmp_path / "out" / "t.mp4" and out.exists()
+    _, _, bitrate = fakes["write"][0]
+    assert bitrate == video_bitrate(10485760, 4.5)
 
 
-def test_build_ok_no_warning_default_crf(tmp_path, monkeypatch):
+def test_build_ok_no_warning_default_crf(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a")
     record(sc, "b")
-    calls = []
-    stub_run(monkeypatch, calls)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         build(sc)
-    assert "-crf" in calls[0][0] and "-b:v" not in calls[0][0]
+    assert fakes["write"][0][2] is None
+    assert len(fakes["write"][0][0]) == 2
 
 
-def test_build_ffmpeg_failure_removes_partial(tmp_path, monkeypatch):
+def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Hi"}]}, "b": {"steps": [{"go": "/b"}]}})
+    record(sc, "a")
+    record(sc, "b")
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+    build(sc)
+    manifest = read_manifest(sc)
+    assert manifest_path(sc) == tmp_path / "out" / "t.json"
+    assert "T" in manifest["built_at"]
+    assert manifest["scenes"] == {
+        n: {"record": record_fingerprint(sc, n), "take": read_sidecar(sc, n)["take"],
+            "compose": compose_fingerprint(sc, n)} for n in ("a", "b")}
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    edited = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Bye"}]}, "b": {"steps": [{"go": "/b"}]}})
+    assert status(edited) == {"a": "rebuild", "b": "ok"}
+
+
+def test_build_manifest_records_max_size_and_reencodes_on_change(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    build(sc, max_size=10485760)
+    assert read_manifest(sc)["max_size"] == 10485760
+    assert status(sc) == {"a": "ok", "b": "ok"}  # status ignores the cap
+    build(sc, max_size=1048576)  # a different cap: encoded again
+    assert len(fakes["write"]) == 2
+    assert fakes["write"][1][2] == video_bitrate(1048576, 4.0)
+    assert read_manifest(sc)["max_size"] == 1048576
+    build(sc)
+    assert len(fakes["write"]) == 3 and fakes["write"][2][2] is None
+    assert read_manifest(sc)["max_size"] is None
+
+
+def test_build_sidecar_gone_after_status_records_no_fingerprint(tmp_path, fakes, monkeypatch):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    real = builder.status
+
+    def status_then_lose_sidecar(sc):
+        states = real(sc)
+        sidecar_path(sc, "b").unlink()
+        return states
+
+    monkeypatch.setattr(builder, "status", status_then_lose_sidecar)
+    build(sc)
+    assert read_manifest(sc)["scenes"]["b"]["record"] is None
+    assert status(sc) == {"a": "ok", "b": "missing"}
+
+
+def test_build_rerecord_same_inputs_needs_rebuild(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    build(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    record(sc, "a")  # a new take, inputs unchanged (e.g. the app changed)
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+    build(sc)
+    assert read_manifest(sc)["scenes"]["a"]["take"] == read_sidecar(sc, "a")["take"]
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_build_manifest_keeps_stale_scene_stale(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    side = sidecar_path(sc, "b")
+    data = json.loads(side.read_text())
+    data["record_fingerprint"] = "0" * 64
+    side.write_text(json.dumps(data))
+    with pytest.warns(UserWarning, match="b"):
+        build(sc)
+    assert read_manifest(sc)["scenes"]["b"]["record"] == "0" * 64  # the sidecar's, not the current fp
+    assert status(sc) == {"a": "ok", "b": "stale"}
+
+
+def test_build_manifest_cards_and_stills_have_no_record(tmp_path, fakes, stills):
+    Image.new("RGB", (8, 8)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "T"})
+    assert status(sc) == {"_intro": "rebuild", "s": "rebuild"}
+    build(sc)
+    assert read_manifest(sc)["scenes"]["s"] == {
+        "record": None, "take": None, "compose": compose_fingerprint(sc, "s")}
+    assert status(sc) == {"_intro": "ok", "s": "ok"}
+    edited = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Other"})
+    assert status(edited) == {"_intro": "rebuild", "s": "ok"}
+
+
+def test_build_one_render_job_per_distinct_text(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hello"), (1.0, "World")])
+    record(sc, "b", captions=[(0.2, "Hello")])
+    build(sc)
+    assert fakes["render"] == 1
+    texts = {j.html for j in fakes["jobs"]}
+    assert len(fakes["jobs"]) == 2 == len(texts)
+    assert all(j.element == "#wrap" and j.transparent for j in fakes["jobs"])
+    assert all(j.viewport == sc.viewport for j in fakes["jobs"])
+
+
+def test_build_write_failure_is_build_error_and_keeps_old_mp4(tmp_path, monkeypatch, fakes):
     sc = make(tmp_path)
     record(sc, "a")
     record(sc, "b")
     out = tmp_path / "out" / "t.mp4"
+    out.parent.mkdir()
+    out.write_bytes(b"old")
 
-    def fake(args, **kw):
-        out.write_bytes(b"partial")
-        return subprocess.CompletedProcess(args, 1, stdout="", stderr="line1\nboom happened")
+    def boom(clips, out, *, bitrate):
+        raise OSError("disk on fire")
 
-    monkeypatch.setattr(builder.subprocess, "run", fake)
-    with pytest.raises(BuildError, match="boom happened"):
+    monkeypatch.setattr(builder, "write_video", boom)
+    with pytest.raises(BuildError, match="disk on fire"):
         build(sc)
-    assert not out.exists()
+    assert out.read_bytes() == b"old"
+    assert read_manifest(sc) is None  # no manifest for a build that did not finish
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
 
 
-def test_build_ffmpeg_missing(tmp_path, monkeypatch):
+def test_build_render_error_is_build_error(tmp_path, monkeypatch, fakes):
     sc = make(tmp_path)
-    record(sc, "a")
+    record(sc, "a", captions=[(0.2, "Hi")])
     record(sc, "b")
 
-    def boom(*a, **k):
-        raise FileNotFoundError("ffmpeg")
+    def boom(jobs, cache, executable):
+        raise render.RenderError("no chromium")
 
-    monkeypatch.setattr(builder.subprocess, "run", boom)
-    with pytest.raises(BuildError, match="ffmpeg not found"):
+    monkeypatch.setattr(builder, "render_all", boom)
+    with pytest.raises(BuildError, match="no chromium"):
         build(sc)
+    assert not (tmp_path / "out" / "t.mp4").exists()
 
 
-def test_build_max_size_zero_duration(tmp_path):
+def test_build_max_size_zero_duration(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a", duration=0.0)
     record(sc, "b", duration=0.0)
@@ -159,29 +297,326 @@ def test_parse_size_invalid():
         parse_size("10MB")
 
 
-@pytest.mark.browser
-def test_build_real_ffmpeg(tmp_path):
-    ffmpeg = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
-    sc = make(tmp_path)
-    for scene in ("a", "b"):
-        p = clip_path(sc, scene)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25",
-             "-t", "1", "-c:v", "libvpx", "-g", "1000", str(p)],
-            check=True, capture_output=True)
-    write_sidecar(sc, "a", trim_start=0.4, duration=1.0)
-    write_sidecar(sc, "b", trim_start=0.0, duration=1.0)
+def grey_webm(path, duration=1.0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ColorClip(VP, color=(200, 200, 200), duration=duration).write_videofile(
+        str(path), fps=25, codec="libvpx", audio=False, logger=None)
+
+
+def decode_frame(path, t):
+    proc = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", str(t), "-i", str(path),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True)
+    return np.frombuffer(proc.stdout, np.uint8).reshape(VP[1], VP[0], 3)
+
+
+def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
+    sc = make(tmp_path, viewport="64x48")
+    for name in ("a", "b"):
+        grey_webm(clip_path(sc, name))
+        write_sidecar(sc, name, fingerprint=record_fingerprint(sc, name))
+    make_timeline(sc, "a", 0.0, 1.0, captions=[(0.0, "Hello")])
+    make_timeline(sc, "b", 0.0, 1.0)
+    # seed the cache with a dark caption PNG under the key the build will compute
+    job = RenderJob(caption_html("Hello", sc.site.style, VP), None, VP, "#wrap", True)
+    render_dir(sc).mkdir(parents=True)
+    Image.new("RGBA", (VP[0], 20), (0, 0, 0, 255)).save(render_dir(sc) / f"{job.key}.png")
+
+    def no_browser():
+        raise AssertionError("Chromium must not launch when captions are cached")
+
+    monkeypatch.setattr(render, "sync_playwright", no_browser)
     out = build(sc)
     assert out.exists()
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", str(out)],
-        check=True, capture_output=True, text=True)
-    assert float(probe.stdout) == pytest.approx(1.6, abs=0.1)
+    _, y = caption_position((VP[0], 20), VP)
+    inside = decode_frame(out, 0.5)[min(y + 10, VP[1] - 1), VP[0] // 2].mean()
+    outside = decode_frame(out, 0.5)[2, VP[0] // 2].mean()
+    assert inside < 60 < 150 < outside
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+    assert int(h) * 3600 + int(m) * 60 + float(sec) == pytest.approx(2.0, abs=0.1)
+    assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
 
 
 @pytest.mark.parametrize("value", ["0", "0M", "-1", "-5K"])
 def test_parse_size_rejects_non_positive(value):
     with pytest.raises(ValueError, match=f"invalid size '{value}'"):
         parse_size(value)
+
+
+@pytest.mark.parametrize("value", ["infM", "1e3K", "1_000", "+5", "nan", "inf", "10MB", "", "1.5.5M"])
+def test_parse_size_rejects_odd_forms(value):
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size(value)
+
+
+def test_parse_size_fractional():
+    assert parse_size("1.5M") == 1572864
+    assert parse_size(" 2k ") == 2048
+
+
+@pytest.mark.parametrize("value", ["9" * 400, "9" * 400 + "G", "١٢M"])
+def test_parse_size_rejects_overflow_and_non_ascii_digits(value):
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size(value)
+
+
+# --- cards and stills (rendered at build) -------------------------------------
+
+@pytest.fixture
+def stills(monkeypatch, fakes):
+    """Record image_clip / fit_image calls; return a FakeClip with the requested duration."""
+    calls = {"image": [], "fit": []}
+
+    def fake_image_clip(image, duration, captions, viewport):
+        calls["image"].append((image, duration, captions, viewport))
+        return FakeClip(duration)
+
+    def fake_fit(path, viewport):
+        calls["fit"].append((path, viewport))
+        return np.zeros((viewport[1], viewport[0], 3), np.uint8)
+
+    monkeypatch.setattr(builder, "image_clip", fake_image_clip)
+    monkeypatch.setattr(builder, "fit_image", fake_fit)
+    return calls
+
+
+def test_build_card_is_an_opaque_render_job(tmp_path, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"card": "Hello", "subtitle": "Sub"})
+    record(sc, "a")
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.element is None]
+    assert job.html is not None and "Hello" in job.html and "Sub" in job.html
+    assert not job.transparent and job.viewport == sc.viewport and job.blur == ()
+    image, duration, captions, viewport = stills["image"][0]
+    assert image == tmp_path / "clips" / "t" / "render" / "x.png"
+    assert duration == builder.CARD_HOLD and captions == [] and viewport == sc.viewport
+    assert [c.duration for c in fakes["write"][0][0]] == [builder.CARD_HOLD, 2.0]
+
+
+def test_build_html_still_is_a_file_job_with_blur(tmp_path, fakes, stills):
+    (tmp_path / "page.html").write_text("<h1>x</h1>")
+    sc = make(tmp_path, {"s": {"still": "page.html", "caption": "Look", "hold": "2s"}},
+              blur=[".secret"])
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.file is not None]
+    assert job.file == tmp_path / "page.html" and job.html is None
+    assert job.blur == (".secret",) and not job.transparent and job.element is None
+    image, duration, captions, _ = stills["image"][0]
+    assert duration == 2.0
+    assert [(s, e) for s, e, _ in captions] == [(0.0, 2.0)]  # caption spans the whole still
+    assert any(j.element == "#wrap" and "Look" in j.html for j in fakes["jobs"])
+    assert stills["fit"] == []
+
+
+def test_build_svg_still_goes_through_still_html(tmp_path, fakes, stills):
+    (tmp_path / "pic.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    sc = make(tmp_path, {"s": {"still": "pic.svg"}}, blur=[".b"])
+    build(sc)
+    (job,) = fakes["jobs"]
+    assert job.html is not None and "data:image/svg+xml" in job.html and job.blur == (".b",)
+    assert stills["image"][0][1] == builder.DEFAULT_HOLD
+
+
+def test_build_png_still_uses_fit_image(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png"}})
+    build(sc)
+    assert fakes["jobs"] == []
+    assert stills["fit"] == [(tmp_path / "pic.png", sc.viewport)]
+    image, duration, _, _ = stills["image"][0]
+    assert isinstance(image, np.ndarray) and duration == builder.DEFAULT_HOLD
+
+
+def test_build_unexpected_error_becomes_build_error(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+
+    def boom(*args, **kw):
+        raise KeyError("oops")
+
+    monkeypatch.setattr(builder, "scene_clip", boom)
+    with pytest.raises(BuildError, match=r"^cannot build t\.mp4: KeyError: 'oops'"):
+        build(sc)
+
+
+def test_build_error_messages_pass_through(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hi")])
+    record(sc, "b")
+
+    def boom(*args, **kw):
+        raise render.RenderError("no chromium")
+
+    monkeypatch.setattr(builder, "render_all", boom)
+    with pytest.raises(BuildError) as info:
+        build(sc)
+    assert str(info.value) == "no chromium"
+
+
+# --- card styling (Task 8b) ----------------------------------------------------
+
+def test_build_card_hold_overrides_card_hold(tmp_path, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}},
+              intro={"card": "Hi", "hold": "1.5s"}, outro={"card": "Bye"})
+    record(sc, "a")
+    build(sc)
+    assert [d for _, d, _, _ in stills["image"]] == [1.5, builder.CARD_HOLD]
+
+
+def test_build_html_card_is_a_file_job(tmp_path, fakes, stills):
+    (tmp_path / "page.html").write_text("<body style='background:#0f0'></body>")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"html": "page.html", "hold": 2},
+              blur=[".secret"])
+    record(sc, "a")
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.element is None]
+    assert job.file == tmp_path / "page.html" and job.html is None
+    assert not job.transparent and job.blur == ()
+    assert stills["image"][0][1] == 2.0
+
+
+def test_build_card_uses_scenario_style_over_site(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png", "caption": "Cap"}},
+              intro={"card": "Hi"}, style={"accent": "#0a0b0c", "caption_font": "Georgia"})
+    build(sc)
+    (card,) = [j for j in fakes["jobs"] if j.element is None]
+    assert "#0a0b0c" in card.html and "Georgia" in card.html
+    (cap,) = [j for j in fakes["jobs"] if j.element == "#wrap"]
+    assert "Georgia" in cap.html  # captions use the effective style too
+
+
+def _card_variants(tmp_path):
+    """name -> (scenario extra keys, mutate files) pairs, each changing one card input."""
+    Image.new("RGB", (8, 8), "red").save(tmp_path / "bg.png")
+    (tmp_path / "l.svg").write_text("<svg id='1'/>")
+    (tmp_path / "tpl.html").write_text("<h1>{{title}}</h1>")
+    (tmp_path / "page.html").write_text("<body>1</body>")
+    return {
+        "accent": ({"card": "T", "accent": "#000001"}, {"card": "T", "accent": "#000002"}, None),
+        "background": ({"card": "T", "background": "bg.png"}, None,
+                       lambda: Image.new("RGB", (8, 8), "blue").save(tmp_path / "bg.png")),
+        "text_color": ({"card": "T", "text_color": "#000001"}, {"card": "T", "text_color": "#000002"}, None),
+        "font": ({"card": "T", "font": "Georgia"}, {"card": "T", "font": "Verdana"}, None),
+        "logo": ({"card": "T", "logo": "l.svg"}, None, lambda: (tmp_path / "l.svg").write_text("<svg id='2'/>")),
+        "hold": ({"card": "T", "hold": 1}, {"card": "T", "hold": 2}, None),
+        "template": ({"card": "T"}, None, lambda: (tmp_path / "tpl.html").write_text("<h2>{{title}}</h2>")),
+        "html": ({"html": "page.html"}, None, lambda: (tmp_path / "page.html").write_text("<body>2</body>")),
+    }
+
+
+@pytest.mark.parametrize("which", ["accent", "background", "text_color", "font", "logo", "hold",
+                                   "template", "html"])
+def test_card_inputs_change_render_key_or_duration(tmp_path, fakes, stills, which):
+    before, after, mutate = _card_variants(tmp_path)[which]
+    style = {"style": {"card_template": "tpl.html"}} if which == "template" else {}
+
+    def run(card):
+        stills["image"].clear()
+        sc = make(tmp_path, {"s": {"still": "bg.png"}}, intro=card, **style)
+        build(sc)
+        (job,) = [j for j in fakes["jobs"] if j.element is None and j.file != tmp_path / "bg.png"]
+        return job.key, stills["image"][0][1], compose_fingerprint(sc, "_intro")
+
+    first = run(before)
+    if mutate:
+        mutate()
+    second = run(after or before)
+    assert first[:2] != second[:2]
+    assert first[2] != second[2]
+
+
+def test_build_scenario_style_logo_false_hides_site_logo(tmp_path, fakes, stills):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+
+    def card_html(**extra):
+        sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Hi"}, **extra)
+        (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\nstyle: {logo: logo.svg}\n")
+        sc = load_scenario(sc.path)
+        build(sc)
+        (job,) = [j for j in fakes["jobs"] if j.element is None]
+        return job.html
+
+    assert '<img class="logo"' in card_html()
+    assert '<img class="logo"' not in card_html(style={"logo": False})
+
+
+# --- final review: planning errors are BuildErrors; clip size must match viewport ---
+
+
+def test_build_still_gone_after_load_is_build_error(tmp_path, fakes, stills):
+    (tmp_path / "pic.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    sc = make(tmp_path, {"s": {"still": "pic.svg"}})
+    (tmp_path / "pic.svg").unlink()  # removed between load and build
+    with pytest.raises(BuildError, match=r"^cannot build t\.mp4: FileNotFoundError"):
+        build(sc)
+
+
+def test_build_card_render_error_while_planning_is_build_error(tmp_path, monkeypatch, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"card": "Hi"})
+    record(sc, "a")
+
+    def boom(*args, **kw):
+        raise render.RenderError("cannot read card template")
+
+    monkeypatch.setattr(builder, "render_card", boom)
+    with pytest.raises(BuildError, match="^cannot read card template$"):
+        build(sc)
+
+
+def test_build_clip_recorded_at_other_viewport_fails_even_when_not_strict(tmp_path, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    resized = make(tmp_path, viewport="32x24")  # both scenes now stale, clips still 64x48
+    with pytest.warns(UserWarning, match="stale"), pytest.raises(
+            BuildError, match=r"^scenes recorded at another size than the scenario viewport "
+                              r"32x24: a \(64x48\), b \(64x48\)\. Re-record them: "
+                              r"annai record t\.yaml a b$"):
+        build(resized)
+    assert fakes["write"] == [] and fakes["render"] == 0
+    assert read_manifest(resized) is None
+
+
+def test_build_clip_frame_size_differs_from_viewport_fails(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    monkeypatch.setattr(builder, "scene_clip",
+                        lambda video, tl, captions, style: FakeClip(1.0, (32, 24)))
+    with pytest.raises(BuildError, match=r"scene a: clip frames are 32x24, scenario viewport is "
+                                         r"64x48\. Re-record it: annai record t\.yaml a$"):
+        build(sc)
+    assert fakes["write"] == []
+
+
+def test_build_prunes_unused_renders(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hi")])
+    record(sc, "b")
+    cache = render_dir(sc)
+    cache.mkdir(parents=True)
+    (cache / "x.png").write_bytes(b"used")  # what the fake renderer returns
+    (cache / "old.png").write_bytes(b"from a previous caption")
+    (cache / "notes.txt").write_text("not ours")
+    build(sc)
+    assert sorted(p.name for p in cache.iterdir()) == ["notes.txt", "x.png"]
+
+
+def test_build_failure_prunes_nothing(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    cache = render_dir(sc)
+    cache.mkdir(parents=True)
+    (cache / "old.png").write_bytes(b"x")
+    monkeypatch.setattr(builder, "write_video", lambda *a, **kw: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(BuildError):
+        build(sc)
+    assert (cache / "old.png").exists()

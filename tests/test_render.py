@@ -1,0 +1,419 @@
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from PIL import Image
+
+from annai import render
+from annai.models import Card, Style, load_scenario
+from annai.render import (
+    CardLook, RenderJob, caption_html, caption_position, card_look, render_all, render_card,
+)
+
+VIEWPORT = (1280, 720)
+
+
+# --- render_card ---------------------------------------------------------------
+
+def look(**kw):
+    base = dict(accent="#2563eb", background_css="#2563eb", text_color="#fff",
+                font=render.DEFAULT_FONT, logo_uri=None, template=None)
+    base.update(kw)
+    return CardLook(**base)
+
+
+def test_card_escapes_title():
+    html = render_card(Card(card="<b>Hi</b> & bye"), look(), VIEWPORT)
+    assert "<b>Hi</b>" not in html
+    assert "&lt;b&gt;Hi&lt;/b&gt; &amp; bye" in html
+
+
+def test_card_has_accent_and_subtitle():
+    html = render_card(Card(card="T", subtitle="Sub <i>x</i>"), look(accent="#ff8800"), VIEWPORT)
+    assert "#ff8800" in html
+    assert "Sub &lt;i&gt;x&lt;/i&gt;" in html
+
+
+def test_card_without_subtitle_or_logo():
+    html = render_card(Card(card="T"), look(), VIEWPORT)
+    assert "<img" not in html
+    assert 'class="subtitle"' not in html
+    assert "{{" not in html
+    assert html.lstrip().lower().startswith("<!doctype html>")
+
+
+def test_card_with_logo_and_viewport():
+    uri = "data:image/png;base64,AAAA"
+    html = render_card(Card(card="T"), look(logo_uri=uri), (1920, 1080))
+    assert f'<img class="logo" src="{uri}"' in html
+    assert "1920px" in html and "1080px" in html
+
+
+def test_card_logo_uri_is_attribute_escaped():
+    html = render_card(Card(card="T"), look(logo_uri='file:///x"onerror="y.png'), VIEWPORT)
+    assert '"onerror="' not in html
+
+
+def test_card_background_and_text_colour_in_builtin():
+    html = render_card(Card(card="T"), look(background_css="#123456", text_color="#abcdef"), VIEWPORT)
+    assert "#123456" in html and "#abcdef" in html
+    assert "rgba(0,0,0,.5" not in html  # the image overlay is only for image backgrounds
+
+
+def test_card_image_background_gets_readability_overlay():
+    css = 'url("data:image/png;base64,AAAA") center/cover no-repeat'
+    html = render_card(Card(card="T"), look(background_css=css), VIEWPORT)
+    assert css in html and "linear-gradient(rgba(0,0,0," in html
+
+
+def test_card_custom_template_fills_every_placeholder(tmp_path):
+    names = "title subtitle accent background text_color font logo width height".split()
+    tpl = tmp_path / "t.html"
+    tpl.write_text("|".join(f"{n}={{{{{n}}}}}" for n in names))
+    lk = look(accent="#e11d48", background_css="#010203", text_color="#fefefe",
+              font="Georgia, serif", logo_uri='data:x"y', template=tpl)
+    html = render_card(Card(card="<b>x</b>", subtitle="a & b"), lk, (640, 360))
+    assert "title=&lt;b&gt;x&lt;/b&gt;|" in html
+    assert 'subtitle=<p class="subtitle">a &amp; b</p>|' in html
+    assert "accent=#e11d48|" in html and "background=#010203|" in html
+    assert "text_color=#fefefe|" in html and "font=Georgia, serif|" in html
+    assert 'logo=<img class="logo" src="data:x&quot;y" alt="">|' in html
+    assert "width=640px|" in html and html.endswith("height=360px")
+    assert "{{" not in html
+
+
+def test_card_custom_template_placeholders_with_spaces(tmp_path):
+    tpl = tmp_path / "t.html"
+    tpl.write_text("<h1>{{ title }}</h1><i>{{accent }}</i>")
+    html = render_card(Card(card="Hi"), look(accent="#e11d48", template=tpl), VIEWPORT)
+    assert html == "<h1>Hi</h1><i>#e11d48</i>"
+
+
+def test_card_custom_template_unknown_placeholder_is_render_error(tmp_path):
+    tpl = tmp_path / "t.html"
+    tpl.write_text("{{nope}}")  # edited after load
+    with pytest.raises(render.RenderError, match="nope"):
+        render_card(Card(card="T"), look(template=tpl), VIEWPORT)
+
+
+# --- card_look (precedence: card > scenario style > site style > default) --------
+
+def scenario(tmp_path, site_style=None, style=None, **cards):
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", "style": site_style or {}}))
+    (tmp_path / "a.png").touch()
+    data = {"site": "demo", "scenes": {"s": {"still": "a.png"}}, **cards}
+    if style is not None:
+        data["style"] = style
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return load_scenario(path)
+
+
+@pytest.mark.parametrize("card,style,site,want", [
+    ({"accent": "#000001"}, {"accent": "#000002"}, {"accent": "#000003"}, "#000001"),
+    ({}, {"accent": "#000002"}, {"accent": "#000003"}, "#000002"),
+    ({}, {}, {"accent": "#000003"}, "#000003"),
+    ({}, {}, {}, render.DEFAULT_ACCENT),
+])
+def test_card_look_accent_precedence(tmp_path, card, style, site, want):
+    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+    lk = card_look(sc, sc.intro)
+    assert lk.accent == want
+    assert want in lk.background_css and "linear-gradient" in lk.background_css  # default background
+
+
+@pytest.mark.parametrize("card,style,site,want", [
+    ({"font": "Card"}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Card"),
+    ({}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Scen"),
+    ({}, {}, {"caption_font": "Site"}, "Site"),
+])
+def test_card_look_font_precedence(tmp_path, card, style, site, want):
+    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+    assert card_look(sc, sc.intro).font.startswith(f"{want}, ")
+
+
+def test_card_look_font_default(tmp_path):
+    sc = scenario(tmp_path, intro={"card": "T"})
+    assert card_look(sc, sc.intro).font == render.DEFAULT_FONT
+
+
+def test_card_look_logo_precedence(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "site.svg").write_text("<svg id='site'/>")
+    (tmp_path / "scen.svg").write_text("<svg id='scen'/>")
+    (tmp_path / "card.svg").write_text("<svg id='card'/>")
+
+    def logo(style=None, **card):
+        sc = scenario(tmp_path, {"logo": "site.svg"}, style, intro={"card": "T", **card})
+        return card_look(sc, sc.intro).logo_uri
+
+    assert logo(logo="card.svg") == render.data_uri(tmp_path / "card.svg")
+    assert logo({"logo": "scen.svg"}) == render.data_uri(tmp_path / "scen.svg")
+    assert logo() == render.data_uri(tmp_path / "sites" / "site.svg")
+    assert logo({"logo": "scen.svg"}, logo=False) is None  # false hides it even when the style has one
+    assert logo({"logo": False}) is None
+
+
+def test_card_look_background_colour_and_image(tmp_path):
+    Image.new("RGB", (4, 4), "red").save(tmp_path / "bg.png")
+    sc = scenario(tmp_path, intro={"card": "T", "background": "#112233", "text_color": "#000"},
+                  outro={"card": "U", "background": "bg.png"})
+    intro = card_look(sc, sc.intro)
+    assert intro.background_css == "#112233" and intro.text_color == "#000"
+    outro = card_look(sc, sc.outro)
+    assert outro.background_css == f'url("{render.data_uri(tmp_path / "bg.png")}") center/cover no-repeat'
+    assert outro.text_color == "#fff"
+
+
+def test_card_look_sanitizes_unvalidated_values(tmp_path):
+    """Cards built in code skip the loader: render-time sanitizing still falls back."""
+    sc = scenario(tmp_path, intro={"card": "T"})
+    bad = Card(card="T", accent="red;}</style><script>x()</script>", text_color="url(x)",
+               background="#1;}<script>", font="a;}</style>")
+    lk = card_look(sc, bad)
+    assert lk.accent == render.DEFAULT_ACCENT and lk.text_color == "#fff"
+    assert lk.font == render.DEFAULT_FONT and "<script>" not in lk.background_css
+    assert "<script>" not in render_card(bad, lk, VIEWPORT)
+
+
+def test_card_look_template_from_effective_style(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "a.html").write_text("{{title}}")
+    (tmp_path / "b.html").write_text("{{title}}!")
+    sc = scenario(tmp_path, {"card_template": "a.html"}, intro={"card": "T"})
+    assert card_look(sc, sc.intro).template == tmp_path / "sites" / "a.html"
+    sc = scenario(tmp_path, {"card_template": "a.html"}, {"card_template": "b.html"}, intro={"card": "T"})
+    assert card_look(sc, sc.intro).template == tmp_path / "b.html"
+    assert render_card(sc.intro, card_look(sc, sc.intro), VIEWPORT) == "T!"
+
+
+# --- caption_html -------------------------------------------------------------
+
+def test_caption_escapes_text():
+    html = caption_html("<b>Hi</b> & bye", Style(), VIEWPORT)
+    assert "<b>Hi</b>" not in html
+    assert "&lt;b&gt;Hi&lt;/b&gt; &amp; bye" in html
+
+
+def test_caption_is_transparent_wrap_with_shadow_padding():
+    html = caption_html("Hello", Style(), VIEWPORT)
+    assert 'id="wrap"' in html
+    assert f"padding: {render.CAPTION_SHADOW}px" in html
+    assert "background: transparent" in html
+    for needle in ("31px", "600", "rgba(20,16,24,.86)", "14px", "min(1500px, 90vw)"):
+        assert needle in html
+
+
+def test_caption_sanitizes_accent_and_font():
+    style = Style(accent="red;}</style><script>x()</script>", caption_font="a;}</style><script>y()</script>")
+    html = caption_html("T", style, VIEWPORT)
+    assert "<script>" not in html
+    assert render.safe_accent(style) == render.DEFAULT_ACCENT
+    assert render.safe_font(style) == render.DEFAULT_FONT
+
+
+def test_caption_font_from_style():
+    assert "Fira Sans" in caption_html("T", Style(caption_font='"Fira Sans"'), VIEWPORT)
+
+
+def test_caption_position_centres_above_bottom():
+    assert render.CAPTION_BOTTOM == 22
+    assert caption_position((600, 80), (1280, 720)) == (340, 720 - 80 - 22 + render.CAPTION_SHADOW)
+
+
+# --- RenderJob.key --------------------------------------------------------------
+
+def job(**kw) -> RenderJob:
+    base = dict(html="<p>a</p>", file=None, viewport=VIEWPORT, element="#wrap", transparent=True)
+    return RenderJob(**{**base, **kw})
+
+
+def test_key_is_stable_and_hex():
+    assert job().key == job().key
+    assert len(job().key) == 64 and int(job().key, 16) >= 0
+
+
+def test_key_changes_with_inputs():
+    keys = {
+        job().key,
+        job(html="<p>b</p>").key,
+        job(viewport=(1920, 1080)).key,
+        job(blur=(".secret",)).key,
+        job(blur=(".other",)).key,
+        job(transparent=False).key,
+        job(element=None).key,
+    }
+    assert len(keys) == 7
+
+
+def test_key_changes_with_blur_radius(monkeypatch):
+    before = job(blur=(".s",)).key
+    monkeypatch.setattr(render, "BLUR_PX", render.BLUR_PX + 3)
+    assert job(blur=(".s",)).key != before
+    # no blur: radius is irrelevant
+    monkeypatch.setattr(render, "BLUR_PX", 9)
+    nb = job().key
+    monkeypatch.setattr(render, "BLUR_PX", 20)
+    assert job().key == nb
+
+
+def test_key_uses_file_bytes(tmp_path):
+    f = tmp_path / "p.html"
+    f.write_text("<p>1</p>")
+    j = RenderJob(html=None, file=f, viewport=VIEWPORT, element=None, transparent=False)
+    k1 = j.key
+    f.write_text("<p>2</p>")
+    assert j.key != k1
+
+
+def test_key_includes_file_path(tmp_path):
+    """Byte-identical pages in different folders can load different relative assets."""
+    keys = set()
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        f = tmp_path / folder / "p.html"
+        f.write_text('<img src="logo.png">')
+        keys.add(RenderJob(html=None, file=f, viewport=VIEWPORT, element=None,
+                           transparent=False).key)
+    assert len(keys) == 2
+
+
+def test_key_includes_asset_bytes(monkeypatch):
+    before = job().key
+    real = Path.read_bytes
+
+    def patched(self):
+        data = real(self)
+        return data + b"x" if self.name == "card.html" else data
+
+    monkeypatch.setattr(Path, "read_bytes", patched)
+    assert job().key != before
+
+
+def test_job_requires_exactly_one_source():
+    with pytest.raises(ValueError):
+        RenderJob(html=None, file=None, viewport=VIEWPORT, element=None, transparent=False)
+    with pytest.raises(ValueError):
+        RenderJob(html="x", file=Path("a"), viewport=VIEWPORT, element=None, transparent=False)
+
+
+def test_render_dir(tmp_path):
+    from annai.models import Scenario
+    sc = Scenario.model_construct(root=tmp_path, name="demo")
+    assert render.render_dir(sc) == tmp_path / "clips" / "demo" / "render"
+
+
+# --- render_all cache -------------------------------------------------------------
+
+def test_render_all_cached_does_not_launch_browser(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("browser launched")
+
+    monkeypatch.setattr(render, "sync_playwright", boom)
+    j = job()
+    (tmp_path / f"{j.key}.png").write_bytes(b"png")
+    assert render_all([j], tmp_path, None) == {j: tmp_path / f"{j.key}.png"}
+
+
+def test_render_error_wraps_launch_failure(tmp_path):
+    with pytest.raises(render.RenderError, match="Chromium"):
+        render_all([job()], tmp_path, "/nonexistent/chrome")
+
+
+def test_render_error_from_a_job_is_not_wrapped_again(tmp_path, monkeypatch):
+    class Browser:
+        def new_page(self, **kw):
+            return object()
+
+        def close(self):
+            pass
+
+    class PW:
+        chromium = type("C", (), {"launch": staticmethod(lambda **kw: Browser())})()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def shoot(page, job, target):
+        raise render.RenderError("element '#wrap' not found or not visible")
+
+    monkeypatch.setattr(render, "sync_playwright", PW)
+    monkeypatch.setattr(render, "_shoot", shoot)
+    with pytest.raises(render.RenderError) as ei:
+        render_all([job()], tmp_path, None)
+    assert str(ei.value) == "element '#wrap' not found or not visible"
+
+
+# --- browser ------------------------------------------------------------------------
+
+def read_png(path: Path):
+    from PIL import Image
+    return Image.open(path).convert("RGBA")
+
+
+@pytest.fixture
+def chromium():
+    return os.environ.get("ANNAI_CHROMIUM") or None
+
+
+@pytest.mark.browser
+def test_caption_png(tmp_path, chromium):
+    j = RenderJob(html=caption_html("Hello world", Style(), VIEWPORT), file=None,
+                  viewport=VIEWPORT, element="#wrap", transparent=True)
+    out = render_all([j], tmp_path, chromium)[j]
+    img = read_png(out)
+    w, h = img.size
+    assert 0 < w < VIEWPORT[0] and 0 < h < 200
+    assert img.getpixel((0, 0))[3] == 0
+    pixels = [img.getpixel((x, y)) for y in range(h // 2 - 12, h // 2 + 12) for x in range(w)]
+    assert any(p[:3] == (255, 255, 255) and p[3] == 255 for p in pixels)
+    allpx = [img.getpixel((x, y)) for y in range(h) for x in range(w)]
+    assert any(p[3] not in (0, 255) and sum(p[:3]) < 200 for p in allpx)
+
+
+@pytest.mark.browser
+def test_card_png(tmp_path, chromium):
+    html = render_card(Card(card="Title", subtitle="Sub"), look(), VIEWPORT)
+    j = RenderJob(html=html, file=None, viewport=VIEWPORT, element=None, transparent=False)
+    img = read_png(render_all([j], tmp_path, chromium)[j])
+    assert img.size == VIEWPORT
+    assert img.getchannel("A").getextrema() == (255, 255)
+
+
+@pytest.mark.browser
+def test_blur_reduces_variance(tmp_path, chromium):
+    page = tmp_path / "p.html"
+    page.write_text(
+        "<!doctype html><body style='margin:0;background:#fff'>"
+        "<div class='secret' style='position:absolute;left:100px;top:100px;width:300px;height:80px;"
+        "font:700 40px monospace;color:#000'>SECRET 12345</div></body>"
+    )
+    plain = RenderJob(html=None, file=page, viewport=VIEWPORT, element=None, transparent=False)
+    blurred = RenderJob(html=None, file=page, viewport=VIEWPORT, element=None, transparent=False,
+                        blur=(".secret",))
+    out = render_all([plain, blurred], tmp_path / "c", chromium)
+
+    def variance(path):
+        import numpy as np
+        a = np.asarray(read_png(path).convert("L").crop((100, 100, 400, 180)), dtype=float)
+        return a.var()
+
+    assert variance(out[blurred]) < variance(out[plain]) * 0.6
+
+
+@pytest.mark.browser
+def test_missing_element_fails_fast(tmp_path, chromium):
+    import time
+    j = RenderJob(html="<p>x</p>", file=None, viewport=VIEWPORT, element="#nope", transparent=True)
+    t = time.monotonic()
+    with pytest.raises(render.RenderError, match="#nope") as ei:
+        render_all([j], tmp_path, chromium)
+    assert time.monotonic() - t < 15
+    assert "Chromium render failed" not in str(ei.value)
+    assert not list(tmp_path.glob("*.part")) and not list(tmp_path.glob("*.png"))

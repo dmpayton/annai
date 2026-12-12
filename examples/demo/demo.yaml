@@ -1,11 +1,22 @@
 # annai demo: a tour of the bundled Taskboard app (examples/demo/site).
-# Exercises every step verb, a setup hook, a run hook, a still and both cards.
+# Exercises every step verb, a setup hook, a run hook, a still, both cards and card styling.
 title: Taskboard tour
 site: demo                      # sites/demo.yaml
 viewport: 1280x720
 
-intro: { card: "Taskboard", subtitle: "A one-minute tour" }
-outro: { card: "That's Taskboard", subtitle: "Recorded with annai" }
+style:                          # overrides the site's style, key by key
+  logo: brand/logo.svg          # shown above the title on both cards
+
+intro:
+  card: "Taskboard"
+  subtitle: "A one-minute tour"
+  background: brand/intro-bg.svg  # an image (anything that isn't a colour)
+outro:
+  card: "That's Taskboard"
+  subtitle: "Recorded with annai"
+  background: "#0c2a21"
+  text_color: "#d9f2e8"
+  hold: 2.5s
 
 scenes:
   overview:
@@ -20,6 +31,7 @@ scenes:
         caption: "Overdue tasks stand out in red."
       - highlight: { css: ".task-list li.is-overdue", nth: 2 }
         hold: 2.5s
+      - highlight: ""               # clear the ring
       - hover: { css: ".task-list li", nth: "50%" }
         caption: "Hover a task for quick actions."
         hold: 3s
@@ -46,9 +58,9 @@ scenes:
   board:
     start: /index.html
     setup: ./steps/reset_board.py
+    caption: "The board shows the same tasks by status."  # opening caption
     steps:
-      - caption: "The board shows the same tasks by status."
-        hold: 1.5s
+      - hold: 1.5s
       - go: /tasks.html
         hold: 1.5s
       - drag: { from: { text: "Draft the quarterly newsletter" }, to: ".col-done .cards" }

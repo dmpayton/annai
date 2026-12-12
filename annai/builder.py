@@ -1,12 +1,22 @@
-"""Concatenate recorded clips into an mp4 with ffmpeg."""
+"""Composite recorded clips with their overlay and encode the mp4 (MoviePy)."""
 
 import math
-import subprocess
+import re
 import warnings
 from pathlib import Path
 
-from annai.cache import clip_path, read_sidecar, status
-from annai.models import Scenario
+from annai.browser import executable
+from annai.cache import (
+    clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
+)
+from annai.compose import (
+    CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
+)
+from annai.models import Card, Scenario, effective_style
+from annai.render import (
+    RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
+)
+from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
 
@@ -15,50 +25,37 @@ class BuildError(Exception):
     pass
 
 
+_SIZE = re.compile(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMG])?\s*", re.IGNORECASE | re.ASCII)
+
+
 def parse_size(value: str) -> int:
-    v = value.strip().upper()
-    try:
-        if v and v[-1] in _UNITS:
-            size = int(float(v[:-1]) * _UNITS[v[-1]])
-        else:
-            size = int(v)
-        if size <= 0:
-            raise ValueError
-        return size
-    except ValueError:
-        raise ValueError(
-            f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes"
-        ) from None
+    match = _SIZE.fullmatch(value)
+    size = 0
+    if match:
+        try:
+            size = int(float(match.group(1)) * _UNITS.get((match.group(2) or "").upper(), 1))
+        except OverflowError:  # float() gave inf
+            size = 0
+    if size <= 0:
+        raise ValueError(f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes")
+    return size
+
+
+def _size(wh) -> str:
+    return f"{wh[0]}x{wh[1]}"
 
 
 def video_bitrate(max_bytes: int, duration: float) -> int:
     return math.floor(max_bytes * 8 * 0.95 / duration)
 
 
-def ffmpeg_args(
-    entries: list[tuple[Path, float]],
-    out: Path,
-    *,
-    viewport: tuple[int, int],
-    bitrate: int | None,
-) -> list[str]:
-    w, h = viewport
-    args = ["ffmpeg", "-y"]
-    chains = []
-    for i, (path, trim) in enumerate(entries):
-        args += ["-i", str(path)]
-        head = f"trim=start={trim:.3f}," if trim else ""
-        chains.append(
-            f"[{i}:v]{head}setpts=PTS-STARTPTS,fps=25,scale={w}:{h},setsar=1[v{i}]"
-        )
-    inputs = "".join(f"[v{i}]" for i in range(len(entries)))
-    chains.append(f"{inputs}concat=n={len(entries)}:v=1:a=0[out]")
-    rate = ["-b:v", str(bitrate)] if bitrate else ["-crf", "23", "-preset", "medium"]
-    return [
-        *args, "-filter_complex", ";".join(chains), "-map", "[out]",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-        *rate, "-an", str(out),
-    ]
+def _prune_renders(cache: Path, used: set[Path]) -> None:
+    """After a successful build, drop cached PNGs it did not use (old captions, cards)."""
+    if not cache.is_dir():
+        return
+    for png in cache.glob("*.png"):
+        if png not in used:
+            png.unlink(missing_ok=True)
 
 
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
@@ -72,31 +69,116 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         if strict:
             raise BuildError(msg)
         warnings.warn(msg, stacklevel=2)
+    # Snapshot what this build is made of: the sidecar's fingerprint and take (the clip
+    # actually used), not the current fingerprint, so a stale scene stays stale. A sidecar
+    # removed since status() records None, so the scene does not show ok afterwards.
+    manifest = {name: manifest_entry(sc, name) for name in states}
 
-    entries: list[tuple[Path, float]] = []
-    total = 0.0
-    for name in states:
-        side = read_sidecar(sc, name) or {}
-        trim = float(side.get("trim_start", 0) or 0)
-        total += float(side.get("duration", 0) or 0) - trim
-        entries.append((clip_path(sc, name).resolve(), trim))
+    viewport = sc.viewport
+    style = effective_style(sc)
+    blur = (*sc.site.blur, *sc.blur)
+    jobs: dict[tuple, RenderJob] = {}
 
-    if max_size and total <= 0:
-        raise BuildError("cannot apply --max-size: total clip duration is not positive")
-    bitrate = video_bitrate(max_size, total) if max_size else None
-    out = sc.root / "out" / f"{sc.name}.mp4"
+    def caption_job(text: str) -> RenderJob:
+        return jobs.setdefault(("caption", text, viewport), RenderJob(
+            html=caption_html(text, style, viewport), file=None,
+            viewport=viewport, element="#wrap", transparent=True))
+
+    def card_job(card: Card) -> RenderJob:
+        if card.html is not None:
+            # Rendered as is, like an HTML still (but no blur). The cache key hashes this
+            # file's path and bytes only: assets it loads by relative URL are not tracked.
+            return RenderJob(html=None, file=card.html, viewport=viewport, element=None,
+                             transparent=False)
+        # The HTML embeds every input (accent, colours, font, background image and logo as
+        # data URIs, the template's text), so RenderJob.key changes whenever the card would.
+        return RenderJob(html=render_card(card, card_look(sc, card), viewport), file=None,
+                         viewport=viewport, element=None, transparent=False)
+
+    def still_job(still: Path) -> RenderJob | None:
+        suffix = still.suffix.lower()
+        if suffix in (".html", ".htm"):
+            return RenderJob(html=None, file=still, viewport=viewport, element=None,
+                             transparent=False, blur=blur)
+        if suffix == ".svg":
+            return RenderJob(html=still_html(still), file=None, viewport=viewport, element=None,
+                             transparent=False, blur=blur)
+        return None  # a raster image: fitted at composite time
+
+    out = output_path(sc)
+    clips = []
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            ffmpeg_args(entries, out, viewport=sc.viewport, bitrate=bitrate),
-            capture_output=True, text=True,
-        )
-    except FileNotFoundError:
-        raise BuildError("ffmpeg not found on PATH") from None
-    except OSError as e:
-        raise BuildError(f"cannot run ffmpeg: {e}") from e
-    if proc.returncode != 0:
-        out.unlink(missing_ok=True)
-        tail = "\n".join((proc.stderr or "").strip().splitlines()[-15:])
-        raise BuildError(f"ffmpeg failed (exit {proc.returncode}):\n{tail}")
+        # Planning reads files (timelines, stills, card templates, logos) that may have
+        # changed since load, so it sits inside the try: any failure is a BuildError.
+        plans = []  # (name, kind, data)
+        resized = []  # recorded scenes whose timeline viewport is not the scenario's
+        for name in states:
+            if name in ("_intro", "_outro"):
+                card = sc.intro if name == "_intro" else sc.outro
+                job = jobs[("card", name)] = card_job(card)
+                plans.append((name, "card", (job, card.hold or CARD_HOLD)))
+            elif recorded(sc, name):
+                tl = load_timeline(timeline_path(sc, name))
+                if tl is None:  # status() checked this; the file changed since
+                    raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+                if tuple(tl.viewport) != tuple(viewport):
+                    resized.append((name, tl.viewport))
+                spans = caption_spans(tl, sc.scenes[name])
+                for _, _, text in spans:
+                    caption_job(text)
+                plans.append((name, "video", (tl, spans)))
+            else:
+                scene = sc.scenes[name]
+                hold = scene.hold if scene.hold is not None else DEFAULT_HOLD
+                job = still_job(scene.still)
+                if job is not None:
+                    jobs[("still", name)] = job
+                if scene.caption:
+                    caption_job(scene.caption)
+                plans.append((name, "still", (scene, hold, job)))
+        if resized:
+            # Even when not --strict: frames of another size cannot be concatenated (the
+            # writer would produce a short, garbled mp4), and resizing would misplace the
+            # overlay drawn from timeline coordinates.
+            found = ", ".join(f"{n} ({_size(vp)})" for n, vp in resized)
+            raise BuildError(
+                f"scenes recorded at another size than the scenario viewport {_size(viewport)}: "
+                f"{found}. Re-record them: annai record {sc.path.name} "
+                f"{' '.join(n for n, _ in resized)}")
+        pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
+        for name, kind, data in plans:
+            if kind == "card":
+                job, hold = data
+                clips.append(image_clip(pngs[job], hold, [], viewport))
+            elif kind == "video":
+                tl, spans = data
+                captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
+                clip = scene_clip(clip_path(sc, name), tl, captions, style)
+                clips.append(clip)
+                if tuple(clip.size) != tuple(viewport):
+                    raise BuildError(
+                        f"scene {name}: clip frames are {_size(clip.size)}, scenario viewport is "
+                        f"{_size(viewport)}. Re-record it: annai record {sc.path.name} {name}")
+            else:
+                scene, hold, job = data
+                captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []
+                image = pngs[job] if job is not None else fit_image(scene.still, viewport)
+                clips.append(image_clip(image, hold, captions, viewport))
+        total = sum(c.duration for c in clips)
+        if max_size and total <= 0:
+            raise BuildError("cannot apply --max-size: total clip duration is not positive")
+        bitrate = video_bitrate(max_size, total) if max_size else None
+        done, clips = clips, []  # write_video closes what it is given
+        write_video(done, out, bitrate=bitrate)
+        write_manifest(sc, manifest, max_size=max_size)
+        _prune_renders(render_dir(sc), set(pngs.values()))
+    except BuildError:
+        raise
+    except RenderError as e:
+        raise BuildError(str(e)) from e
+    except Exception as e:
+        raise BuildError(f"cannot build {out.name}: {type(e).__name__}: {e}") from e
+    finally:
+        for clip in clips:
+            close_clip(clip)
     return out

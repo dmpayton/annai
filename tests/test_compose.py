@@ -1,0 +1,359 @@
+import re
+import subprocess
+
+import imageio_ffmpeg
+import numpy as np
+import pytest
+from PIL import Image
+
+from annai import compose
+from annai.compose import (
+    CAPTION_FADE,
+    FADE,
+    FPS,
+    RIPPLE,
+    TICK,
+    RingRun,
+    caption_spans,
+    cursor_at,
+    fit_image,
+    image_clip,
+    ring_runs,
+    scene_clip,
+    write_video,
+)
+from annai.models import Scene, Step, Style
+from annai.render import caption_position
+from annai.sprites import CURSOR_HOTSPOT, cursor_sprite
+from annai.timeline import Highlight, Timeline
+
+VP = (64, 48)
+GREY = 128
+
+
+def tl(**kw) -> Timeline:
+    base = dict(viewport=VP, start=0.0, end=2.0, steps=[], captions=[], cursor=[], clicks=[], highlights=[])
+    base.update(kw)
+    return Timeline(**base)
+
+
+def scene(*steps, caption=None) -> Scene:
+    return Scene(steps=[Step.from_raw(s) for s in steps], caption=caption)
+
+
+# --- constants ---------------------------------------------------------------
+
+def test_constants():
+    assert (FPS, FADE, CAPTION_FADE, RIPPLE) == (25, 0.4, 0.15, 0.35)
+
+
+# --- caption_spans -----------------------------------------------------------
+
+def test_scene_caption_at_zero_until_step_replaces_it():
+    sc = scene({"click": "a", "caption": "one"}, {"click": "b", "caption": "two"}, caption="intro")
+    t = tl(start=1.0, end=6.0, steps=[(1, 2.0), (2, 4.0)])
+    assert caption_spans(t, sc) == [(0.0, 1.0, "intro"), (1.0, 3.0, "one"), (3.0, 5.0, "two")]
+
+
+def test_step_without_caption_keeps_previous():
+    sc = scene({"click": "a", "caption": "one"}, {"click": "b"})
+    t = tl(start=0.0, end=5.0, steps=[(1, 1.0), (2, 3.0)])
+    assert caption_spans(t, sc) == [(1.0, 5.0, "one")]
+
+
+def test_empty_caption_hides_and_caption_verb():
+    sc = scene({"caption": "verb text"}, {"click": "b", "caption": ""}, {"caption": "back"})
+    t = tl(start=0.0, end=6.0, steps=[(1, 1.0), (2, 2.0), (3, 4.0)])
+    assert caption_spans(t, sc) == [(1.0, 2.0, "verb text"), (4.0, 6.0, "back")]
+
+
+def test_hook_captions_merge_by_time():
+    sc = scene({"run": "/x/hook.py", "caption": "step"}, {"click": "b"})
+    t = tl(start=0.0, end=6.0, steps=[(1, 1.0), (2, 4.0)], captions=[(2.5, "hook"), (3.0, "")])
+    assert caption_spans(t, sc) == [(1.0, 2.5, "step"), (2.5, 3.0, "hook")]
+
+
+def test_hook_caption_at_same_time_as_step_wins():
+    sc = scene({"run": "/x/hook.py", "caption": "step"})
+    t = tl(start=0.0, end=3.0, steps=[(1, 1.0)], captions=[(1.0, "hook")])
+    assert caption_spans(t, sc) == [(1.0, 3.0, "hook")]
+
+
+def test_events_before_start_clamp_to_zero():
+    sc = scene({"click": "a", "caption": "early"}, caption="intro")
+    t = tl(start=2.0, end=4.0, steps=[(1, 1.5)])
+    assert caption_spans(t, sc) == [(0.0, 2.0, "early")]
+
+
+def test_unknown_step_index_ignored_and_no_scene():
+    sc = scene({"click": "a", "caption": "one"})
+    t = tl(start=0.0, end=3.0, steps=[(1, 1.0), (7, 2.0)])
+    assert caption_spans(t, sc) == [(1.0, 3.0, "one")]
+    assert caption_spans(tl(end=2.0, captions=[(0.5, "h")]), None) == [(0.5, 2.0, "h")]
+
+
+def test_events_after_end_dropped():
+    t = tl(start=0.0, end=2.0, captions=[(1.0, "a"), (2.5, "late")])
+    assert caption_spans(t, None) == [(1.0, 2.0, "a")]
+
+
+# --- cursor_at ---------------------------------------------------------------
+
+def test_cursor_at():
+    s = [(1.0, 0.0, 0.0), (2.0, 10.0, 20.0), (3.0, 10.0, 20.0)]
+    assert cursor_at(s, 0.5) is None
+    assert cursor_at([], 1.0) is None
+    assert cursor_at(s, 1.0) == (0.0, 0.0)
+    assert cursor_at(s, 1.5) == (5.0, 10.0)
+    assert cursor_at(s, 2.5) == (10.0, 20.0)
+    assert cursor_at(s, 9.0) == (10.0, 20.0)
+
+
+def test_cursor_at_holds_across_long_gap():
+    s = [(1.0, 0.0, 0.0), (3.0, 10.0, 20.0), (3.04, 12.0, 20.0)]
+    assert cursor_at(s, 2.0) == (5.0, 10.0)  # ring boxes still interpolate
+    assert cursor_at(s, 2.0, hold_gap=2 * TICK) == (0.0, 0.0)
+    assert cursor_at(s, 2.99, hold_gap=2 * TICK) == (0.0, 0.0)
+    assert cursor_at(s, 3.0, hold_gap=2 * TICK) == (10.0, 20.0)
+
+
+def test_cursor_at_short_gap_interpolates():
+    s = [(1.0, 0.0, 0.0), (1.08, 8.0, 0.0)]  # exactly 2 ticks
+    x, y = cursor_at(s, 1.04, hold_gap=2 * TICK)
+    assert x == pytest.approx(4.0) and y == 0.0
+
+
+def test_cursor_at_duplicate_times():
+    s = [(0.0, 1.0, 1.0), (0.0, 5.0, 5.0), (1.0, 5.0, 5.0)]
+    assert cursor_at(s, 0.0) == (5.0, 5.0)
+
+
+# --- ring_runs ---------------------------------------------------------------
+
+def test_ring_runs_split_on_size_change():
+    h = Highlight(boxes=[(1.0, 0, 0, 20, 10), (1.5, 10, 0, 20.2, 10), (2.0, 20, 0, 30, 10)], until=3.0)
+    runs = ring_runs(h, offset=0.5, length=10.0)
+    assert runs == [
+        RingRun(start=0.5, end=1.5, w=20, h=10, points=[(0.5, 0, 0), (1.0, 10, 0)]),
+        RingRun(start=1.5, end=2.5, w=30, h=10, points=[(1.5, 20, 0)]),
+    ]
+    # Position interpolates between points within a run.
+    assert cursor_at(runs[0].points, 0.75) == (5.0, 0.0)
+
+
+def test_ring_runs_skip_hidden_boxes():
+    h = Highlight(boxes=[(0.0, 0, 0, 20, 10), (1.0, 0, 0, 0, 0), (2.0, 0, 0, 20, 0.2), (3.0, 0, 0, 20, 10)],
+                  until=4.0)
+    assert [(r.start, r.end, r.w, r.h) for r in ring_runs(h, 0.0, 10.0)] == [(0.0, 1.0, 20, 10), (3.0, 4.0, 20, 10)]
+
+
+def test_ring_runs_clipped():
+    h = Highlight(boxes=[(1.0, 0, 0, 20, 10)], until=9.0)
+    assert [(r.start, r.end) for r in ring_runs(h, offset=0.0, length=4.0)] == [(1.0, 4.0)]
+    assert ring_runs(h, offset=0.0, length=0.5) == []
+    h0 = Highlight(boxes=[(2.0, 0, 0, 20, 10)], until=2.0)
+    assert ring_runs(h0, offset=0.0, length=4.0) == []
+
+
+# --- rendering fixtures ------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def grey_mp4(tmp_path_factory):
+    from moviepy import ColorClip
+
+    path = tmp_path_factory.mktemp("compose") / "grey.mp4"
+    ColorClip(VP, color=(GREY, GREY, GREY), duration=2.0).write_videofile(
+        str(path), fps=25, codec="libx264", audio=False, logger=None,
+        ffmpeg_params=["-pix_fmt", "yuv420p", "-crf", "1"],
+    )
+    return path
+
+
+@pytest.fixture
+def red_png(tmp_path):
+    path = tmp_path / "cap.png"
+    Image.new("RGBA", (40, 40), (255, 0, 0, 255)).save(path)
+    return path
+
+
+def is_grey(px, tol=12):
+    return all(abs(int(c) - GREY) <= tol for c in px)
+
+
+def test_fade_from_black(grey_mp4):
+    clip = scene_clip(grey_mp4, tl(), [], Style())
+    try:
+        assert clip.get_frame(0).max() < 10
+        assert is_grey(clip.get_frame(1.0)[24, 32])
+        assert clip.duration == pytest.approx(2.0, abs=0.05)
+    finally:
+        compose.close_clip(clip)
+
+
+def test_caption_shown_in_span(grey_mp4, red_png):
+    clip = scene_clip(grey_mp4, tl(), [(0.5, 1.5, red_png)], Style())
+    x, y = caption_position((40, 40), VP)
+    cx, cy = x + 20, min(y + 20, VP[1] - 1)
+    try:
+        r, g, b = (int(v) for v in clip.get_frame(1.0)[cy, cx])
+        assert r > 200 and g < 50 and b < 50
+        assert is_grey(clip.get_frame(0.45)[cy, cx])
+        assert is_grey(clip.get_frame(1.6)[cy, cx])
+    finally:
+        compose.close_clip(clip)
+
+
+def test_cutting_and_cursor(grey_mp4):
+    # The pre-start sample is the initial position; the hotspot sits on it.
+    t = tl(start=0.5, end=1.8, cursor=[(0.1, 20.0, 10.0), (1.2, 40.0, 10.0)])
+    clip = scene_clip(grey_mp4, t, [], Style())
+    sprite = cursor_sprite()
+    hx, hy = CURSOR_HOTSPOT
+    dx, dy = 2, 7  # an interior (white) pixel of the arrow, relative to the tip
+    assert sprite[hy + dy, hx + dx, 3] > 250 and sprite[hy + dy, hx + dx, 0] > 240
+    try:
+        assert clip.duration == pytest.approx(1.3, abs=0.05)
+        f = clip.get_frame(0.6)  # idle gap from the pre-start point: holds, no drift
+        assert min(f[10 + dy, 20 + dx]) > 230
+        f = clip.get_frame(0.7)  # = timeline 1.2: moved to x=40
+        assert min(f[10 + dy, 40 + dx]) > 230
+        assert is_grey(f[10 + dy, 20 + dx])
+    finally:
+        compose.close_clip(clip)
+
+
+def test_cursor_hidden_before_first_sample(grey_mp4):
+    clip = scene_clip(grey_mp4, tl(cursor=[(1.0, 20.0, 10.0)]), [], Style())
+    try:
+        assert is_grey(clip.get_frame(0.6)[17, 22])
+        assert min(clip.get_frame(1.2)[17, 22]) > 230
+    finally:
+        compose.close_clip(clip)
+
+
+def test_ring_border_and_interior(grey_mp4):
+    h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0)
+    clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"))
+    try:
+        f = clip.get_frame(1.0)
+        r, g, b = (int(v) for v in f[24, 17])  # left border: x = 22 - RING_PAD + 1
+        assert b > 200 and r < 80 and g < 80
+        assert is_grey(f[24, 32])  # interior
+    finally:
+        compose.close_clip(clip)
+
+
+def test_click_ripple(grey_mp4):
+    t = tl(clicks=[(0.9, 32.0, 24.0), (0.05, 1.0, 1.0)], start=0.1)
+    clip = scene_clip(grey_mp4, t, [], Style(accent="#0000ff"))
+    try:
+        frames = [clip.get_frame(0.8 + i * RIPPLE / 4 + 0.01) for i in range(4)]
+        assert any(not is_grey(f[24, 32 + 8], tol=30) for f in frames[:2])
+        assert is_grey(clip.get_frame(0.8 + RIPPLE + 0.05)[24, 40])
+    finally:
+        compose.close_clip(clip)
+
+
+def test_image_clip_grayscale():
+    clip = image_clip(np.full((48, 64), 90, np.uint8), 1.0, [], VP)
+    try:
+        assert tuple(int(v) for v in clip.get_frame(0.5)[10, 10]) == (90, 90, 90)
+    finally:
+        compose.close_clip(clip)
+
+
+def test_write_video_closes_inputs_when_concat_fails(monkeypatch, tmp_path):
+    closed = []
+    clip = image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)
+    monkeypatch.setattr(compose, "close_clip", lambda c: closed.append(c))
+
+    def bad_concat(*a, **kw):
+        raise RuntimeError("concat failed")
+
+    monkeypatch.setattr(compose, "concatenate_videoclips", bad_concat)
+    with pytest.raises(RuntimeError):
+        write_video([clip], tmp_path / "x.mp4", bitrate=None)
+    assert closed == [clip]
+
+
+def test_fit_image(tmp_path):
+    path = tmp_path / "wide.png"
+    Image.new("RGBA", (128, 32), (0, 255, 0, 255)).save(path)
+    arr = fit_image(path, VP)
+    assert arr.shape == (48, 64, 3) and arr.dtype == np.uint8
+    assert tuple(arr[24, 32]) == (0, 255, 0)
+    assert tuple(arr[2, 32]) == (0, 0, 0)  # letterbox
+
+
+def test_image_clip_caption_and_fades(red_png):
+    still = np.full((48, 64, 3), 200, np.uint8)
+    clip = image_clip(still, 2.0, [(0.0, 2.0, red_png)], VP)
+    x, y = caption_position((40, 40), VP)
+    try:
+        assert clip.duration == pytest.approx(2.0)
+        assert clip.get_frame(0).max() < 10
+        assert tuple(int(v) for v in clip.get_frame(1.0)[2, 2]) == (200, 200, 200)
+        assert clip.get_frame(1.0)[y + 5, x + 20][0] > 200
+    finally:
+        compose.close_clip(clip)
+
+
+def probe(path):
+    proc = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)],
+                          capture_output=True, text=True)
+    return proc.stderr
+
+
+def test_write_video(grey_mp4, tmp_path):
+    clips = [scene_clip(grey_mp4, tl(end=1.0), [], Style()),
+             image_clip(np.zeros((48, 64, 3), np.uint8), 0.6, [], VP)]
+    out = tmp_path / "out" / "demo.mp4"
+    write_video(clips, out, bitrate=None)
+    info = probe(out)
+    assert "25 fps" in info and "yuv420p" in info and "h264" in info
+    h, m, s = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+    assert int(h) * 3600 + int(m) * 60 + float(s) == pytest.approx(1.6, abs=0.05)
+    assert sorted(p.name for p in out.parent.iterdir()) == ["demo.mp4"]
+
+
+def test_write_video_failure_leaves_nothing(grey_mp4, tmp_path, monkeypatch):
+    from moviepy import VideoClip
+
+    def boom(self, *a, **kw):
+        (out.parent / ".demo.part.mp4").write_bytes(b"partial")
+        raise RuntimeError("encode failed")
+
+    monkeypatch.setattr(VideoClip, "write_videofile", boom)
+    out = tmp_path / "demo.mp4"
+    with pytest.raises(RuntimeError):
+        write_video([image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)], out, bitrate=500_000)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_scene_clip_closes_source_on_any_failure(monkeypatch):
+    closed = []
+
+    class Source:
+        duration = 5.0
+
+        def subclipped(self, *a):
+            raise RuntimeError("decode failed")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(compose, "VideoFileClip", lambda *a, **kw: Source())
+    with pytest.raises(RuntimeError, match="decode failed"):
+        scene_clip("x.webm", Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[],
+                                       cursor=[], clicks=[], highlights=[]), [], Style())
+    assert closed == [True]
+
+
+def test_write_video_rejects_mixed_frame_sizes(tmp_path):
+    """Mixed sizes would reach one raw-video writer and give a short, garbled mp4."""
+    big = image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)
+    small = image_clip(np.zeros((24, 32, 3), np.uint8), 0.4, [], (32, 24))
+    out = tmp_path / "demo.mp4"
+    with pytest.raises(ValueError, match=r"frame sizes differ: 64x48 and 32x24"):
+        write_video([big, small], out, bitrate=None)
+    assert list(tmp_path.iterdir()) == []

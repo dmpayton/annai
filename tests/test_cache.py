@@ -2,11 +2,26 @@ import shutil
 
 import yaml
 
+import json
+
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, status, write_sidecar,
+    COMPOSE_FORMAT, RECORD_FORMAT, clip_dir, clip_path, compose_fingerprint, fail_path,
+    manifest_entry, manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
+    status, timeline_path, write_manifest, write_sidecar,
 )
 from annai.models import load_scenario
+from annai.timeline import Timeline, save_timeline
 
+
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
 
 def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
@@ -15,9 +30,15 @@ def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
         "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
+    touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
+
+
+def seed_timeline(sc, scene):
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                           cursor=[], clicks=[], highlights=[]), timeline_path(sc, scene))
 
 
 def test_paths(tmp_path):
@@ -26,50 +47,158 @@ def test_paths(tmp_path):
     assert clip_path(sc, "a") == tmp_path / "clips" / "t" / "a.webm"
     assert sidecar_path(sc, "a") == tmp_path / "clips" / "t" / "a.json"
     assert fail_path(sc, "a") == tmp_path / "clips" / "t" / "a.fail.png"
+    assert timeline_path(sc, "a") == tmp_path / "clips" / "t" / "a.timeline.json"
 
 
-def test_fingerprint_stable_and_caption_sensitive(tmp_path):
+SCENES = {
+    "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},
+    "b": {"steps": [{"go": "/b"}]},
+}
+
+
+def scenes_with(**over):
+    """SCENES with scene ``a`` replaced; ``b`` unchanged."""
+    return {**SCENES, **over}
+
+
+def take(sc, scene):
+    """Fake a recording: clip, timeline and a format-2 sidecar with the current record fp."""
+    clip_dir(sc).mkdir(parents=True, exist_ok=True)
+    clip_path(sc, scene).write_bytes(b"x")
+    seed_timeline(sc, scene)
+    write_sidecar(sc, scene, fingerprint=record_fingerprint(sc, scene))
+
+
+def built(sc):
+    """Fake a successful build, as the builder records it."""
+    out = sc.root / "out" / f"{sc.name}.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"mp4")
+    write_manifest(sc, {name: manifest_entry(sc, name) for name in sc.ordered_scene_names()})
+
+
+def test_formats():
+    assert RECORD_FORMAT == 2 and COMPOSE_FORMAT == 1
+
+
+def test_record_fingerprint_none_for_cards_and_stills(tmp_path):
+    sc = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+               intro={"card": "T"}, outro={"card": "B"})
+    assert record_fingerprint(sc, "_intro") is None
+    assert record_fingerprint(sc, "_outro") is None
+    assert record_fingerprint(sc, "s") is None
+    assert len(record_fingerprint(sc, "a")) == 64
+
+
+def test_step_caption_changes_compose_not_record(tmp_path):
     sc = build(tmp_path)
-    assert fingerprint(sc, "a") == fingerprint(sc, "a")
-    assert len(fingerprint(sc, "a")) == 64
-    changed = build(tmp_path, {
-        "a": {"steps": [{"go": "/a"}, {"caption": "Goodbye"}]},
-        "b": {"steps": [{"go": "/b"}]},
-    })
-    assert fingerprint(changed, "a") != fingerprint(sc, "a")
-    assert fingerprint(changed, "b") == fingerprint(sc, "b")
+    assert record_fingerprint(sc, "a") == record_fingerprint(sc, "a")
+    changed = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Goodbye"}]}))
+    assert record_fingerprint(changed, "a") == record_fingerprint(sc, "a")
+    assert compose_fingerprint(changed, "a") != compose_fingerprint(sc, "a")
+    assert compose_fingerprint(changed, "b") == compose_fingerprint(sc, "b")
 
 
-def test_fingerprint_tracks_run_and_setup_files(tmp_path):
+def test_inline_step_caption_changes_compose_not_record(tmp_path):
+    one = build(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "One"}]}})
+    two = build(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Two"}]}})
+    assert record_fingerprint(one, "a") == record_fingerprint(two, "a")
+    assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
+
+
+def test_scene_caption_changes_compose_not_record(tmp_path):
+    one = build(tmp_path, {"a": {"caption": "One", "steps": [{"go": "/a"}]}})
+    two = build(tmp_path, {"a": {"caption": "Two", "steps": [{"go": "/a"}]}})
+    assert record_fingerprint(one, "a") == record_fingerprint(two, "a")
+    assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
+
+
+def test_caption_position_matters_to_compose(tmp_path):
+    first = build(tmp_path, {"a": {"steps": [{"caption": "X"}, {"go": "/a"}, {"caption": None}]}})
+    moved = build(tmp_path, {"a": {"steps": [{"caption": None}, {"go": "/a"}, {"caption": "X"}]}})
+    assert compose_fingerprint(first, "a") != compose_fingerprint(moved, "a")
+
+
+def test_style_changes_compose_not_record(tmp_path):
+    base = build(tmp_path)
+    for style in ({"accent": "#123456"}, {"caption_font": "Georgia"}):
+        other = build(tmp_path, style=style)
+        assert record_fingerprint(other, "a") == record_fingerprint(base, "a")
+        assert compose_fingerprint(other, "a") != compose_fingerprint(base, "a")
+
+
+def test_record_fingerprint_tracks_run_and_setup_files(tmp_path):
     (tmp_path / "r.py").write_text("def step(page, ctx): pass\n")
     (tmp_path / "s.py").write_text("def setup(ctx): pass\n")
     scenes = {"a": {"setup": "s.py", "steps": [{"run": "r.py"}]}}
-    before = fingerprint(build(tmp_path, scenes), "a")
+    before = record_fingerprint(build(tmp_path, scenes), "a")
     (tmp_path / "r.py").write_text("def step(page, ctx): print(1)\n")
-    mid = fingerprint(build(tmp_path, scenes), "a")
+    mid = record_fingerprint(build(tmp_path, scenes), "a")
     assert mid != before
     (tmp_path / "s.py").write_text("def setup(ctx): print(1)\n")
-    assert fingerprint(build(tmp_path, scenes), "a") != mid
+    assert record_fingerprint(build(tmp_path, scenes), "a") != mid
 
 
-def test_fingerprint_tracks_still_and_missing_file(tmp_path):
+def test_record_fingerprint_tracks_steps_and_hold(tmp_path):
+    base = record_fingerprint(build(tmp_path), "a")
+    added = scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello"}, {"go": "/c"}]})
+    assert record_fingerprint(build(tmp_path, added), "a") != base
+    held = scenes_with(a={"hold": "2s", "steps": [{"go": "/a"}, {"caption": "Hello"}]})
+    assert record_fingerprint(build(tmp_path, held), "a") != base
+    step_hold = scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello", "hold": "2s"}]})
+    assert record_fingerprint(build(tmp_path, step_hold), "a") != base
+
+
+def test_record_fingerprint_site_and_viewport(tmp_path):
+    base = record_fingerprint(build(tmp_path), "a")
+    assert record_fingerprint(build(tmp_path, viewport="1280x720"), "a") != base
+    assert record_fingerprint(build(tmp_path, blur=[".k"]), "a") != base
+    assert record_fingerprint(build(tmp_path, site="base_url: http://x\nblur: ['.k']\n"), "a") != base
+    assert record_fingerprint(build(tmp_path, site="base_url: http://y\n"), "a") != base
+
+
+def test_record_fingerprint_tracks_auth_hook(tmp_path):
+    (tmp_path / "sites").mkdir()
+    hook = tmp_path / "sites" / "auth.py"
+    hook.write_text("def cookies(ctx): return []\n")
+    site = "base_url: http://x\nauth:\n  hook: auth.py\n"
+    before = record_fingerprint(build(tmp_path, site=site), "a")
+    hook.write_text("def cookies(ctx): return [1]\n")
+    assert record_fingerprint(build(tmp_path, site=site), "a") != before
+
+
+def test_compose_fingerprint_tracks_still_bytes_hold_and_missing_file(tmp_path):
     scenes = {"a": {"still": "x.png"}}
-    missing = fingerprint(build(tmp_path, scenes), "a")
+    sc = build(tmp_path, scenes)
+    (tmp_path / "x.png").unlink()  # removed after load
+    missing = compose_fingerprint(sc, "a")
     (tmp_path / "x.png").write_bytes(b"1")
-    present = fingerprint(build(tmp_path, scenes), "a")
+    present = compose_fingerprint(build(tmp_path, scenes), "a")
     assert present != missing
     (tmp_path / "x.png").write_bytes(b"2")
-    assert fingerprint(build(tmp_path, scenes), "a") != present
+    edited = compose_fingerprint(build(tmp_path, scenes), "a")
+    assert edited != present
+    assert compose_fingerprint(build(tmp_path, {"a": {"still": "x.png", "hold": "5s"}}), "a") != edited
+    captioned = {"a": {"still": "x.png", "caption": "C"}}
+    assert compose_fingerprint(build(tmp_path, captioned), "a") != edited
 
 
-def test_fingerprint_site_and_viewport(tmp_path):
-    base = fingerprint(build(tmp_path), "a")
-    assert fingerprint(build(tmp_path, viewport="1280x720"), "a") != base
-    assert fingerprint(build(tmp_path, blur=[".k"]), "a") != base
-    assert fingerprint(build(tmp_path, site="base_url: http://y\n"), "a") != base
+def test_compose_fingerprint_blur_only_for_html_and_svg_stills(tmp_path):
+    (tmp_path / "x.png").write_bytes(b"1")
+    (tmp_path / "x.svg").write_text("<svg/>")
+    for still, sensitive in (("x.png", False), ("x.svg", True)):
+        scenes = {"a": {"still": still}}
+        plain = compose_fingerprint(build(tmp_path, scenes), "a")
+        blurred = compose_fingerprint(build(tmp_path, scenes, blur=[".k"]), "a")
+        assert (plain != blurred) is sensitive
 
 
-def test_fingerprint_cards(tmp_path):
+def test_compose_fingerprint_viewport(tmp_path):
+    base = compose_fingerprint(build(tmp_path), "a")
+    assert compose_fingerprint(build(tmp_path, viewport="1280x720"), "a") != base
+
+
+def test_compose_fingerprint_cards(tmp_path):
     (tmp_path / "sites").mkdir(exist_ok=True)
     logo = tmp_path / "sites" / "logo.svg"
     logo.write_text("<svg/>")
@@ -78,73 +207,20 @@ def test_fingerprint_cards(tmp_path):
         return build(tmp_path, site="base_url: http://x\nstyle:\n  logo: logo.svg\n",
                      intro={"card": card}, outro={"card": "Bye"})
 
-    base = fingerprint(make(), "_intro")
-    assert fingerprint(make(), "_intro") == base
-    assert fingerprint(make("Other"), "_intro") != base
-    assert fingerprint(make("Other"), "_outro") == fingerprint(make(), "_outro")
+    base = compose_fingerprint(make(), "_intro")
+    assert compose_fingerprint(make(), "_intro") == base
+    assert compose_fingerprint(make("Other"), "_intro") != base
+    assert compose_fingerprint(make("Other"), "_outro") == compose_fingerprint(make(), "_outro")
     logo.write_text("<svg id='2'/>")
-    assert fingerprint(make(), "_intro") != base
-    edited = fingerprint(make(), "_intro")
-    logo.unlink()
-    assert fingerprint(make(), "_intro") != edited  # missing logo must not crash
+    assert compose_fingerprint(make(), "_intro") != base
+    sc = make()
+    edited = compose_fingerprint(sc, "_intro")
+    logo.unlink()  # after load: loading now rejects a missing logo
+    assert compose_fingerprint(sc, "_intro") != edited  # missing logo must not crash
 
 
-def test_sidecar_roundtrip(tmp_path):
-    sc = build(tmp_path)
-    assert read_sidecar(sc, "a") is None
-    write_sidecar(sc, "a", trim_start=0.5, duration=3.25)
-    data = read_sidecar(sc, "a")
-    assert data["fingerprint"] == fingerprint(sc, "a")
-    assert data["trim_start"] == 0.5 and data["duration"] == 3.25
-    assert "T" in data["recorded_at"]
-
-
-def test_status_lifecycle(tmp_path):
-    sc = build(tmp_path)
-    assert status(sc) == {"a": "missing", "b": "missing"}
-    clip_dir(sc).mkdir(parents=True)
-    clip_path(sc, "a").write_bytes(b"x")
-    assert status(sc)["a"] == "missing"  # clip but no sidecar
-    write_sidecar(sc, "a", trim_start=0, duration=1)
-    assert status(sc) == {"a": "ok", "b": "missing"}
-    edited = build(tmp_path, {
-        "a": {"steps": [{"go": "/a"}, {"caption": "Changed"}]},
-        "b": {"steps": [{"go": "/b"}]},
-    })
-    assert status(edited) == {"a": "stale", "b": "missing"}
-
-
-def test_status_sidecar_without_clip_is_missing(tmp_path):
-    sc = build(tmp_path)
-    clip_dir(sc).mkdir(parents=True)
-    write_sidecar(sc, "a", trim_start=0, duration=1)
-    assert status(sc)["a"] == "missing"
-
-
-def test_fingerprint_tracks_auth_hook(tmp_path):
-    (tmp_path / "sites").mkdir()
-    hook = tmp_path / "sites" / "auth.py"
-    hook.write_text("def cookies(ctx): return []\n")
-    site = "base_url: http://x\nauth:\n  hook: auth.py\n"
-    before = fingerprint(build(tmp_path, site=site), "a")
-    hook.write_text("def cookies(ctx): return [1]\n")
-    assert fingerprint(build(tmp_path, site=site), "a") != before
-
-
-def test_status_stale_when_run_file_edited(tmp_path):
-    (tmp_path / "r.py").write_text("def step(page, ctx): pass\n")
-    sc = build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})
-    clip_dir(sc).mkdir(parents=True)
-    clip_path(sc, "a").write_bytes(b"x")
-    write_sidecar(sc, "a", trim_start=0, duration=1)
-    assert status(sc) == {"a": "ok"}
-    (tmp_path / "r.py").write_text("def step(page, ctx): print(1)\n")
-    assert status(build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})) == {"a": "stale"}
-
-
-def test_fingerprint_independent_of_project_location(tmp_path):
-    scenes = {"a": {"setup": "s.py", "still": None, "steps": [{"run": "r.py"}]}}
-    scenes["a"].pop("still")
+def test_fingerprints_independent_of_project_location(tmp_path):
+    scenes = {"a": {"setup": "s.py", "steps": [{"run": "r.py"}]}, "s": {"still": "bg.png"}}
     site = "base_url: http://x\nauth:\n  hook: auth.py\nstyle:\n  logo: logo.svg\n"
     first = tmp_path / "one"
     first.mkdir()
@@ -153,15 +229,222 @@ def test_fingerprint_independent_of_project_location(tmp_path):
         (first / name).write_text("x\n")
     (first / "sites" / "auth.py").write_text("y\n")
     (first / "sites" / "logo.svg").write_text("<svg/>")
-    a = build(first, scenes, site=site, intro={"card": "T"})
+    (first / "bg.png").write_bytes(b"png")
+    intro = {"card": "T", "background": "bg.png"}
+    a = build(first, scenes, site=site, intro=intro)
     second = tmp_path / "two" / "deeper"
     shutil.copytree(first, second)
-    b = build(second, scenes, site=site, intro={"card": "T"})
-    for name in ("a", "_intro"):
-        assert fingerprint(a, name) == fingerprint(b, name)
+    b = build(second, scenes, site=site, intro=intro)
+    for name in ("a", "s", "_intro"):
+        assert record_fingerprint(a, name) == record_fingerprint(b, name)
+        assert compose_fingerprint(a, name) == compose_fingerprint(b, name)
 
 
-def test_write_sidecar_uses_given_fingerprint(tmp_path):
+def test_sidecar_roundtrip(tmp_path):
     sc = build(tmp_path)
-    write_sidecar(sc, "a", trim_start=0.5, duration=2.0, fingerprint="abc")
-    assert read_sidecar(sc, "a")["fingerprint"] == "abc"
+    assert read_sidecar(sc, "a") is None
+    write_sidecar(sc, "a", fingerprint="abc")
+    data = read_sidecar(sc, "a")
+    assert data["format"] == 2 and data["record_fingerprint"] == "abc"
+    assert "T" in data["recorded_at"]
+    assert "trim_start" not in data and "duration" not in data
+
+
+def test_read_sidecar_rejects_old_format(tmp_path):
+    sc = build(tmp_path)
+    clip_dir(sc).mkdir(parents=True)
+    sidecar_path(sc, "a").write_text(json.dumps(
+        {"fingerprint": record_fingerprint(sc, "a"), "trim_start": 0.5, "duration": 2.0}))
+    assert read_sidecar(sc, "a") is None
+
+
+def test_manifest_roundtrip(tmp_path):
+    sc = build(tmp_path)
+    assert manifest_path(sc) == tmp_path / "out" / "t.json"
+    assert read_manifest(sc) is None
+    write_manifest(sc, {"a": {"record": "r", "compose": "c"}})
+    data = read_manifest(sc)
+    assert data["scenes"] == {"a": {"record": "r", "compose": "c"}}
+    assert "T" in data["built_at"]
+
+
+def test_status_lifecycle(tmp_path):
+    sc = build(tmp_path)
+    assert status(sc) == {"a": "missing", "b": "missing"}
+    clip_dir(sc).mkdir(parents=True)
+    clip_path(sc, "a").write_bytes(b"x")
+    assert status(sc)["a"] == "missing"  # clip but no sidecar
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    assert status(sc)["a"] == "missing"  # no timeline
+    seed_timeline(sc, "a")
+    assert status(sc) == {"a": "rebuild", "b": "missing"}  # never built
+    take(sc, "b")
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+    built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_status_step_caption_edit_is_rebuild(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    edited = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Changed"}]}))
+    assert status(edited) == {"a": "rebuild", "b": "ok"}
+
+
+def test_status_scene_caption_edit_is_rebuild(tmp_path):
+    scenes = {"a": {"caption": "One", "steps": [{"go": "/a"}]}}
+    sc = build(tmp_path, scenes)
+    take(sc, "a"), built(sc)
+    assert status(sc) == {"a": "ok"}
+    assert status(build(tmp_path, {"a": {"caption": "Two", "steps": [{"go": "/a"}]}})) == {"a": "rebuild"}
+
+
+def test_status_accent_edit_is_rebuild(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    assert status(build(tmp_path, style={"accent": "#123456"})) == {"a": "rebuild", "b": "rebuild"}
+
+
+def test_status_hold_step_and_blur_edits_are_stale(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    held = scenes_with(a={"hold": "2s", "steps": [{"go": "/a"}, {"caption": "Hello"}]})
+    assert status(build(tmp_path, held)) == {"a": "stale", "b": "ok"}
+    added = scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello"}, {"go": "/c"}]})
+    assert status(build(tmp_path, added)) == {"a": "stale", "b": "ok"}
+    assert status(build(tmp_path, blur=[".k"])) == {"a": "stale", "b": "stale"}
+
+
+def test_status_stale_when_run_file_edited(tmp_path):
+    (tmp_path / "r.py").write_text("def step(page, ctx): pass\n")
+    sc = build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})
+    take(sc, "a"), built(sc)
+    assert status(sc) == {"a": "ok"}
+    (tmp_path / "r.py").write_text("def step(page, ctx): print(1)\n")
+    assert status(build(tmp_path, {"a": {"steps": [{"run": "r.py"}]}})) == {"a": "stale"}
+
+
+def test_status_rebuild_when_mp4_or_manifest_missing(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    manifest_path(sc).unlink()
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+    built(sc)
+    (tmp_path / "out" / "t.mp4").unlink()
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+
+
+def test_status_rebuild_after_rerecord(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    first = read_sidecar(sc, "a")["take"]
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))  # same fp, a new take
+    assert read_sidecar(sc, "a")["take"] != first
+    assert status(sc) == {"a": "rebuild", "b": "ok"}  # the mp4 still holds the old take
+    built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_status_rebuild_when_manifest_has_other_record_fp(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    manifest = read_manifest(sc)
+    manifest["scenes"]["a"]["record"] = "0" * 64
+    write_manifest(sc, manifest["scenes"])
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+
+
+def test_status_sidecar_without_take_is_rebuild_until_built(tmp_path):
+    """A sidecar from before takes were tracked: no take id, so status cannot prove ok."""
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    data = json.loads(sidecar_path(sc, "a").read_text())
+    del data["take"]
+    sidecar_path(sc, "a").write_text(json.dumps(data))
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+    built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_status_rebuild_when_scene_order_changes(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    sc.path.write_text(yaml.safe_dump(
+        {"site": "demo", "scenes": {"b": SCENES["b"], "a": SCENES["a"]}}, sort_keys=False))
+    swapped = load_scenario(sc.path)
+    assert list(swapped.scenes) == ["b", "a"]
+    assert status(swapped) == {"b": "rebuild", "a": "rebuild"}
+    dropped = build(tmp_path, {"a": SCENES["a"]})
+    assert status(dropped) == {"a": "rebuild"}
+
+
+def test_status_sidecar_without_clip_is_missing(tmp_path):
+    sc = build(tmp_path)
+    clip_dir(sc).mkdir(parents=True)
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    seed_timeline(sc, "a")
+    assert status(sc)["a"] == "missing"
+
+
+def test_status_old_format_sidecar_is_missing(tmp_path):
+    sc = build(tmp_path)
+    clip_dir(sc).mkdir(parents=True)
+    clip_path(sc, "a").write_bytes(b"x")
+    old = {"fingerprint": "f" * 64, "recorded_at": "2026-01-01T00:00:00+00:00",
+           "trim_start": 0.5, "duration": 2.0}
+    sidecar_path(sc, "a").write_text(json.dumps(old))
+    assert status(sc)["a"] == "missing"  # clip, old sidecar, no timeline
+    seed_timeline(sc, "a")
+    assert status(sc)["a"] == "missing"  # a timeline does not rescue a format-1 sidecar
+
+
+def test_recorded_truth_table(tmp_path):
+    sc = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+               intro={"card": "T"}, outro={"card": "B"})
+    assert [recorded(sc, n) for n in sc.ordered_scene_names()] == [False, True, False, False]
+
+
+def test_status_cards_and_stills_rebuild_never_missing(tmp_path):
+    (tmp_path / "x.png").write_bytes(b"1")
+    scenes = {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}}
+    sc = build(tmp_path, scenes, intro={"card": "T"}, outro={"card": "B"})
+    assert status(sc) == {"_intro": "rebuild", "a": "missing", "s": "rebuild", "_outro": "rebuild"}
+    take(sc, "a"), built(sc)
+    assert set(status(sc).values()) == {"ok"}
+
+
+def test_status_card_text_and_still_edits_are_rebuild(tmp_path):
+    (tmp_path / "x.png").write_bytes(b"1")
+    scenes = {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}}
+    sc = build(tmp_path, scenes, intro={"card": "T"}, outro={"card": "B"})
+    take(sc, "a"), built(sc)
+    edited = build(tmp_path, scenes, intro={"card": "Other"}, outro={"card": "B"})
+    assert status(edited) == {"_intro": "rebuild", "a": "ok", "s": "ok", "_outro": "ok"}
+    (tmp_path / "x.png").write_bytes(b"2")
+    assert status(sc) == {"_intro": "ok", "a": "ok", "s": "rebuild", "_outro": "ok"}
+
+
+def test_sidecar_and_manifest_writes_are_atomic(tmp_path, monkeypatch):
+    import annai.cache as cache
+    sc = build(tmp_path)
+    take(sc, "a"), built(sc)
+    side_before = sidecar_path(sc, "a").read_text()
+    manifest_before = manifest_path(sc).read_text()
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cache.os, "replace", fail)
+    for write in (lambda: write_sidecar(sc, "a", fingerprint="f"),
+                  lambda: write_manifest(sc, {"a": {}})):
+        try:
+            write()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("expected OSError")
+    assert sidecar_path(sc, "a").read_text() == side_before
+    assert manifest_path(sc).read_text() == manifest_before
+    leftovers = [p.name for d in (clip_dir(sc), manifest_path(sc).parent) for p in d.iterdir()
+                 if p.name.endswith(".part")]
+    assert leftovers == []

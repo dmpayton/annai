@@ -8,19 +8,21 @@
     width: {{width}}; height: {{height}}; overflow: hidden;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 3vh; box-sizing: border-box; padding: 6vh 8vw;
-    background: {{accent}};
-    background-image: linear-gradient(160deg, rgba(255,255,255,.12), rgba(0,0,0,.28));
-    color: #fff; font-family: {{font}}; text-align: center;
+    background: {{background}};
+    color: {{text_color}}; font-family: {{font}}; text-align: center;
   }
   .logo { max-height: 18vh; max-width: 40vw; object-fit: contain; margin-bottom: 2vh; }
   .title { margin: 0; font-size: 7vh; font-weight: 800; line-height: 1.1; letter-spacing: -.01em;
            text-shadow: 0 2px 18px rgba(0,0,0,.25); }
+  .rule { width: 9vh; height: .9vh; border-radius: .45vh; background: {{accent}};
+          box-shadow: 0 0 0 .3vh rgba(255,255,255,.35); }
   .subtitle { margin: 0; font-size: 3.4vh; font-weight: 500; opacity: .9; line-height: 1.3; }
 </style>
 </head>
 <body>
   {{logo}}
   <h1 class="title">{{title}}</h1>
+  <div class="rule"></div>
   {{subtitle}}
 </body>
 </html>

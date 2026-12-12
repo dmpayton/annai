@@ -9,7 +9,18 @@ from annai.models import Locator, ScenarioError, load_scenario
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
 def make_scenario(tmp_path, scenes, **extra):
+    touch_stills(tmp_path, scenes)
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     path = tmp_path / "t.yaml"
@@ -188,6 +199,7 @@ def test_unknown_site_key_rejected(tmp_path, extra, key):
 def test_known_site_keys_accepted(tmp_path):
     path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, title="T", blur=[],
                          viewport="640x360", intro={"card": "I"}, outro={"card": "O"})
+    (tmp_path / "sites" / "l.svg").write_text("<svg/>")
     (tmp_path / "sites" / "demo.yaml").write_text(
         "base_url: http://x\nauth: {hook: a.py}\nbrowser: {executable: /c}\n"
         "style: {caption_font: Inter, accent: red, logo: l.svg}\nblur: []\n")
@@ -219,3 +231,257 @@ def test_drag_empty_within_rejected(tmp_path, within):
         {"drag": {"from": "a", "to": "b", "within": within}}]}})
     with pytest.raises(ScenarioError, match="'s', step 1.*drag.within"):
         load_scenario(path)
+
+
+@pytest.mark.parametrize("raw", [{"highlight": ""}, {"highlight": None}, {"highlight": "  "}])
+def test_highlight_empty_clears(tmp_path, raw):
+    step = load_scenario(make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}, raw]}})).scenes["s"].steps[1]
+    assert (step.verb, step.arg) == ("highlight", None)
+
+
+@pytest.mark.parametrize("verb,value,message", [
+    ("scroll", "100", "key 'scroll': must be a number of pixels"),
+    ("scroll", True, "key 'scroll': must be a number of pixels"),
+    ("scroll", None, "key 'scroll': must be a number of pixels"),
+    ("go", "", "key 'go': must be a path or URL"),
+    ("go", None, "key 'go': must be a path or URL"),
+    ("go", 5, "key 'go': must be a path or URL"),
+    ("screenshot", "", "key 'screenshot': must be a name"),
+    ("screenshot", None, "key 'screenshot': must be a name"),
+    ("screenshot", ["a"], "key 'screenshot': must be a name"),
+])
+def test_bad_step_values_rejected(tmp_path, verb, value, message):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}, {verb: value}]}})
+    with pytest.raises(ScenarioError, match=r"scene 's', step 2: " + message):
+        load_scenario(path)
+
+
+def test_valid_scroll_go_screenshot(tmp_path):
+    steps = load_scenario(make_scenario(tmp_path, {"s": {"steps": [
+        {"scroll": 0}, {"scroll": 12.5}, {"go": "/x"}, {"screenshot": "shot"}]}})).scenes["s"].steps
+    assert [s.arg for s in steps] == [0, 12.5, "/x", "shot"]
+
+
+def test_scene_caption_must_be_string(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"steps": [{"hold": 1}], "caption": 5}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'caption': must be a string"):
+        load_scenario(path)
+
+
+def test_scene_bad_hold_names_key(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"steps": [{"hold": 1}], "hold": "soon"}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'hold': "):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("key,value", [("start", "/"), ("setup", "s.py")])
+def test_still_scene_rejects_start_and_setup(tmp_path, key, value):
+    path = make_scenario(tmp_path, {"x": {"still": "a.png", key: value}})
+    with pytest.raises(ScenarioError, match=rf"scene 'x': '{key}' is not allowed on a still scene"):
+        load_scenario(path)
+
+
+def test_steps_scene_keeps_caption_and_hold(tmp_path):
+    scene = load_scenario(make_scenario(
+        tmp_path, {"x": {"steps": [{"hold": 1}], "caption": "Hi", "hold": "2s"}})).scenes["x"]
+    assert (scene.caption, scene.hold) == ("Hi", 2.0)
+
+
+@pytest.mark.parametrize("value", [".inf", "-.inf", ".nan"])
+def test_scroll_rejects_non_finite(tmp_path, value):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}]}})
+    path.write_text(path.read_text().replace("- hold: 1", f"- scroll: {value}"))
+    with pytest.raises(ScenarioError, match="key 'scroll': must be a number of pixels"):
+        load_scenario(path)
+
+
+# --- scenario style and card styling (Task 8b) --------------------------------
+
+from annai.models import Card, Style, effective_style  # noqa: E402
+
+
+def styled(tmp_path, site_style=None, **extra):
+    """Write a scenario with one still scene plus ``extra`` top-level keys and load it."""
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, **extra)
+    if site_style is not None:
+        (tmp_path / "sites" / "demo.yaml").write_text(
+            yaml.safe_dump({"base_url": "http://x", "style": site_style}))
+    return path
+
+
+def test_effective_style_scenario_overrides_site_per_key(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+    path = styled(tmp_path, {"accent": "#111111", "caption_font": "Inter", "logo": "logo.svg"},
+                  style={"accent": "#222222"})
+    sc = load_scenario(path)
+    assert sc.style == Style(accent="#222222")
+    eff = effective_style(sc)
+    assert eff.accent == "#222222"
+    assert eff.caption_font == "Inter"
+    assert eff.logo == (tmp_path / "sites" / "logo.svg").resolve()
+    assert eff.card_template is None
+
+
+def test_scenario_style_paths_resolve_against_scenario_dir(tmp_path):
+    (tmp_path / "brand").mkdir()
+    (tmp_path / "brand" / "l.png").write_bytes(b"x")
+    (tmp_path / "brand" / "card.html").write_text("<h1>{{title}}</h1>{{logo}}")
+    sc = load_scenario(styled(tmp_path, style={"logo": "brand/l.png", "card_template": "brand/card.html"}))
+    assert sc.style.logo == tmp_path / "brand" / "l.png"
+    assert sc.style.card_template == tmp_path / "brand" / "card.html"
+
+
+def test_site_style_accepts_card_template(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "c.html").write_text("{{title}}")
+    sc = load_scenario(styled(tmp_path, {"card_template": "c.html"}))
+    assert sc.site.style.card_template == tmp_path / "sites" / "c.html"
+
+
+def test_scenario_style_logo_false_hides_site_logo(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+    sc = load_scenario(styled(tmp_path, {"logo": "logo.svg"}, style={"logo": False}))
+    assert effective_style(sc).logo is False
+
+
+def test_card_fields_load(tmp_path):
+    (tmp_path / "bg.png").write_bytes(b"x")
+    (tmp_path / "l.svg").write_text("<svg/>")
+    sc = load_scenario(styled(tmp_path, intro={
+        "card": "Hi", "subtitle": "S", "accent": "#e11d48", "background": "bg.png",
+        "text_color": "#000", "font": "Georgia", "logo": "l.svg", "hold": "1.5s"},
+        outro={"card": "Bye", "logo": False, "background": "#112233"}))
+    assert sc.intro == Card(card="Hi", subtitle="S", accent="#e11d48",
+                            background=str(tmp_path / "bg.png"), text_color="#000",
+                            font="Georgia", logo=tmp_path / "l.svg", hold=1.5)
+    assert sc.outro.logo is False and sc.outro.background == "#112233"
+
+
+def test_html_card_loads(tmp_path):
+    (tmp_path / "page.html").write_text("<body>x</body>")
+    sc = load_scenario(styled(tmp_path, intro={"html": "page.html", "hold": 2}))
+    assert sc.intro.html == tmp_path / "page.html" and sc.intro.card is None and sc.intro.hold == 2.0
+
+
+@pytest.mark.parametrize("value,image", [
+    ("#112233", False), ("red", False), ("rgb(1, 2, 3)", False), ("rgb(1 2 3 / 50%)", False),
+    ("bg.png", True), ("BG.JPG", True), ("x.webp", True), ("x.svg", True), ("x.gif", True),
+    ("x.jpeg", True), ("img/bg", True), ("/abs/path/bg", True),
+])
+def test_background_image_or_colour(value, image):
+    from annai.models import is_image_background
+    assert is_image_background(value) is image
+
+
+@pytest.mark.parametrize("card,match", [
+    ({"html": "p.html", "card": "T"}, r"intro: 'html' cannot be combined with 'card' or 'subtitle'"),
+    ({"html": "p.html", "subtitle": "S"}, r"intro: 'html' cannot be combined with 'card' or 'subtitle'"),
+    ({"subtitle": "S"}, r"intro: needs either 'card' or 'html'"),
+    ({"card": "T", "hold": 0}, r"intro: key 'hold': "),
+    ({"card": "T", "hold": "abc"}, r"intro: key 'hold': "),
+    ({"card": "T", "bogus": 1}, r"intro: unknown key 'bogus'"),
+    ({"card": "T", "accent": "red;}"}, r"intro: key 'accent': invalid colour 'red;}'"),
+    ({"card": "T", "text_color": "url(x)"}, r"intro: key 'text_color': invalid colour 'url\(x\)'"),
+    ({"card": "T", "background": "#12;}"}, r"intro: key 'background': not a colour, and file not found"),
+    ({"card": "T", "font": "a;}</style>"}, r"intro: key 'font': invalid font"),
+    ({"card": "T", "logo": True}, r"intro: key 'logo': must be a path or false"),
+    ({"card": "T", "logo": "nope.svg"}, r"intro: key 'logo': file not found: .*nope\.svg"),
+    ({"card": "T", "background": "nope.png"}, r"intro: key 'background': not a colour, and file not found: .*nope\.png"),
+    ({"html": "nope.html"}, r"intro: key 'html': file not found: .*nope\.html"),
+    ("just text", r"intro: must be a mapping"),
+])
+def test_bad_card_rejected(tmp_path, card, match):
+    (tmp_path / "p.html").write_text("x")
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(styled(tmp_path, intro=card))
+
+
+def test_bad_outro_names_outro(tmp_path):
+    with pytest.raises(ScenarioError, match=r"outro: key 'accent': invalid colour"):
+        load_scenario(styled(tmp_path, outro={"card": "T", "accent": "x;y"}))
+
+
+@pytest.mark.parametrize("style,match", [
+    ({"bogus": 1}, r"unknown key 'style\.bogus'"),
+    ({"logo": "nope.svg"}, r"style: key 'logo': file not found: .*nope\.svg"),
+    ({"logo": True}, r"style: key 'logo': must be a path or false"),
+    ({"card_template": "nope.html"}, r"style: key 'card_template': file not found: .*nope\.html"),
+    ({"accent": "red;}"}, r"style: key 'accent': invalid colour 'red;}'"),
+    ({"caption_font": "a;}"}, r"style: key 'caption_font': invalid font"),
+    ("red", r"'style' must be a mapping"),
+])
+def test_bad_scenario_style_rejected(tmp_path, style, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(styled(tmp_path, style=style))
+
+
+def test_bad_site_style_rejected(tmp_path):
+    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'accent': invalid colour"):
+        load_scenario(styled(tmp_path, {"accent": "url(x)"}))
+    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'logo': file not found"):
+        load_scenario(styled(tmp_path, {"logo": "missing.svg"}))
+
+
+def test_card_template_unknown_placeholder_rejected(tmp_path):
+    (tmp_path / "t.html").write_text("<h1>{{title}}</h1>{{nope}}")
+    with pytest.raises(ScenarioError, match=r"style: key 'card_template': unknown placeholder '\{\{nope\}\}'"):
+        load_scenario(styled(tmp_path, style={"card_template": "t.html"}))
+
+
+def test_card_template_all_placeholders_accepted(tmp_path):
+    names = "title subtitle accent background text_color font logo width height".split()
+    (tmp_path / "t.html").write_text("".join(f"{{{{{n}}}}}" for n in names))
+    assert load_scenario(styled(tmp_path, style={"card_template": "t.html"})).style.card_template
+
+
+def test_background_colour_first(tmp_path):
+    """A value that is a valid colour is a colour, even with '/'; else an image path, suffix or not."""
+    (tmp_path / "img").mkdir()
+    (tmp_path / "img" / "bg").write_bytes(b"x")
+    sc = load_scenario(styled(tmp_path, intro={"card": "T", "background": "rgb(1 2 3 / 50%)"},
+                              outro={"card": "U", "background": "img/bg"}))
+    assert sc.intro.background == "rgb(1 2 3 / 50%)"
+    assert sc.outro.background == str(tmp_path / "img" / "bg")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("accent", "#123456"), ("background", "#123456"), ("text_color", "#fff"),
+    ("font", "Georgia"), ("logo", False),
+])
+def test_html_card_rejects_styling_keys(tmp_path, key, value):
+    (tmp_path / "p.html").write_text("x")
+    with pytest.raises(ScenarioError, match=rf"intro: key '{key}' cannot be combined with 'html'"):
+        load_scenario(styled(tmp_path, intro={"html": "p.html", key: value}))
+
+
+def test_card_template_placeholders_allow_inner_spaces(tmp_path):
+    (tmp_path / "ok.html").write_text("{{ title }}{{subtitle }}")
+    assert load_scenario(styled(tmp_path, style={"card_template": "ok.html"})).style.card_template
+    (tmp_path / "bad.html").write_text("{{ title }}{{  nope }}")
+    with pytest.raises(ScenarioError, match=r"unknown placeholder '\{\{nope\}\}'"):
+        load_scenario(styled(tmp_path, style={"card_template": "bad.html"}))
+
+
+# --- final review: still file checked at load, still hold > 0 -------------------
+
+
+def test_missing_still_is_load_error_naming_key(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"still": "nope.svg"}})
+    (tmp_path / "nope.svg").unlink()
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'still': file not found: .*nope\.svg"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("hold", [0, "0s"])
+def test_still_hold_must_be_positive(tmp_path, hold):
+    path = make_scenario(tmp_path, {"x": {"still": "a.png", "hold": hold}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'hold': must be greater than 0"):
+        load_scenario(path)
+
+
+def test_steps_scene_hold_zero_still_allowed(tmp_path):
+    scene = load_scenario(make_scenario(
+        tmp_path, {"x": {"steps": [{"hold": 1}], "hold": 0}})).scenes["x"]
+    assert scene.hold == 0

@@ -9,7 +9,7 @@ from typing import Annotated, Optional
 import typer
 
 from annai.builder import BuildError, build, parse_size
-from annai.cache import status
+from annai.cache import recorded, status
 from annai.models import Scenario, ScenarioError, load_scenario
 from annai.recorder import RecordError, record_scene
 
@@ -61,6 +61,9 @@ def record(
             f"unknown scene(s): {', '.join(unknown)}. Valid scenes: {', '.join(valid)}", 2)
     failed = False
     for name in wanted:
+        if not recorded(sc, name):
+            typer.echo(f"- {name} (rendered at build)")
+            continue
         started = time.monotonic()
         try:
             record_scene(sc, name)
@@ -76,13 +79,22 @@ def record(
         raise typer.Exit(1)
 
 
+HINTS = {
+    "missing": "run annai record",
+    "stale": "re-record",
+    "rebuild": "run annai build (no re-record needed)",
+    "ok": "",
+}
+
+
 @app.command(name="status")
 def status_cmd(scenario: ScenarioArg) -> None:
-    """Show ok / missing / stale for each scene."""
+    """Show ok / rebuild / stale / missing for each scene."""
     states = status(_load(scenario))
     width = max(len(n) for n in states)
+    state_width = max(len(s) for s in states.values())
     for name, state in states.items():
-        typer.echo(f"{name:<{width}}  {state}")
+        typer.echo(f"{name:<{width}}  {state:<{state_width}}  {HINTS[state]}".rstrip())
 
 
 @app.command(name="build")
@@ -100,12 +112,18 @@ def build_cmd(
     sc = _load(scenario)
     try:
         with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+            # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
+            # library DeprecationWarning/ResourceWarning noise stays hidden. So annai's own
+            # warnings must be UserWarning (warnings.warn's default) or a subclass of it:
+            # any other category is silently dropped here.
+            warnings.simplefilter("ignore")
+            warnings.simplefilter("always", UserWarning)
             try:
                 out = build(sc, strict=strict, max_size=size)
             finally:
                 for w in caught:
-                    typer.echo(f"warning: {w.message}", err=True)
+                    if issubclass(w.category, UserWarning):
+                        typer.echo(f"warning: {w.message}", err=True)
     except BuildError as exc:
         raise _fail(str(exc), 1) from None
     typer.echo(str(out))

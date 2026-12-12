@@ -38,7 +38,7 @@ def test_record_all_in_order_continues_past_failure(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "record_scene", fake)
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
     assert result.exit_code == 1
     assert "✓ overview" in result.output
     assert "✗ calendar" in result.output and "step 3" in result.output
@@ -49,7 +49,18 @@ def test_record_named_scenes_only(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path)), "email", "_intro"])
     assert result.exit_code == 0
-    assert called == ["email", "_intro"]
+    assert called == []  # cards and stills are rendered at build
+
+
+def test_record_skips_cards_and_stills(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert called == ["overview", "calendar"]
+    for name in ("_intro", "email", "_outro"):
+        assert f"- {name} (rendered at build)" in result.output
+    assert "✓ overview" in result.output
 
 
 def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
@@ -60,7 +71,58 @@ def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
     assert result.exit_code == 0
     lines = result.output.strip().splitlines()
     assert [l.split()[0] for l in lines] == ["_intro", "overview", "calendar", "email", "_outro"]
-    assert all(l.split()[1] == "missing" for l in lines)
+    states = {l.split()[0]: l.split()[1] for l in lines}
+    assert states == {"_intro": "rebuild", "overview": "missing", "calendar": "missing",
+                      "email": "rebuild", "_outro": "rebuild"}
+
+
+def test_status_hints(tmp_path, monkeypatch):
+    states = {"_intro": "ok", "overview": "missing", "calendar": "stale", "email": "rebuild"}
+    monkeypatch.setattr(cli, "status", lambda sc: states)
+    result = runner.invoke(cli.app, ["status", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert result.output.splitlines() == [
+        "_intro    ok",
+        "overview  missing  run annai record",
+        "calendar  stale    re-record",
+        "email     rebuild  run annai build (no re-record needed)",
+    ]
+
+
+def test_status_caption_edit_end_to_end(tmp_path):
+    """Record (faked) and build (faked), then edit only a caption: rebuild, not stale."""
+    from annai.cache import (
+        clip_path, manifest_entry, record_fingerprint, recorded, timeline_path, write_manifest,
+        write_sidecar,
+    )
+    from annai.models import load_scenario
+    from annai.timeline import Timeline, save_timeline
+
+    path = scenario(tmp_path)
+    sc = load_scenario(path)
+    for name in sc.ordered_scene_names():
+        if recorded(sc, name):
+            clip_path(sc, name).parent.mkdir(parents=True, exist_ok=True)
+            clip_path(sc, name).write_bytes(b"x")
+            save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                                   cursor=[], clicks=[], highlights=[]), timeline_path(sc, name))
+            write_sidecar(sc, name, fingerprint=record_fingerprint(sc, name))
+    out = sc.root / "out" / f"{sc.name}.mp4"
+    out.parent.mkdir()
+    out.write_bytes(b"mp4")
+    write_manifest(sc, {n: manifest_entry(sc, n) for n in sc.ordered_scene_names()})
+
+    def states():
+        result = runner.invoke(cli.app, ["status", str(path)])
+        assert result.exit_code == 0
+        return {l.split()[0]: l.split()[1] for l in result.output.strip().splitlines()}
+
+    assert set(states().values()) == {"ok"}
+    text = path.read_text()
+    assert 'caption: "Everything due."' in text
+    path.write_text(text.replace('caption: "Everything due."', 'caption: "All of it."'))
+    assert states() == {"_intro": "ok", "overview": "rebuild", "calendar": "ok",
+                        "email": "ok", "_outro": "ok"}
 
 
 def test_build_passes_max_size_and_prints_path(tmp_path, monkeypatch):
@@ -100,6 +162,23 @@ def test_build_warning_to_stderr(tmp_path, monkeypatch):
     assert "warning: stale scenes: a" in result.stderr
 
 
+def test_build_hides_library_deprecation_and_resource_warnings(tmp_path, monkeypatch):
+    import warnings
+
+    def fake(sc, **kw):
+        warnings.warn("Setting the shape on a NumPy array has been deprecated", DeprecationWarning)
+        warnings.warn("unclosed file <_io.BufferedReader name=6>", ResourceWarning)
+        warnings.warn("stale scenes: a")
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert "warning: stale scenes: a" in result.stderr
+    assert "NumPy" not in result.stderr
+    assert "unclosed file" not in result.stderr
+
+
 def test_bad_max_size_exits_2(tmp_path):
     result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "lots"])
     assert result.exit_code == 2
@@ -134,7 +213,7 @@ def test_scenario_error_during_record_is_per_scene(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
     assert result.exit_code == 1
     assert "✗ overview hook file x.py not found" in result.output
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
 
 
 def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
@@ -149,7 +228,7 @@ def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
     assert result.exit_code == 1
     assert "✗ overview KeyError: 'oops'" in result.output
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
 
 
 def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):
@@ -163,3 +242,36 @@ def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):
     assert "✗ calendar" in result.stderr
     assert "✗ calendar" not in result.stdout
     assert "✓ overview" in result.stdout
+
+
+def test_build_max_size_inf_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "infM"])
+    assert result.exit_code == 2
+
+
+def test_missing_still_exits_2_naming_key(tmp_path):
+    path = scenario(tmp_path)
+    (path.parent / "emails" / "reminder.html").unlink()
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 2
+    assert "scene 'email': key 'still': file not found" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_build_shows_only_user_warning_categories(tmp_path, monkeypatch):
+    """annai's own build warnings must be UserWarning (or a subclass) to reach the user."""
+    import warnings
+
+    class StaleWarning(UserWarning):
+        pass
+
+    def fake(sc, **kw):
+        warnings.warn("subclass shown", StaleWarning)
+        warnings.warn("runtime hidden", RuntimeWarning)
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert "warning: subclass shown" in result.stderr
+    assert "runtime hidden" not in result.stderr
