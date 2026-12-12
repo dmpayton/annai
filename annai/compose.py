@@ -34,6 +34,8 @@ TICK = 0.04  # one frame; pointer samples are this far apart during a glide
 FADE = 0.4
 CAPTION_FADE = 0.15
 RIPPLE = 0.35
+DEFAULT_HOLD = 3.0  # a still with no `hold`
+CARD_HOLD = 3.0
 
 Sample = tuple[float, float, float]  # (t, x, y)
 Span = tuple[float, float, Path]  # (start, end, caption PNG)
@@ -173,9 +175,17 @@ def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style) ->
     ``captions`` holds caption PNG spans relative to ``tl.start`` (see ``caption_spans``).
     """
     source = VideoFileClip(str(video), audio=False)
+    try:
+        return _scene_clip(source, video, tl, captions, style)
+    except BaseException:
+        source.close()
+        raise
+
+
+def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
+                style: Style) -> CompositeVideoClip:
     end = min(tl.end, source.duration)
     if end <= tl.start:
-        source.close()
         raise ValueError(f"{video}: timeline start {tl.start} is past the clip end {end}")
     base = source.subclipped(tl.start, end)
     length = base.duration

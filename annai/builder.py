@@ -6,10 +6,14 @@ import warnings
 from pathlib import Path
 
 from annai.browser import executable
-from annai.cache import clip_path, status, timeline_path
-from annai.compose import caption_spans, close_clip, scene_clip, write_video
+from annai.cache import clip_path, recorded, status, timeline_path
+from annai.compose import (
+    CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
+)
 from annai.models import Scenario
-from annai.render import RenderError, RenderJob, caption_html, render_all, render_dir
+from annai.render import (
+    RenderError, RenderJob, caption_html, data_uri, render_all, render_card, render_dir, still_html,
+)
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -51,26 +55,70 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             raise BuildError(msg)
         warnings.warn(msg, stacklevel=2)
 
-    plans = []  # (name, timeline, [(start, end, text)])
-    jobs: dict[tuple[str, tuple[int, int]], RenderJob] = {}
+    viewport = sc.viewport
+    blur = (*sc.site.blur, *sc.blur)
+    jobs: dict[tuple, RenderJob] = {}
+
+    def caption_job(text: str) -> RenderJob:
+        return jobs.setdefault(("caption", text, viewport), RenderJob(
+            html=caption_html(text, sc.site.style, viewport), file=None,
+            viewport=viewport, element="#wrap", transparent=True))
+
+    def card_job(name: str) -> RenderJob:
+        logo = sc.site.style.logo
+        card = sc.intro if name == "_intro" else sc.outro
+        return jobs.setdefault(("card", name), RenderJob(
+            html=render_card(card, sc.site.style, viewport, data_uri(logo) if logo else None),
+            file=None, viewport=viewport, element=None, transparent=False))
+
+    def still_job(still: Path) -> RenderJob | None:
+        suffix = still.suffix.lower()
+        if suffix in (".html", ".htm"):
+            return RenderJob(html=None, file=still, viewport=viewport, element=None,
+                             transparent=False, blur=blur)
+        if suffix == ".svg":
+            return RenderJob(html=still_html(still), file=None, viewport=viewport, element=None,
+                             transparent=False, blur=blur)
+        return None  # a raster image: fitted at composite time
+
+    plans = []  # (name, kind, data)
     for name in states:
-        tl = load_timeline(timeline_path(sc, name))
-        if tl is None:  # status() checked this; the file changed since
-            raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
-        spans = caption_spans(tl, sc.scenes.get(name))
-        for _, _, text in spans:
-            jobs.setdefault((text, tl.viewport), RenderJob(
-                html=caption_html(text, sc.site.style, tl.viewport), file=None,
-                viewport=tl.viewport, element="#wrap", transparent=True))
-        plans.append((name, tl, spans))
+        if name in ("_intro", "_outro"):
+            plans.append((name, "card", card_job(name)))
+        elif recorded(sc, name):
+            tl = load_timeline(timeline_path(sc, name))
+            if tl is None:  # status() checked this; the file changed since
+                raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+            spans = caption_spans(tl, sc.scenes[name])
+            for _, _, text in spans:
+                caption_job(text)
+            plans.append((name, "video", (tl, spans)))
+        else:
+            scene = sc.scenes[name]
+            hold = scene.hold if scene.hold is not None else DEFAULT_HOLD
+            job = still_job(scene.still)
+            if job is not None:
+                jobs[("still", name)] = job
+            if scene.caption:
+                caption_job(scene.caption)
+            plans.append((name, "still", (scene, hold, job)))
 
     out = sc.root / "out" / f"{sc.name}.mp4"
     clips = []
     try:
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
-        for name, tl, spans in plans:
-            captions = [(s, e, pngs[jobs[(text, tl.viewport)]]) for s, e, text in spans]
-            clips.append(scene_clip(clip_path(sc, name), tl, captions, sc.site.style))
+        for name, kind, data in plans:
+            if kind == "card":
+                clips.append(image_clip(pngs[data], CARD_HOLD, [], viewport))
+            elif kind == "video":
+                tl, spans = data
+                captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
+                clips.append(scene_clip(clip_path(sc, name), tl, captions, sc.site.style))
+            else:
+                scene, hold, job = data
+                captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []
+                image = pngs[job] if job is not None else fit_image(scene.still, viewport)
+                clips.append(image_clip(image, hold, captions, viewport))
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")
@@ -81,8 +129,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         raise
     except RenderError as e:
         raise BuildError(str(e)) from e
-    except (OSError, ValueError, RuntimeError) as e:
-        raise BuildError(f"cannot build {out.name}: {e}") from e
+    except Exception as e:
+        raise BuildError(f"cannot build {out.name}: {type(e).__name__}: {e}") from e
     finally:
         for clip in clips:
             close_clip(clip)

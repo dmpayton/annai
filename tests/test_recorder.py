@@ -42,13 +42,6 @@ def test_screenshot_name_keeps_single_extension(tmp_path):
     assert _screenshot_path(sc, "a", "x/y z").name == "a-x_y_z.png"
 
 
-def _card_scenario(tmp_path):
-    from annai.models import Card
-    return Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
-                    site=Site(base_url="http://h", auth_hook=tmp_path / "auth.py"),
-                    intro=Card(card="Hi"), outro=Card(card="Bye"), scenes={})
-
-
 class _FakeMouse:
     def __init__(self):
         self.moves = []
@@ -73,14 +66,19 @@ class _FakePage:
         pass
 
 
-@pytest.mark.parametrize("scene", ["_intro", "_outro"])
-def test_cards_skip_auth_hook(tmp_path, monkeypatch, scene):
+def test_record_scene_skips_cards_and_stills(tmp_path, monkeypatch):
     from annai import recorder
-    loaded = []
-    monkeypatch.setattr(recorder, "load_hook", lambda path, fn: loaded.append(fn))
-    sc = _card_scenario(tmp_path)
-    recorder._perform(sc, scene, Ctx(_FakePage(), sc, scene, TimelineLog(sc.viewport)))
-    assert loaded == []
+    from annai.models import Card, Scene
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, site=Site(base_url="http://h"),
+                  intro=Card(card="Hi"), scenes={"p": Scene(still=tmp_path / "x.png")})
+
+    def no_browser():
+        raise AssertionError("must not launch a browser")
+
+    monkeypatch.setattr(recorder, "sync_playwright", no_browser)
+    assert recorder.record_scene(sc, "_intro") is None
+    assert recorder.record_scene(sc, "p") is None
+    assert not (tmp_path / "clips").exists()
 
 
 def _live(tmp_path):

@@ -3,7 +3,8 @@ import shutil
 import yaml
 
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, status, timeline_path,
+    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, recorded, sidecar_path, status,
+    timeline_path,
     write_sidecar,
 )
 from annai.models import load_scenario
@@ -176,3 +177,15 @@ def test_write_sidecar_uses_given_fingerprint(tmp_path):
     sc = build(tmp_path)
     write_sidecar(sc, "a", trim_start=0.5, duration=2.0, fingerprint="abc")
     assert read_sidecar(sc, "a")["fingerprint"] == "abc"
+
+
+def test_recorded_truth_table(tmp_path):
+    sc = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+               intro={"card": "T"}, outro={"card": "B"})
+    assert [recorded(sc, n) for n in sc.ordered_scene_names()] == [False, True, False, False]
+
+
+def test_status_never_missing_for_cards_and_stills(tmp_path):
+    sc = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+               intro={"card": "T"}, outro={"card": "B"})
+    assert status(sc) == {"_intro": "ok", "a": "missing", "s": "ok", "_outro": "ok"}

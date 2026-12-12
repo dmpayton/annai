@@ -328,3 +328,22 @@ def test_write_video_failure_leaves_nothing(grey_mp4, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         write_video([image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)], out, bitrate=500_000)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_scene_clip_closes_source_on_any_failure(monkeypatch):
+    closed = []
+
+    class Source:
+        duration = 5.0
+
+        def subclipped(self, *a):
+            raise RuntimeError("decode failed")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(compose, "VideoFileClip", lambda *a, **kw: Source())
+    with pytest.raises(RuntimeError, match="decode failed"):
+        scene_clip("x.webm", Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[],
+                                       cursor=[], clicks=[], highlights=[]), [], Style())
+    assert closed == [True]

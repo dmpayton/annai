@@ -121,9 +121,17 @@ def read_sidecar(sc: Scenario, scene: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def recorded(sc: Scenario, scene: str) -> bool:
+    """True for scenes that are filmed (they have steps); cards and stills are rendered at build."""
+    return scene not in ("_intro", "_outro") and bool(sc.scenes[scene].steps)
+
+
 def status(sc: Scenario) -> dict[str, Status]:
     result: dict[str, Status] = {}
     for name in sc.ordered_scene_names():
+        if not recorded(sc, name):
+            result[name] = "ok"  # rendered at build; nothing to record
+            continue
         side = read_sidecar(sc, name)
         if (side is None or not clip_path(sc, name).exists()
                 or load_timeline(timeline_path(sc, name)) is None):

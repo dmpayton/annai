@@ -293,8 +293,9 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
         ]},
         "email": {"still": "still.html", "caption": "An email", "hold": "0.5s"},
     }, site_extra="auth:\n  hook: auth.py\n", intro={"card": "Hello", "subtitle": "Sub"})
-    for name in ("_intro", "tour", "email"):
-        assert record_scene(sc, name).stat().st_size > 0
+    assert record_scene(sc, "tour").stat().st_size > 0
+    assert record_scene(sc, "_intro") is None and record_scene(sc, "email") is None
+    assert not clip_path(sc, "_intro").exists() and not clip_path(sc, "email").exists()
     assert (clip_dir(sc) / "tour-form.png").stat().st_size > 0
     assert (tmp_path / "setup-ran").exists()
 

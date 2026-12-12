@@ -254,3 +254,97 @@ def test_parse_size_fractional():
 def test_parse_size_rejects_overflow_and_non_ascii_digits(value):
     with pytest.raises(ValueError, match="invalid size"):
         parse_size(value)
+
+
+# --- cards and stills (rendered at build) -------------------------------------
+
+@pytest.fixture
+def stills(monkeypatch, fakes):
+    """Record image_clip / fit_image calls; return a FakeClip with the requested duration."""
+    calls = {"image": [], "fit": []}
+
+    def fake_image_clip(image, duration, captions, viewport):
+        calls["image"].append((image, duration, captions, viewport))
+        return FakeClip(duration)
+
+    def fake_fit(path, viewport):
+        calls["fit"].append((path, viewport))
+        return np.zeros((viewport[1], viewport[0], 3), np.uint8)
+
+    monkeypatch.setattr(builder, "image_clip", fake_image_clip)
+    monkeypatch.setattr(builder, "fit_image", fake_fit)
+    return calls
+
+
+def test_build_card_is_an_opaque_render_job(tmp_path, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"card": "Hello", "subtitle": "Sub"})
+    record(sc, "a")
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.element is None]
+    assert job.html is not None and "Hello" in job.html and "Sub" in job.html
+    assert not job.transparent and job.viewport == sc.viewport and job.blur == ()
+    image, duration, captions, viewport = stills["image"][0]
+    assert image == tmp_path / "clips" / "t" / "render" / "x.png"
+    assert duration == builder.CARD_HOLD and captions == [] and viewport == sc.viewport
+    assert [c.duration for c in fakes["write"][0][0]] == [builder.CARD_HOLD, 2.0]
+
+
+def test_build_html_still_is_a_file_job_with_blur(tmp_path, fakes, stills):
+    (tmp_path / "page.html").write_text("<h1>x</h1>")
+    sc = make(tmp_path, {"s": {"still": "page.html", "caption": "Look", "hold": "2s"}},
+              blur=[".secret"])
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.file is not None]
+    assert job.file == tmp_path / "page.html" and job.html is None
+    assert job.blur == (".secret",) and not job.transparent and job.element is None
+    image, duration, captions, _ = stills["image"][0]
+    assert duration == 2.0
+    assert [(s, e) for s, e, _ in captions] == [(0.0, 2.0)]  # caption spans the whole still
+    assert any(j.element == "#wrap" and "Look" in j.html for j in fakes["jobs"])
+    assert stills["fit"] == []
+
+
+def test_build_svg_still_goes_through_still_html(tmp_path, fakes, stills):
+    (tmp_path / "pic.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    sc = make(tmp_path, {"s": {"still": "pic.svg"}}, blur=[".b"])
+    build(sc)
+    (job,) = fakes["jobs"]
+    assert job.html is not None and "data:image/svg+xml" in job.html and job.blur == (".b",)
+    assert stills["image"][0][1] == builder.DEFAULT_HOLD
+
+
+def test_build_png_still_uses_fit_image(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png"}})
+    build(sc)
+    assert fakes["jobs"] == []
+    assert stills["fit"] == [(tmp_path / "pic.png", sc.viewport)]
+    image, duration, _, _ = stills["image"][0]
+    assert isinstance(image, np.ndarray) and duration == builder.DEFAULT_HOLD
+
+
+def test_build_unexpected_error_becomes_build_error(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+
+    def boom(*args, **kw):
+        raise KeyError("oops")
+
+    monkeypatch.setattr(builder, "scene_clip", boom)
+    with pytest.raises(BuildError, match=r"^cannot build t\.mp4: KeyError: 'oops'"):
+        build(sc)
+
+
+def test_build_error_messages_pass_through(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hi")])
+    record(sc, "b")
+
+    def boom(*args, **kw):
+        raise render.RenderError("no chromium")
+
+    monkeypatch.setattr(builder, "render_all", boom)
+    with pytest.raises(BuildError) as info:
+        build(sc)
+    assert str(info.value) == "no chromium"

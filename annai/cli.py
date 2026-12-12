@@ -9,7 +9,7 @@ from typing import Annotated, Optional
 import typer
 
 from annai.builder import BuildError, build, parse_size
-from annai.cache import status
+from annai.cache import recorded, status
 from annai.models import Scenario, ScenarioError, load_scenario
 from annai.recorder import RecordError, record_scene
 
@@ -61,6 +61,9 @@ def record(
             f"unknown scene(s): {', '.join(unknown)}. Valid scenes: {', '.join(valid)}", 2)
     failed = False
     for name in wanted:
+        if not recorded(sc, name):
+            typer.echo(f"- {name} (rendered at build)")
+            continue
         started = time.monotonic()
         try:
             record_scene(sc, name)

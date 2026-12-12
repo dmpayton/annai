@@ -85,3 +85,28 @@ def test_caption_and_cursor_draw_over_top_layer_dialog(tmp_path, base_url, monke
     sx, sy = min(whites, key=lambda p: (p[1] - 10) ** 2 + (p[0] - 5) ** 2)
     vx, vy = round(cx) - hx + sx, round(cy) - hy + sy
     assert all(int(c) > 225 for c in frame[vy, vx]), (frame[vy, vx], (vx, vy))
+
+
+def test_cards_and_html_stills_render_at_build(tmp_path, base_url):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        f"base_url: {base_url}\nstyle:\n  accent: '#e11d48'\n")
+    (tmp_path / "still.html").write_text(
+        "<body style='margin:0;background:#00ff00'><h1 style='color:#0000ff'>Hello</h1></body>")
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360", "intro": {"card": "Welcome"},
+        "scenes": {"page": {"still": "still.html", "hold": "1s"}}}))
+    sc = load_scenario(path)
+    out = build(sc)  # nothing recorded: no clips needed
+    assert not (tmp_path / "clips" / "s" / "_intro.webm").exists()
+
+    def close(a, b, tol=40):
+        return all(abs(int(x) - y) <= tol for x, y in zip(a, b))
+
+    # Intro (3 s): the accent shows in the card's rule, away from the fades.
+    intro = decode_frame(out, 1.5).reshape(-1, 3)
+    assert any(close(px, (0xE1, 0x1D, 0x48), 25) for px in intro[::7]), "accent colour missing from the intro"
+    # HTML still starts at 3 s and lasts 1 s: its green background fills the frame mid-hold.
+    still = decode_frame(out, 3.5)
+    assert close(still[300, 600], (0, 255, 0), 40), still[300, 600]

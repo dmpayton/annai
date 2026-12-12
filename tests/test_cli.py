@@ -38,7 +38,7 @@ def test_record_all_in_order_continues_past_failure(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "record_scene", fake)
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
     assert result.exit_code == 1
     assert "✓ overview" in result.output
     assert "✗ calendar" in result.output and "step 3" in result.output
@@ -49,7 +49,18 @@ def test_record_named_scenes_only(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path)), "email", "_intro"])
     assert result.exit_code == 0
-    assert called == ["email", "_intro"]
+    assert called == []  # cards and stills are rendered at build
+
+
+def test_record_skips_cards_and_stills(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert called == ["overview", "calendar"]
+    for name in ("_intro", "email", "_outro"):
+        assert f"- {name} (rendered at build)" in result.output
+    assert "✓ overview" in result.output
 
 
 def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
@@ -60,7 +71,9 @@ def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
     assert result.exit_code == 0
     lines = result.output.strip().splitlines()
     assert [l.split()[0] for l in lines] == ["_intro", "overview", "calendar", "email", "_outro"]
-    assert all(l.split()[1] == "missing" for l in lines)
+    states = {l.split()[0]: l.split()[1] for l in lines}
+    assert states == {"_intro": "ok", "overview": "missing", "calendar": "missing",
+                      "email": "ok", "_outro": "ok"}
 
 
 def test_build_passes_max_size_and_prints_path(tmp_path, monkeypatch):
@@ -134,7 +147,7 @@ def test_scenario_error_during_record_is_per_scene(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
     assert result.exit_code == 1
     assert "✗ overview hook file x.py not found" in result.output
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
 
 
 def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
@@ -149,7 +162,7 @@ def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
     assert result.exit_code == 1
     assert "✗ overview KeyError: 'oops'" in result.output
-    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert called == ["overview", "calendar"]
 
 
 def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):

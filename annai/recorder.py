@@ -24,7 +24,7 @@ from playwright.sync_api import Page, sync_playwright
 from annai.blur import blur_script
 from annai.browser import executable
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, sidecar_path, timeline_path, write_sidecar,
+    clip_dir, clip_path, fail_path, fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
 from annai.compose import FADE, TICK
 from annai.hooks import load_hook
@@ -380,53 +380,32 @@ def _phase(scene: str, index: int, label: str | None, fn, *args) -> None:
 
 def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
     page, log = ctx.page, ctx.log
-    if sc.site.auth_hook and scene not in ("_intro", "_outro"):
+    if sc.site.auth_hook:
         def auth():
             cookies = load_hook(sc.site.auth_hook, "cookies")(ctx)
             if cookies:
                 page.context.add_cookies(list(cookies))
         _phase(scene, 0, "auth", auth)
 
-    if scene in ("_intro", "_outro"):
-        card = sc.intro if scene == "_intro" else sc.outro
-        logo = sc.site.style.logo
-
-        def show_card():
-            uri = data_uri(logo) if logo else None
-            page.set_content(render_card(card, sc.site.style, sc.viewport, uri))
-            log.mark_start()
-            ctx.hold(DEFAULT_HOLD)
-        _phase(scene, 0, "card", show_card)
-    else:
-        s: Scene = sc.scenes[scene]
-        if s.setup:
-            def setup():
-                # Not filmed: captions and highlights are dropped, the pointer carries over.
-                log.in_setup = True
-                try:
-                    load_hook(s.setup, "setup")(ctx)
-                finally:
-                    log.in_setup = False
-            _phase(scene, 0, "setup", setup)
-        if s.still:
-            def show_still():
-                if s.still.suffix.lower() in (".html", ".htm"):
-                    page.goto(s.still.as_uri(), wait_until="load")
-                else:
-                    page.set_content(still_html(s.still))
-                log.mark_start()
-                ctx.hold(s.hold if s.hold is not None else DEFAULT_HOLD)
-            _phase(scene, 0, "still", show_still)
-        else:
-            if s.start:
-                _phase(scene, 0, "start", ctx.go, s.start)
-            for index, step in enumerate(s.steps, start=1):
-                def one(step=step, index=index):
-                    if not log.started and step.verb != "go":
-                        log.mark_start()  # no start page: film from whatever is showing
-                    ctx.run_step(step, index)
-                _phase(scene, index, None, one)
-            ctx.hold(s.hold)  # scene-level pause after the last step
+    s: Scene = sc.scenes[scene]
+    if s.setup:
+        def setup():
+            # Not filmed: captions and highlights are dropped, the pointer carries over.
+            log.in_setup = True
+            try:
+                load_hook(s.setup, "setup")(ctx)
+            finally:
+                log.in_setup = False
+        _phase(scene, 0, "setup", setup)
+    if s.start:
+        _phase(scene, 0, "start", ctx.go, s.start)
+    for index, step in enumerate(s.steps, start=1):
+        def one(step=step, index=index):
+            if not log.started and step.verb != "go":
+                log.mark_start()  # no start page: film from whatever is showing
+            ctx.run_step(step, index)
+        _phase(scene, index, None, one)
+    ctx.hold(s.hold)  # scene-level pause after the last step
 
     def finish():
         log.mark_start()  # no-op once started
@@ -525,11 +504,14 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
     return target
 
 
-def record_scene(sc: Scenario, scene: str) -> Path:
-    """Record ``scene`` to ``clip_path`` with its timeline and sidecar. On failure
+def record_scene(sc: Scenario, scene: str) -> Path | None:
+    """Record ``scene`` to ``clip_path`` with its timeline and sidecar. Cards and stills
+    are rendered at build, so they return ``None`` and do nothing. On failure
     the previous clip, timeline and sidecar are untouched, a screenshot goes to ``fail_path`` and RecordError is raised."""
     if scene not in sc.ordered_scene_names():
         raise ValueError(f"unknown scene {scene!r}")
+    if not recorded(sc, scene):
+        return None
     snapshot = fingerprint(sc, scene)  # what we are about to record
     clip_dir(sc).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="annai-video-"))
