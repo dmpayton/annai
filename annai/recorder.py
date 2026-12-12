@@ -41,7 +41,7 @@ CLICK_PAUSE = 0.4
 SCROLL_PAUSE = 1.2
 SETTLE = 0.5          # pause after the page appears and before the fade-out
 DEFAULT_HOLD = 3.0    # still and card scenes
-_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _HIGHLIGHT_ATTR = "data-annai-hl"
 
 
@@ -97,25 +97,36 @@ class Ctx:
         self.page.evaluate("t => window.annai.caption(t)", self._caption)
 
     def reveal(self) -> None:
-        """Fade in. The first reveal marks ``trim_start``; build cuts everything before it."""
+        """Restore the current caption and fade in on the current document.
+
+        The first reveal marks ``trim_start``; build cuts everything before it."""
         if self.trim_start is None:
             self.trim_start = time.monotonic() - self._started
+        self._origin = _origin(self.page.url)
+        if self._caption:
+            self.caption(self._caption)
         self.page.evaluate("() => window.annai.fadeIn()")
+
+    def sync_origin(self) -> None:
+        """Re-reveal if the page has moved to another origin since the last reveal.
+
+        The overlay keeps caption and cover state in sessionStorage, which is
+        per-origin: a document on a new origin starts black with no caption,
+        however it got there (go, a clicked link, a redirect, a hook). Does
+        nothing before the first reveal (setup is not filmed)."""
+        if self.trim_start is None:
+            return
+        self.page.wait_for_load_state("load")
+        if _origin(self.page.url) != self._origin:
+            self.reveal()
 
     def go(self, path: Any) -> None:
         self.page.goto(self.url(path), wait_until="load")
-        origin = _origin(self.page.url)
         if self.trim_start is None:
-            self._origin = origin
             self.reveal()
             self.hold(SETTLE)
-        elif origin != self._origin:
-            # The overlay keeps its state in sessionStorage, which is per-origin:
-            # a new origin starts black with no caption, so restore both.
-            self._origin = origin
-            self.reveal()
-            if self._caption:
-                self.caption(self._caption)
+        else:
+            self.sync_origin()
 
     def move(self, locator: Locator | PwLocator | str) -> PwLocator:
         """Animate the (fake) cursor to the element's centre; returns the element."""
@@ -208,7 +219,9 @@ class Ctx:
             load_hook(arg, "step")(self.page, self)
         else:  # pragma: no cover - models.py rejects unknown verbs
             raise ValueError(f"unknown verb {verb!r}")
+        self.sync_origin()
         self.hold(arg if verb == "hold" else step.hold)
+        self.sync_origin()  # a navigation may have landed during the hold
 
 
 def _executable(sc: Scenario) -> str | None:
@@ -319,6 +332,74 @@ def _probe_duration(path: Path) -> float | None:
     return max(ends) if ends else None
 
 
+_UNVEIL = """() => {
+  const c = document.getElementById('annai-cover');
+  if (c) { c.style.transition = 'none'; c.style.opacity = '0'; }
+}"""
+
+
+def _quietly(fn, *args, **kwargs) -> None:
+    try:
+        fn(*args, **kwargs)
+    except Exception:
+        pass
+
+
+def _save_failure(page: Page | None, path: Path) -> None:
+    """Screenshot the page as it is, without the black fade cover."""
+    if page is None:
+        return
+    _quietly(page.evaluate, _UNVEIL)
+    _quietly(page.screenshot, path=str(path))
+
+
+def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str, duration: float) -> None:
+    """Swap the new clip in atomically, then write its sidecar."""
+    part = target.with_name(f".{target.name}.part")
+    try:
+        shutil.move(str(video), part)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+    write_sidecar(sc, ctx.scene, trim_start=round(ctx.trim_start or 0.0, 3),
+                  duration=round(duration, 3), fingerprint=snapshot)
+
+
+def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
+    width, height = sc.viewport
+    context = page = None
+    try:
+        context = phase("browser", browser.new_context,
+                        viewport={"width": width, "height": height},
+                        device_scale_factor=1,
+                        record_video_dir=str(tmp),
+                        record_video_size={"width": width, "height": height})
+        phase("browser", context.set_default_timeout, STEP_TIMEOUT_MS)
+        phase("browser", context.set_default_navigation_timeout,
+              max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS))
+        phase("browser", context.add_init_script,
+              overlay_script(sc.site.style, [*sc.site.blur, *sc.blur]))
+        page = phase("browser", context.new_page)
+        started = time.monotonic()  # the video starts with the page
+        ctx = Ctx(page, sc, scene, started)
+        _perform(sc, scene, ctx)
+    except RecordError:
+        _save_failure(page, fail_path(sc, scene))
+        if context is not None:
+            _quietly(context.close)  # must not mask the RecordError
+        raise
+    try:
+        context.close()
+        wall = time.monotonic() - started
+        video = Path(page.video.path())
+        duration = _probe_duration(video) or wall
+        target = clip_path(sc, scene)
+        _install(sc, target, video, ctx, snapshot, duration)
+    except Exception as exc:
+        raise RecordError(scene, 0, exc, "save") from exc
+    return target
+
+
 def record_scene(sc: Scenario, scene: str) -> Path:
     """Record ``scene`` to ``clip_path``. On failure the previous clip and sidecar
     are untouched, a screenshot goes to ``fail_path`` and RecordError is raised."""
@@ -327,46 +408,21 @@ def record_scene(sc: Scenario, scene: str) -> Path:
     snapshot = fingerprint(sc, scene)  # what we are about to record
     clip_dir(sc).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="annai-video-"))
-    width, height = sc.viewport
+
+    def phase(label, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            raise RecordError(scene, 0, exc, label) from exc
+
     try:
         with sync_playwright() as pw:
+            browser = phase("browser", pw.chromium.launch,
+                            headless=True, executable_path=_executable(sc))
             try:
-                browser = pw.chromium.launch(headless=True, executable_path=_executable(sc))
-            except Exception as exc:
-                raise RecordError(scene, 0, exc, "browser") from exc
-            try:
-                context = browser.new_context(
-                    viewport={"width": width, "height": height},
-                    device_scale_factor=1,
-                    record_video_dir=str(tmp),
-                    record_video_size={"width": width, "height": height},
-                )
-                started = time.monotonic()
-                context.set_default_timeout(STEP_TIMEOUT_MS)
-                context.set_default_navigation_timeout(max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS))
-                context.add_init_script(
-                    overlay_script(sc.site.style, [*sc.site.blur, *sc.blur]))
-                page = context.new_page()
-                ctx = Ctx(page, sc, scene, started)
-                try:
-                    _perform(sc, scene, ctx)
-                except RecordError:
-                    try:  # before closing, so the page is still there
-                        page.screenshot(path=str(fail_path(sc, scene)))
-                    except Exception:
-                        pass
-                    context.close()
-                    raise
-                context.close()
-                wall = time.monotonic() - started
-                video = Path(page.video.path())
+                target = _record(sc, scene, browser, tmp, snapshot, phase)
             finally:
-                browser.close()
-        duration = _probe_duration(video) or wall
-        target = clip_path(sc, scene)
-        shutil.move(str(video), target)
-        write_sidecar(sc, scene, trim_start=round(ctx.trim_start, 3),
-                      duration=round(duration, 3), fingerprint=snapshot)
+                _quietly(browser.close)
         fail_path(sc, scene).unlink(missing_ok=True)
         return target
     finally:

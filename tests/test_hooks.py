@@ -28,3 +28,16 @@ def test_load_hook_not_callable(tmp_path):
     f.write_text("setup = 3\n")
     with pytest.raises(ScenarioError, match="setup"):
         load_hook(f, "setup")
+
+
+def test_edited_hook_reloads_without_bytecode(tmp_path):
+    import os
+
+    f = tmp_path / "h.py"
+    f.write_text("def step():\n    return 1\n")
+    stat = f.stat()
+    assert load_hook(f, "step")() == 1
+    f.write_text("def step():\n    return 2\n")  # same size
+    os.utime(f, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # same mtime
+    assert load_hook(f, "step")() == 2
+    assert not (tmp_path / "__pycache__").exists()

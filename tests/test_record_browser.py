@@ -22,14 +22,51 @@ class _Quiet(SimpleHTTPRequestHandler):
         pass
 
 
-@pytest.fixture(scope="module")
-def base_url():
+def _serve():
     handler = functools.partial(_Quiet, directory=str(SITE))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+@pytest.fixture(scope="module")
+def base_url():
+    server, url = _serve()
+    yield url
     server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def other_origin():
+    server, url = _serve()  # another port = another origin
+    yield url
+    server.shutdown()
+
+
+# A `run` hook asserting the overlay is revealed and shows `expected` as caption.
+CHECK_OVERLAY = """
+def step(page, ctx):
+    state = page.evaluate('''() => ({
+        cover: getComputedStyle(document.getElementById('annai-cover')).opacity,
+        caption: document.getElementById('annai-caption').textContent,
+        shown: getComputedStyle(document.getElementById('annai-caption')).display,
+        url: location.href})''')
+    assert state['cover'] == '0', state
+    assert state['caption'] == EXPECTED and state['shown'] == 'block', state
+    assert state['url'].startswith(ORIGIN), state
+"""
+
+
+def check_overlay(expected, origin):
+    return f"EXPECTED = {expected!r}\nORIGIN = {origin!r}\n{CHECK_OVERLAY}"
+
+
+def mean_luma(png):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-f", "lavfi", f"movie={png},signalstats",
+         "-show_entries", "frame_tags=lavfi.signalstats.YAVG", "-of", "csv=p=0"],
+        capture_output=True, text=True, check=True)
+    return float(out.stdout.strip())
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +133,42 @@ def test_setup_failure_is_step_zero(tmp_path, base_url):
         record_scene(sc, "x")
     assert info.value.step_index == 0
     assert not clip_path(sc, "x").exists()
+    # The fail screenshot shows the page (blank, so white), not the black fade cover.
+    assert mean_luma(fail_path(sc, "x")) > 200
+
+
+def test_caption_on_first_go_without_start(tmp_path, base_url):
+    (tmp_path / "check.py").write_text(check_overlay("First", base_url))
+    sc = make(tmp_path, base_url, {"x": {"steps": [
+        {"go": "/index.html", "caption": "First"},
+        {"run": "check.py"},
+    ]}})
+    record_scene(sc, "x")
+    assert read_sidecar(sc, "x")["trim_start"] > 0
+
+
+def test_cross_origin_click_re_reveals(tmp_path, base_url, other_origin):
+    (tmp_path / "link.py").write_text(
+        "def step(page, ctx):\n"
+        "    page.evaluate('''u => { const a = document.createElement('a');\n"
+        "        a.id = 'xo'; a.href = u; a.textContent = 'elsewhere';\n"
+        f"        document.body.prepend(a); }}''', {other_origin + '/form.html'!r})\n")
+    (tmp_path / "check.py").write_text(check_overlay("Cross", other_origin))
+    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "steps": [
+        {"run": "link.py", "caption": "Cross"},
+        {"click": "#xo"},
+        {"run": "check.py"},
+    ]}})
+    record_scene(sc, "x")
+
+
+def test_drag_within(tmp_path, base_url):
+    # `to` (#labelB) sits far right of the lane; only within's x lands in #slotB.
+    sc = make(tmp_path, base_url, {"x": {"start": "/form.html", "steps": [
+        {"drag": {"from": "#card2", "to": "#labelB", "within": "#slotA"}},
+        {"wait_for": "#slotB #card2"},
+    ]}})
+    record_scene(sc, "x")
 
 
 def test_all_verbs_still_and_cards(tmp_path, base_url):
