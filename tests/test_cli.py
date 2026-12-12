@@ -1,0 +1,121 @@
+import shutil
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+import annai.cli as cli
+from annai.builder import BuildError
+from annai.recorder import RecordError
+
+FIXTURES = Path(__file__).parent / "fixtures"
+runner = CliRunner()
+
+
+def scenario(tmp_path):
+    root = tmp_path / "proj"
+    shutil.copytree(FIXTURES, root)
+    return root / "tour.yaml"
+
+
+def test_unknown_scene_exits_2_and_records_nothing(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path)), "overview", "nosuch"])
+    assert result.exit_code == 2
+    assert "nosuch" in result.output
+    for name in ("_intro", "overview", "calendar", "email", "_outro"):
+        assert name in result.output
+    assert called == []
+
+
+def test_record_all_in_order_continues_past_failure(tmp_path, monkeypatch):
+    called = []
+
+    def fake(sc, name):
+        called.append(name)
+        if name == "calendar":
+            raise RecordError("calendar", 3, RuntimeError("boom"))
+
+    monkeypatch.setattr(cli, "record_scene", fake)
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert result.exit_code == 1
+    assert "✓ overview" in result.output
+    assert "✗ calendar" in result.output and "step 3" in result.output
+
+
+def test_record_named_scenes_only(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(name))
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path)), "email", "_intro"])
+    assert result.exit_code == 0
+    assert called == ["email", "_intro"]
+
+
+def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
+    path = scenario(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    rel = path.relative_to(tmp_path)
+    result = runner.invoke(cli.app, ["status", str(rel)])
+    assert result.exit_code == 0
+    lines = result.output.strip().splitlines()
+    assert [l.split()[0] for l in lines] == ["_intro", "overview", "calendar", "email", "_outro"]
+    assert all(l.split()[1] == "missing" for l in lines)
+
+
+def test_build_passes_max_size_and_prints_path(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(sc, *, strict, max_size):
+        seen.update(strict=strict, max_size=max_size)
+        return Path("/x/out/tour.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "10M", "--strict"])
+    assert result.exit_code == 0
+    assert seen == {"strict": True, "max_size": 10485760}
+    assert "/x/out/tour.mp4" in result.output
+
+
+def test_build_error_exits_1(tmp_path, monkeypatch):
+    def fake(sc, **kw):
+        raise BuildError("missing scenes: a")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 1
+    assert "missing scenes: a" in result.output
+
+
+def test_build_warning_to_stderr(tmp_path, monkeypatch):
+    import warnings
+
+    def fake(sc, **kw):
+        warnings.warn("stale scenes: a")
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert "warning: stale scenes: a" in result.stderr
+
+
+def test_bad_max_size_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "lots"])
+    assert result.exit_code == 2
+    assert "invalid size" in result.output
+
+
+def test_scenario_error_exits_2_no_traceback(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("scenes: {}\n")
+    result = runner.invoke(cli.app, ["status", str(bad)])
+    assert result.exit_code == 2
+    assert "site" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_version():
+    result = runner.invoke(cli.app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.strip().startswith("annai ")
