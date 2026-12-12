@@ -178,7 +178,11 @@ class Ctx:
         self.hold(0.2)
         mouse.up()
 
-    def highlight(self, locator: Locator) -> None:
+    def highlight(self, locator: Locator | PwLocator | str | None) -> None:
+        """Ring the target; ``None`` clears the ring."""
+        if locator is None:
+            self.page.evaluate("() => window.annai.clearHighlight()")
+            return
         # The overlay highlights by CSS selector; text/role locators have none,
         # so tag the element and point the overlay at the tag.
         target = self.resolve(locator)
@@ -323,6 +327,8 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
                 ctx.hold(s.hold if s.hold is not None else DEFAULT_HOLD)
             _phase(scene, 0, "still", show_still)
         else:
+            if s.caption:
+                ctx._caption = s.caption  # shown by the first reveal
             if s.start:
                 _phase(scene, 0, "start", ctx.go, s.start)
             for index, step in enumerate(s.steps, start=1):
@@ -331,6 +337,7 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
                         ctx.reveal()  # no start page: fade in on whatever is showing
                     ctx.run_step(step)
                 _phase(scene, index, None, one)
+            ctx.hold(s.hold)  # scene-level pause after the last step
 
     def finish():
         if ctx.trim_start is None:

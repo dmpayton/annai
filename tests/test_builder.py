@@ -185,3 +185,14 @@ def test_build_real_ffmpeg(tmp_path):
 def test_parse_size_rejects_non_positive(value):
     with pytest.raises(ValueError, match=f"invalid size '{value}'"):
         parse_size(value)
+
+
+@pytest.mark.parametrize("value", ["infM", "1e3K", "1_000", "+5", "nan", "inf", "10MB", "", "1.5.5M"])
+def test_parse_size_rejects_odd_forms(value):
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size(value)
+
+
+def test_parse_size_fractional():
+    assert parse_size("1.5M") == 1572864
+    assert parse_size(" 2k ") == 2048

@@ -219,3 +219,57 @@ def test_drag_empty_within_rejected(tmp_path, within):
         {"drag": {"from": "a", "to": "b", "within": within}}]}})
     with pytest.raises(ScenarioError, match="'s', step 1.*drag.within"):
         load_scenario(path)
+
+
+@pytest.mark.parametrize("raw", [{"highlight": ""}, {"highlight": None}, {"highlight": "  "}])
+def test_highlight_empty_clears(tmp_path, raw):
+    step = load_scenario(make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}, raw]}})).scenes["s"].steps[1]
+    assert (step.verb, step.arg) == ("highlight", None)
+
+
+@pytest.mark.parametrize("verb,value,message", [
+    ("scroll", "100", "key 'scroll': must be a number of pixels"),
+    ("scroll", True, "key 'scroll': must be a number of pixels"),
+    ("scroll", None, "key 'scroll': must be a number of pixels"),
+    ("go", "", "key 'go': must be a path or URL"),
+    ("go", None, "key 'go': must be a path or URL"),
+    ("go", 5, "key 'go': must be a path or URL"),
+    ("screenshot", "", "key 'screenshot': must be a name"),
+    ("screenshot", None, "key 'screenshot': must be a name"),
+    ("screenshot", ["a"], "key 'screenshot': must be a name"),
+])
+def test_bad_step_values_rejected(tmp_path, verb, value, message):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}, {verb: value}]}})
+    with pytest.raises(ScenarioError, match=r"scene 's', step 2: " + message):
+        load_scenario(path)
+
+
+def test_valid_scroll_go_screenshot(tmp_path):
+    steps = load_scenario(make_scenario(tmp_path, {"s": {"steps": [
+        {"scroll": 0}, {"scroll": 12.5}, {"go": "/x"}, {"screenshot": "shot"}]}})).scenes["s"].steps
+    assert [s.arg for s in steps] == [0, 12.5, "/x", "shot"]
+
+
+def test_scene_caption_must_be_string(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"steps": [{"hold": 1}], "caption": 5}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'caption': must be a string"):
+        load_scenario(path)
+
+
+def test_scene_bad_hold_names_key(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"steps": [{"hold": 1}], "hold": "soon"}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'hold': "):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("key,value", [("start", "/"), ("setup", "s.py")])
+def test_still_scene_rejects_start_and_setup(tmp_path, key, value):
+    path = make_scenario(tmp_path, {"x": {"still": "a.png", key: value}})
+    with pytest.raises(ScenarioError, match=rf"scene 'x': '{key}' is not allowed on a still scene"):
+        load_scenario(path)
+
+
+def test_steps_scene_keeps_caption_and_hold(tmp_path):
+    scene = load_scenario(make_scenario(
+        tmp_path, {"x": {"steps": [{"hold": 1}], "caption": "Hi", "hold": "2s"}})).scenes["x"]
+    assert (scene.caption, scene.hold) == ("Hi", 2.0)

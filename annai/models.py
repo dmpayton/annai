@@ -82,7 +82,8 @@ class Step(BaseModel):
     - drag: {"from": Locator, "to": Locator, "within": Locator | None}
     - run: absolute Path (resolved against the scenario dir)
     - caption: str; hold: float seconds
-    - go/scroll/screenshot: raw YAML value
+    - highlight with an empty/null value: None (clears the ring)
+    - go/screenshot: non-empty str; scroll: int/float pixels
     """
 
     verb: str
@@ -124,6 +125,8 @@ class Step(BaseModel):
 
 
 def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
+    if verb == "highlight" and (value is None or (isinstance(value, str) and not value.strip())):
+        return None  # clears the ring
     if verb in LOCATOR_VERBS:
         return _locator(value, verb)
     if verb in ("fill", "select"):
@@ -146,6 +149,15 @@ def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
         if not isinstance(value, str) or not value:
             raise ValueError("key 'run': must be a file path")
         return _resolve(value, root or Path.cwd())
+    if verb == "scroll":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("key 'scroll': must be a number of pixels")
+    elif verb == "go":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("key 'go': must be a path or URL")
+    elif verb == "screenshot":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("key 'screenshot': must be a name")
     return value
 
 
@@ -281,6 +293,17 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: needs either 'still' or 'steps'")
     if raw.get("steps") is not None and not isinstance(raw["steps"], list):
         raise ScenarioError(f"scene {name!r}: 'steps' must be a list")
+    if raw.get("still"):
+        for key in ("start", "setup"):
+            if raw.get(key) is not None:
+                raise ScenarioError(f"scene {name!r}: {key!r} is not allowed on a still scene")
+    caption = raw.get("caption")
+    if caption is not None and not isinstance(caption, str):
+        raise ScenarioError(f"scene {name!r}: key 'caption': must be a string")
+    try:
+        hold = None if raw.get("hold") is None else parse_duration(raw["hold"])
+    except ValueError as exc:
+        raise ScenarioError(f"scene {name!r}: key 'hold': {exc}") from None
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -288,14 +311,13 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         except ValueError as exc:
             raise ScenarioError(f"scene {name!r}, step {index}: {exc}") from None
     try:
-        hold = raw.get("hold")
         return Scene(
             start=raw.get("start"),
             setup=_resolve(raw.get("setup"), root),
             steps=steps,
             still=_resolve(raw.get("still"), root),
-            caption=raw.get("caption"),
-            hold=None if hold is None else parse_duration(hold),
+            caption=caption,
+            hold=hold,
         )
     except (ValueError, ValidationError) as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None

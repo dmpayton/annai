@@ -1,6 +1,7 @@
 """Concatenate recorded clips into an mp4 with ffmpeg."""
 
 import math
+import re
 import subprocess
 import warnings
 from pathlib import Path
@@ -15,20 +16,17 @@ class BuildError(Exception):
     pass
 
 
+_SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([KMG])?\s*", re.IGNORECASE)
+
+
 def parse_size(value: str) -> int:
-    v = value.strip().upper()
-    try:
-        if v and v[-1] in _UNITS:
-            size = int(float(v[:-1]) * _UNITS[v[-1]])
-        else:
-            size = int(v)
-        if size <= 0:
-            raise ValueError
-        return size
-    except ValueError:
-        raise ValueError(
-            f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes"
-        ) from None
+    match = _SIZE.fullmatch(value)
+    size = 0
+    if match:
+        size = int(float(match.group(1)) * _UNITS.get((match.group(2) or "").upper(), 1))
+    if size <= 0:
+        raise ValueError(f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes")
+    return size
 
 
 def video_bitrate(max_bytes: int, duration: float) -> int:

@@ -280,3 +280,23 @@ def test_setup_caption_does_not_leak(tmp_path, base_url):
     sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "setup": "setup.py",
                                          "steps": [{"run": "check.py"}]}})
     record_scene(sc, "x")
+
+
+def test_highlight_can_be_cleared(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "steps": [
+        {"highlight": ".item"},
+        {"highlight": ""},
+        {"highlight": ".button"},
+        {"highlight": None},
+    ]}})
+    assert record_scene(sc, "x").stat().st_size > 0
+
+
+def test_scene_hold_pauses_after_last_step(tmp_path, base_url):
+    scenes = {name: {"start": "/index.html", "steps": [{"hover": ".button"}], **extra}
+              for name, extra in (("plain", {}), ("held", {"hold": "1s"}))}
+    sc = make(tmp_path, base_url, scenes)
+    for name in scenes:
+        record_scene(sc, name)
+    plain, held = (read_sidecar(sc, n)["duration"] for n in ("plain", "held"))
+    assert held - plain >= 0.8, (plain, held)

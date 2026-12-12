@@ -163,3 +163,8 @@ def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):
     assert "✗ calendar" in result.stderr
     assert "✗ calendar" not in result.stdout
     assert "✓ overview" in result.stdout
+
+
+def test_build_max_size_inf_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "infM"])
+    assert result.exit_code == 2
