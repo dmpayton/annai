@@ -32,7 +32,7 @@ def test_load_fixture_scenario():
     first = sc.scenes["overview"].steps
     assert (first[0].verb, first[0].arg, first[0].hold) == ("caption", "Everything due.", 3.0)
     assert first[1].verb == "hover"
-    assert first[1].arg == {"css": ".item", "nth": "40%"}
+    assert first[1].arg == Locator(css=".item", nth="40%")
 
 
 def test_viewport_parsed(tmp_path):
@@ -109,4 +109,58 @@ def test_missing_site_file_is_error(tmp_path):
     path = tmp_path / "t.yaml"
     path.write_text("site: nope\nscenes: {a: {still: x.png}}\n")
     with pytest.raises(ScenarioError, match="nope"):
+        load_scenario(path)
+
+
+def test_locator_needs_exactly_one_strategy():
+    assert Locator.model_validate({"role": "button", "name": "Go"}).name == "Go"
+    for bad in ({}, {"text": "a", "css": "b"}, {"name": "x", "css": "b"}):
+        with pytest.raises(ValueError):
+            Locator.model_validate(bad)
+
+
+def test_step_locators_validated_at_load(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"steps": [
+        {"click": {"text": "Go"}},
+        {"fill": {"css": "#t", "value": "hi"}},
+        {"drag": {"from": ".a", "to": ".b", "within": ".w"}},
+    ]}})
+    click, fill, drag = load_scenario(path).scenes["s"].steps
+    assert click.arg == Locator(text="Go")
+    assert fill.arg == {"locator": Locator(css="#t"), "value": "hi"}
+    assert drag.arg["from"].css == ".a" and drag.arg["within"].css == ".w"
+
+
+@pytest.mark.parametrize("step,key", [
+    ({"click": {"text": "a", "css": "b"}}, "'click'"),
+    ({"hover": {}}, "'hover'"),
+    ({"fill": {"css": "#t"}}, "'fill'"),
+    ({"drag": {"from": ".a"}}, "'drag'"),
+    ({"drag": {"from": ".a", "to": {"nth": 1}}}, "drag.to"),
+])
+def test_bad_locator_error_names_scene_step_key(tmp_path, step, key):
+    path = make_scenario(tmp_path, {"sc": {"steps": [{"hold": 1}, step]}})
+    with pytest.raises(ScenarioError) as err:
+        load_scenario(path)
+    assert "'sc'" in str(err.value) and "step 2" in str(err.value) and key in str(err.value)
+
+
+def test_run_path_resolved_against_scenario_dir(tmp_path, monkeypatch):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"run": "./steps/x.py"}]}})
+    monkeypatch.chdir(tmp_path.parent)
+    arg = load_scenario(path).scenes["s"].steps[0].arg
+    assert arg == (tmp_path / "steps" / "x.py").resolve()
+
+
+def test_steps_must_be_a_list(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"steps": {"click": "a"}}})
+    with pytest.raises(ScenarioError, match="'s'.*list"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("key", ["auth", "browser", "style"])
+def test_site_sections_must_be_mappings(tmp_path, key):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: http://x\n{key}: nope\n")
+    with pytest.raises(ScenarioError, match=key):
         load_scenario(path)

@@ -1,5 +1,6 @@
 """Duration parsing."""
 
+import math
 import re
 
 _PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?|\.\d+)\s*(ms|s)?\s*$")
@@ -10,7 +11,10 @@ def parse_duration(value: str | int | float) -> float:
     if isinstance(value, bool):
         raise ValueError(f"invalid duration: {value!r}")
     if isinstance(value, (int, float)):
-        return float(value)
+        seconds = float(value)
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"invalid duration: {value!r}")
+        return seconds
     match = _PATTERN.match(str(value))
     if not match:
         raise ValueError(f"invalid duration: {value!r}")

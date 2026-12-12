@@ -36,6 +36,15 @@ class Locator(BaseModel):
     def _bare_string_is_css(cls, data: Any) -> Any:
         return {"css": data} if isinstance(data, str) else data
 
+    @model_validator(mode="after")
+    def _one_strategy(self) -> "Locator":
+        chosen = [k for k in ("text", "role", "css") if getattr(self, k) is not None]
+        if len(chosen) != 1:
+            raise ValueError("locator needs exactly one of text, role, css")
+        if self.name is not None and self.role is None:
+            raise ValueError("'name' is only valid with 'role'")
+        return self
+
     @field_validator("nth")
     @classmethod
     def _check_nth(cls, value: int | str | None) -> int | str | None:
@@ -44,14 +53,35 @@ class Locator(BaseModel):
         return value
 
 
+LOCATOR_VERBS = ("click", "hover", "highlight", "wait_for")
+
+
+def _locator(value: Any, key: str) -> Locator:
+    try:
+        return Locator.model_validate(value)
+    except ValidationError as exc:
+        detail = "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
+        raise ValueError(f"key {key!r}: {detail}") from None
+
+
 class Step(BaseModel):
+    """One step. `arg` by verb:
+
+    - click/hover/highlight/wait_for: Locator
+    - fill/select: {"locator": Locator, "value": Any}
+    - drag: {"from": Locator, "to": Locator, "within": Locator | None}
+    - run: absolute Path (resolved against the scenario dir)
+    - caption: str; hold: float seconds
+    - go/scroll/screenshot: raw YAML value
+    """
+
     verb: str
     arg: Any = None
     caption: str | None = None
     hold: float | None = None
 
     @classmethod
-    def from_raw(cls, raw: Any) -> "Step":
+    def from_raw(cls, raw: Any, root: Path | None = None) -> "Step":
         """Build from a YAML step mapping; raises ValueError describing the problem."""
         if not isinstance(raw, dict):
             raise ValueError("step must be a mapping")
@@ -80,7 +110,33 @@ class Step(BaseModel):
             return cls(verb="caption", arg=caption, hold=hold)
         if verb == "hold" and not keys:
             return cls(verb="hold", arg=hold)
-        return cls(verb=verb, arg=raw[verb], caption=caption, hold=hold)
+        return cls(verb=verb, arg=_build_arg(verb, raw[verb], root), caption=caption, hold=hold)
+
+
+def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
+    if verb in LOCATOR_VERBS:
+        return _locator(value, verb)
+    if verb in ("fill", "select"):
+        if not isinstance(value, dict) or "value" not in value:
+            raise ValueError(f"key {verb!r}: needs a locator and 'value'")
+        rest = {k: v for k, v in value.items() if k != "value"}
+        return {"locator": _locator(rest, verb), "value": value["value"]}
+    if verb == "drag":
+        if not isinstance(value, dict) or not {"from", "to"} <= set(value):
+            raise ValueError("key 'drag': needs 'from' and 'to'")
+        extra = set(value) - {"from", "to", "within"}
+        if extra:
+            raise ValueError(f"key 'drag': unknown key {sorted(extra)[0]!r}")
+        return {
+            "from": _locator(value["from"], "drag.from"),
+            "to": _locator(value["to"], "drag.to"),
+            "within": _locator(value["within"], "drag.within") if value.get("within") else None,
+        }
+    if verb == "run":
+        if not isinstance(value, str) or not value:
+            raise ValueError("key 'run': must be a file path")
+        return _resolve(value, root or Path.cwd())
+    return value
 
 
 class Scene(BaseModel):
@@ -161,9 +217,12 @@ def _fmt_validation(exc: ValidationError) -> str:
 def load_site(path: Path) -> Site:
     data = _read_yaml(path, "site file")
     base = path.parent
-    auth = data.get("auth") or {}
-    browser = data.get("browser") or {}
-    style = data.get("style") or {}
+    sections = {}
+    for key in ("auth", "browser", "style"):
+        sections[key] = data.get(key) or {}
+        if not isinstance(sections[key], dict):
+            raise ScenarioError(f"site file {path}: {key!r} must be a mapping")
+    auth, browser, style = sections["auth"], sections["browser"], sections["style"]
     try:
         return Site(
             base_url=data.get("base_url"),
@@ -197,10 +256,12 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: cannot have both 'still' and 'steps'")
     if not raw.get("still") and not raw.get("steps"):
         raise ScenarioError(f"scene {name!r}: needs either 'still' or 'steps'")
+    if raw.get("steps") is not None and not isinstance(raw["steps"], list):
+        raise ScenarioError(f"scene {name!r}: 'steps' must be a list")
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
-            steps.append(Step.from_raw(raw_step))
+            steps.append(Step.from_raw(raw_step, root))
         except ValueError as exc:
             raise ScenarioError(f"scene {name!r}, step {index}: {exc}") from None
     try:

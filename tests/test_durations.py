@@ -12,3 +12,9 @@ def test_parse_duration():
     assert parse_duration("2") == 2.0
     with pytest.raises(ValueError):
         parse_duration("abc")
+
+
+@pytest.mark.parametrize("bad", [-1, -0.5, float("inf"), float("nan"), "-3s", "inf"])
+def test_parse_duration_rejects_negative_and_nonfinite(bad):
+    with pytest.raises(ValueError):
+        parse_duration(bad)
