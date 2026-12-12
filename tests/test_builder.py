@@ -594,3 +594,29 @@ def test_build_clip_frame_size_differs_from_viewport_fails(tmp_path, monkeypatch
                                          r"64x48\. Re-record it: annai record t\.yaml a$"):
         build(sc)
     assert fakes["write"] == []
+
+
+def test_build_prunes_unused_renders(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hi")])
+    record(sc, "b")
+    cache = render_dir(sc)
+    cache.mkdir(parents=True)
+    (cache / "x.png").write_bytes(b"used")  # what the fake renderer returns
+    (cache / "old.png").write_bytes(b"from a previous caption")
+    (cache / "notes.txt").write_text("not ours")
+    build(sc)
+    assert sorted(p.name for p in cache.iterdir()) == ["notes.txt", "x.png"]
+
+
+def test_build_failure_prunes_nothing(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    cache = render_dir(sc)
+    cache.mkdir(parents=True)
+    (cache / "old.png").write_bytes(b"x")
+    monkeypatch.setattr(builder, "write_video", lambda *a, **kw: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(BuildError):
+        build(sc)
+    assert (cache / "old.png").exists()

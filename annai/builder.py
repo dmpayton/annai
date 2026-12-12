@@ -49,6 +49,15 @@ def video_bitrate(max_bytes: int, duration: float) -> int:
     return math.floor(max_bytes * 8 * 0.95 / duration)
 
 
+def _prune_renders(cache: Path, used: set[Path]) -> None:
+    """After a successful build, drop cached PNGs it did not use (old captions, cards)."""
+    if not cache.is_dir():
+        return
+    for png in cache.glob("*.png"):
+        if png not in used:
+            png.unlink(missing_ok=True)
+
+
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
@@ -162,6 +171,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         done, clips = clips, []  # write_video closes what it is given
         write_video(done, out, bitrate=bitrate)
         write_manifest(sc, manifest, max_size=max_size)
+        _prune_renders(render_dir(sc), set(pngs.values()))
     except BuildError:
         raise
     except RenderError as e:

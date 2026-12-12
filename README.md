@@ -325,7 +325,8 @@ logo files it references do (filmed inputs make a scene stale, the rest rebuild)
 
 Rendered captions, cards and stills are cached as PNGs in
 `clips/<scenario>/render/`, keyed by a hash of their content, so a rebuild with
-unchanged captions does not start Chromium. A failed scene keeps its previous
+unchanged captions does not start Chromium. A successful build removes the PNGs it
+did not use. A failed scene keeps its previous
 good clip and writes `clips/<scenario>/<scene>.fail.png`. The build trims each
 clip to its first visible frame and fades scenes in and out itself.
 
