@@ -76,7 +76,8 @@ annai --version
 
 - `record`: scene names are checked first; an unknown name exits 2 and lists
   the valid ones. `_intro` and `_outro` are valid names. Prints `✓ name 12.3s`
-  (stdout) or `✗ name <reason>` (stderr) per scene, keeps going after a
+  (stdout) or `✗ name <reason>` (stderr) per recorded scene (cards and stills
+  print `- name (rendered at build)`), keeps going after a
   failure, and exits 1 if any scene failed.
 - `status`: one line per scene with its state and a hint (see
   [Clips, status and caching](#clips-status-and-caching)).
@@ -145,9 +146,9 @@ and `hold:` work on both kinds: on a steps scene the caption shows from the
 scene's start and the hold pauses after the last step; on a still they are the
 caption and how long it shows (default 3s). `start:` is
 the first page loaded (relative to `base_url`); `setup:` runs before it and is
-not filmed: pages the setup hook visits stay behind the black cover, any caption
-it sets is cleared, and the build trims the setup time off. `intro`/`outro` cards are recorded as scenes `_intro` and
-`_outro`; the build order is `_intro`, your scenes, `_outro`. Cards and stills
+not filmed: the setup time and anything it shows are trimmed off the video, and
+any caption it sets is cleared. `intro`/`outro` cards are scenes named `_intro`
+and `_outro`; the build order is `_intro`, your scenes, `_outro`. Cards and stills
 are not recorded: the build renders them (see below).
 
 Durations (`hold`) accept seconds as a number or strings like `3s`, `500ms`.
@@ -167,7 +168,7 @@ Durations (`hold`) accept seconds as a number or strings like `3s`, `500ms`.
 | `run` | path to a Python file defining `step(page, ctx)` |
 
 A `highlight` rings its element until the next `highlight`, a `highlight: ""`,
-or a navigation; the ring follows the element while the page scrolls. `click`
+a navigation, or the element being removed or hidden; the ring follows the element while the page scrolls. `click`
 also shows a ripple at the pointer.
 
 Any step may also carry `caption:` (shown when the step starts, kept until
@@ -183,8 +184,8 @@ string like `"40%"` (floor of that fraction of the matches).
 ## Cards and style
 
 `intro:` and `outro:` are cards. The built-in card shows the title and optional
-subtitle on a flat accent-coloured background, with a short accent bar above the
-title. Each card takes:
+subtitle on an accent-coloured background (with a soft sheen), with a short
+accent bar between the title and the subtitle. Each card takes:
 
 ```yaml
 intro:
@@ -216,7 +217,7 @@ precedence is card, then scenario `style`, then site `style`.
 ```yaml
 style:
   caption_font: Inter
-  accent: "#3b5bdb"             # also the highlight ring and caption accent
+  accent: "#3b5bdb"             # colours the highlight ring, click ripple and card accent bar
   logo: ./logo.svg              # false hides an inherited logo
   card_template: ./card.html    # replaces the built-in card page
 ```
@@ -298,8 +299,8 @@ There are two fingerprints per recorded scene:
 - the record fingerprint covers what is filmed: the scene's steps (without
   their captions), `hold`s, viewport, `blur`, base URL, and the contents of its
   `setup`, `run` and auth hook files. It is stored in the sidecar.
-- the compose fingerprint covers what the build draws: caption text, caption
-  font and accent, a card's text, style and files, a still's file, hold and
+- the compose fingerprint covers what the build draws: caption text, the
+  style (caption font, accent), a card's text, style and files, a still's file, hold and
   caption, and the built-in page templates. It is stored in the manifest.
 
 `status` compares both:
@@ -319,8 +320,8 @@ colour) gives `rebuild`, never `stale`. Cards and stills are never `missing`
 or `stale`.
 
 Changes to the app being recorded (its own pages, scripts and styles) do not
-mark scenes stale; only the scenario, the site file and the hook, still and
-logo files it references do. Re-record by name after changing the app.
+change a scene's status; only the scenario, the site file and the hook, still and
+logo files it references do (filmed inputs make a scene stale, the rest rebuild). Re-record by name after changing the app.
 
 Rendered captions, cards and stills are cached as PNGs in
 `clips/<scenario>/render/`, keyed by a hash of their content, so a rebuild with
