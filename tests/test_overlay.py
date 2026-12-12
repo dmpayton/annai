@@ -162,3 +162,35 @@ def test_overlay_in_chromium(site):
             assert cover_opacity(page) == 1
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+def test_cursor_follows_drag_when_page_cancels_pointerdown(site, tmp_path):
+    # Cancelling pointerdown suppresses compatibility mouse events until pointerup;
+    # the cursor must still track the pointer.
+    (tmp_path / "drag.html").write_text(
+        "<!doctype html><body style='margin:0'><div id='card' style='width:200px;height:100px'>card</div>"
+        "<script>document.getElementById('card').addEventListener('pointerdown', e => e.preventDefault());"
+        "window.moves = 0; addEventListener('mousemove', () => window.moves++);</script></body>"
+    )
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.environ.get("ANNAI_CHROMIUM") or None)
+        try:
+            context = browser.new_context(viewport={"width": 1280, "height": 720})
+            context.add_init_script(overlay_script(Style(), []))
+            page = context.new_page()
+            page.goto(site + "/drag.html")
+            page.mouse.move(50, 50)
+            page.mouse.down()
+            before = page.evaluate("window.moves")
+            page.mouse.move(400, 300, steps=5)
+            # The page really did lose its mouse events during the drag...
+            assert page.evaluate("window.moves") == before
+            # ...but the overlay cursor kept up.
+            transform = page.evaluate("document.getElementById('annai-cursor').style.transform")
+            assert transform == "translate(400px, 300px)", transform
+            page.mouse.up()
+        finally:
+            browser.close()

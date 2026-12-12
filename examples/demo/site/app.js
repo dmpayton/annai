@@ -57,8 +57,7 @@ function enableDrag(state) {
   document.querySelector('.board').addEventListener('pointerdown', (e) => {
     const card = e.target.closest('.card');
     if (!card || e.button !== 0) return;
-    // No e.preventDefault() here: cancelling pointerdown suppresses the mouse
-    // events that annai's cursor overlay follows. CSS user-select:none stops text selection.
+    // CSS user-select:none stops text selection, so no preventDefault is needed.
     const r = card.getBoundingClientRect();
     const ghost = card.cloneNode(true);
     ghost.classList.add('dragging');

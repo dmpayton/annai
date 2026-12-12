@@ -132,12 +132,16 @@
     });
   }
 
-  window.addEventListener('mousemove', (e) => {
+  function followPointer(e) {
     cursorPos.x = e.clientX; cursorPos.y = e.clientY;
     store.set(KEY_CURSOR, JSON.stringify(cursorPos));
     const c = document.getElementById('annai-cursor');
     if (c) c.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
-  }, true);
+  }
+  // pointermove too: a page that cancels pointerdown (common in drag code)
+  // suppresses mousemove until pointerup, which would freeze the cursor.
+  window.addEventListener('pointermove', followPointer, true);
+  window.addEventListener('mousemove', followPointer, true);
   window.addEventListener('scroll', placeRing, true);
   window.addEventListener('resize', placeRing);
   document.addEventListener('DOMContentLoaded', ensure);

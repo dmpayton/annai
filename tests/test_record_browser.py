@@ -211,3 +211,36 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
         assert record_scene(sc, name).stat().st_size > 0
     assert (clip_dir(sc) / "tour-form.png").stat().st_size > 0
     assert (tmp_path / "setup-ran").exists()
+
+
+ITEM_10_RECT = (
+    "() => [...document.querySelectorAll('.item')]"
+    ".find(e => e.textContent === 'Item 10').getBoundingClientRect()"
+)
+
+
+def test_highlight_scrolls_target_clear_of_caption_bar(tmp_path, base_url):
+    # Park Item 10 at the very bottom of the viewport: Playwright counts it as
+    # visible, but it is under the caption bar. After highlight it must sit
+    # fully above the caption area.
+    (tmp_path / "park.py").write_text(
+        f"RECT = {ITEM_10_RECT!r}\n"
+        "def step(page, ctx):\n"
+        "    bottom = page.evaluate('(' + RECT + ')().bottom')\n"
+        "    page.evaluate('d => scrollBy(0, d)', bottom - (ctx.page.viewport_size['height'] - 5))\n"
+        "    assert page.evaluate('(' + RECT + ')().top') < page.viewport_size['height']\n")
+    (tmp_path / "check.py").write_text(
+        "from annai.recorder import CAPTION_CLEARANCE\n"
+        f"RECT = {ITEM_10_RECT!r}\n"
+        "def step(page, ctx):\n"
+        "    r = page.evaluate('() => { const r = (' + RECT + ')(); "
+        "return {top: r.top, bottom: r.bottom, vh: innerHeight}; }')\n"
+        "    assert r['top'] >= 0 and r['bottom'] <= r['vh'] - CAPTION_CLEARANCE, r\n"
+        "    assert page.locator('#annai-ring').is_visible()\n")
+    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "steps": [
+        {"caption": "A caption"},
+        {"run": "park.py"},
+        {"highlight": {"text": "Item 10"}},
+        {"run": "check.py"},
+    ]}})
+    record_scene(sc, "x")

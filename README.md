@@ -195,6 +195,10 @@ fingerprints:
 - `missing`: no clip yet
 - `stale`: clip exists but something it depends on changed
 
+Changes to the app being recorded (its own pages, scripts and styles) do not
+mark scenes stale; only the scenario, the site file and the hook, still and
+logo files it references do. Re-record by name after changing the app.
+
 A failed scene keeps its previous good clip and writes
 `clips/<scenario>/<scene>.fail.png`. The build trims each clip to its first
 visible frame and adds no transitions (scenes fade in and out themselves).

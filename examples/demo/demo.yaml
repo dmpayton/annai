@@ -39,7 +39,6 @@ scenes:
       - select: { css: "#priority", value: "high" }
         hold: 1.2s
       - click: { role: button, name: "Save task" }
-      - scroll: 180
       - highlight: { css: ".col-todo .card", nth: -1 }
         caption: "The new card lands at the bottom of To do."
         hold: 3.5s

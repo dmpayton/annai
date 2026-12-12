@@ -43,6 +43,13 @@ SETTLE = 0.5          # pause after the page appears and before the fade-out
 DEFAULT_HOLD = 3.0    # still and card scenes
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _HIGHLIGHT_ATTR = "data-annai-hl"
+CAPTION_CLEARANCE = 140  # px at the bottom of the viewport the caption bar may cover
+_CENTRE_IF_HIDDEN = """(el, clear) => {
+  const r = el.getBoundingClientRect();
+  if (r.top >= 0 && r.bottom <= innerHeight - clear) return false;
+  el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
+  return true;
+}"""
 
 
 class RecordError(Exception):
@@ -167,7 +174,11 @@ class Ctx:
         # The overlay highlights by CSS selector; text/role locators have none,
         # so tag the element and point the overlay at the tag.
         target = self.resolve(locator)
-        target.scroll_into_view_if_needed()
+        target.wait_for(state="visible")
+        # Centre the target unless it is already fully above the caption bar
+        # (scroll_into_view_if_needed counts "under the caption" as visible).
+        if target.evaluate(_CENTRE_IF_HIDDEN, CAPTION_CLEARANCE):
+            self.hold(SCROLL_PAUSE)
         self.page.evaluate(
             "a => document.querySelectorAll(`[${a}]`).forEach(e => e.removeAttribute(a))",
             _HIGHLIGHT_ATTR,

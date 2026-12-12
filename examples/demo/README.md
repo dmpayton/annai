@@ -33,7 +33,6 @@ If Chromium was not installed with `playwright install chromium`, point
 - The "Add task" form is a plain positioned `<div>`, not `<dialog>.showModal()`:
   the browser top layer would paint over annai's cursor and captions.
 - Cards are dragged with pointer events, so Playwright's mouse (and annai's
-  `drag` verb) drive them. The handler does not call `preventDefault()` on
-  `pointerdown`; that would suppress the mouse events annai's cursor follows.
+  `drag` verb) drive them.
 - Board state lives in `localStorage`; the "Reset demo" button or the
   `reset_board.py` setup hook clears it.
