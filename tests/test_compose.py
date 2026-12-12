@@ -12,6 +12,7 @@ from annai.compose import (
     FADE,
     FPS,
     RIPPLE,
+    TICK,
     RingRun,
     caption_spans,
     cursor_at,
@@ -108,6 +109,20 @@ def test_cursor_at():
     assert cursor_at(s, 9.0) == (10.0, 20.0)
 
 
+def test_cursor_at_holds_across_long_gap():
+    s = [(1.0, 0.0, 0.0), (3.0, 10.0, 20.0), (3.04, 12.0, 20.0)]
+    assert cursor_at(s, 2.0) == (5.0, 10.0)  # ring boxes still interpolate
+    assert cursor_at(s, 2.0, hold_gap=2 * TICK) == (0.0, 0.0)
+    assert cursor_at(s, 2.99, hold_gap=2 * TICK) == (0.0, 0.0)
+    assert cursor_at(s, 3.0, hold_gap=2 * TICK) == (10.0, 20.0)
+
+
+def test_cursor_at_short_gap_interpolates():
+    s = [(1.0, 0.0, 0.0), (1.08, 8.0, 0.0)]  # exactly 2 ticks
+    x, y = cursor_at(s, 1.04, hold_gap=2 * TICK)
+    assert x == pytest.approx(4.0) and y == 0.0
+
+
 def test_cursor_at_duplicate_times():
     s = [(0.0, 1.0, 1.0), (0.0, 5.0, 5.0), (1.0, 5.0, 5.0)]
     assert cursor_at(s, 0.0) == (5.0, 5.0)
@@ -124,6 +139,12 @@ def test_ring_runs_split_on_size_change():
     ]
     # Position interpolates between points within a run.
     assert cursor_at(runs[0].points, 0.75) == (5.0, 0.0)
+
+
+def test_ring_runs_skip_hidden_boxes():
+    h = Highlight(boxes=[(0.0, 0, 0, 20, 10), (1.0, 0, 0, 0, 0), (2.0, 0, 0, 20, 0.2), (3.0, 0, 0, 20, 10)],
+                  until=4.0)
+    assert [(r.start, r.end, r.w, r.h) for r in ring_runs(h, 0.0, 10.0)] == [(0.0, 1.0, 20, 10), (3.0, 4.0, 20, 10)]
 
 
 def test_ring_runs_clipped():
@@ -184,7 +205,7 @@ def test_caption_shown_in_span(grey_mp4, red_png):
 
 def test_cutting_and_cursor(grey_mp4):
     # The pre-start sample is the initial position; the hotspot sits on it.
-    t = tl(start=0.5, end=1.8, cursor=[(0.1, 20.0, 10.0), (1.0, 20.0, 10.0), (1.2, 40.0, 10.0)])
+    t = tl(start=0.5, end=1.8, cursor=[(0.1, 20.0, 10.0), (1.2, 40.0, 10.0)])
     clip = scene_clip(grey_mp4, t, [], Style())
     sprite = cursor_sprite()
     hx, hy = CURSOR_HOTSPOT
@@ -192,7 +213,7 @@ def test_cutting_and_cursor(grey_mp4):
     assert sprite[hy + dy, hx + dx, 3] > 250 and sprite[hy + dy, hx + dx, 0] > 240
     try:
         assert clip.duration == pytest.approx(1.3, abs=0.05)
-        f = clip.get_frame(0.45)  # after the fade-in, before the move
+        f = clip.get_frame(0.6)  # idle gap from the pre-start point: holds, no drift
         assert min(f[10 + dy, 20 + dx]) > 230
         f = clip.get_frame(0.7)  # = timeline 1.2: moved to x=40
         assert min(f[10 + dy, 40 + dx]) > 230
@@ -231,6 +252,28 @@ def test_click_ripple(grey_mp4):
         assert is_grey(clip.get_frame(0.8 + RIPPLE + 0.05)[24, 40])
     finally:
         compose.close_clip(clip)
+
+
+def test_image_clip_grayscale():
+    clip = image_clip(np.full((48, 64), 90, np.uint8), 1.0, [], VP)
+    try:
+        assert tuple(int(v) for v in clip.get_frame(0.5)[10, 10]) == (90, 90, 90)
+    finally:
+        compose.close_clip(clip)
+
+
+def test_write_video_closes_inputs_when_concat_fails(monkeypatch, tmp_path):
+    closed = []
+    clip = image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)
+    monkeypatch.setattr(compose, "close_clip", lambda c: closed.append(c))
+
+    def bad_concat(*a, **kw):
+        raise RuntimeError("concat failed")
+
+    monkeypatch.setattr(compose, "concatenate_videoclips", bad_concat)
+    with pytest.raises(RuntimeError):
+        write_video([clip], tmp_path / "x.mp4", bitrate=None)
+    assert closed == [clip]
 
 
 def test_fit_image(tmp_path):

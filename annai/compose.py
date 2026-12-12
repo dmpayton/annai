@@ -30,6 +30,7 @@ from annai.sprites import (
 from annai.timeline import Highlight, Timeline
 
 FPS = 25
+TICK = 0.04  # one frame; pointer samples are this far apart during a glide
 FADE = 0.4
 CAPTION_FADE = 0.15
 RIPPLE = 0.35
@@ -68,14 +69,21 @@ def caption_spans(tl: Timeline, scene: Scene | None) -> list[tuple[float, float,
     return spans
 
 
-def cursor_at(samples: list[Sample], t: float) -> tuple[float, float] | None:
-    """Position at ``t``: None before the first sample, linear between, held after the last."""
+def cursor_at(samples: list[Sample], t: float,
+              hold_gap: float | None = None) -> tuple[float, float] | None:
+    """Position at ``t``: None before the first sample, linear between, held after the last.
+
+    With ``hold_gap``, two samples further apart than it are not joined: the position
+    holds at the earlier one until the later one (the cursor rests between glides).
+    """
     if not samples or t < samples[0][0]:
         return None
     i = bisect.bisect_right(samples, t, key=lambda s: s[0])
     if i >= len(samples):
         return samples[-1][1], samples[-1][2]
     (t0, x0, y0), (t1, x1, y1) = samples[i - 1], samples[i]
+    if hold_gap is not None and t1 - t0 > hold_gap + 1e-9:
+        return x0, y0
     f = (t - t0) / (t1 - t0)  # t0 <= t < t1, so t1 > t0
     return x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
 
@@ -104,6 +112,8 @@ def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
         run.end = nxt.start if nxt is not None else until
     clipped = []
     for run in runs:
+        if run.w == 0 or run.h == 0:
+            continue  # hidden element: no ring until it has a size again
         start, end = max(run.start, 0.0), min(run.end, length)
         if end > start:
             run.start, run.end = start, end
@@ -118,11 +128,11 @@ def _int_xy(x: float, y: float) -> tuple[int, int]:
 
 
 def _moving(sprite: np.ndarray, points: list[Sample], start: float, end: float,
-            dx: float, dy: float) -> ImageClip:
+            dx: float, dy: float, hold_gap: float | None = None) -> ImageClip:
     """``sprite`` shown over ``[start, end)``, its top-left at the interpolated point minus (dx, dy)."""
 
     def pos(local_t: float) -> tuple[int, int]:
-        p = cursor_at(points, start + local_t) or (points[0][1], points[0][2])
+        p = cursor_at(points, start + local_t, hold_gap) or (points[0][1], points[0][2])
         return _int_xy(p[0] - dx, p[1] - dy)
 
     return ImageClip(sprite).with_start(start).with_duration(end - start).with_position(pos)
@@ -196,7 +206,8 @@ def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style) ->
     points = _relative_cursor(tl)
     if points and points[0][0] < length:
         hx, hy = CURSOR_HOTSPOT
-        layers.append(_moving(cursor_sprite(), points, points[0][0], length, hx, hy))
+        layers.append(_moving(cursor_sprite(), points, points[0][0], length, hx, hy,
+                              hold_gap=2 * TICK))
 
     return _faded(layers, base.size, length)
 
@@ -214,7 +225,12 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
                viewport: tuple[int, int]) -> CompositeVideoClip:
     """A still (card render or image) shown for ``duration`` with its captions and fades."""
-    arr = fit_image(Path(image), viewport) if not isinstance(image, np.ndarray) else image[:, :, :3]
+    if not isinstance(image, np.ndarray):
+        arr = fit_image(Path(image), viewport)
+    elif image.ndim == 2:
+        arr = np.repeat(image[:, :, None], 3, axis=2)
+    else:
+        arr = image[:, :, :3]
     base = ImageClip(arr).with_duration(duration)
     return _faded([base, *_caption_layers(captions, viewport, duration)], viewport, duration)
 
@@ -234,8 +250,9 @@ def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None) -> No
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.parent / f".{out.stem}.part.mp4"
-    final = concatenate_videoclips(clips, method="chain")
+    final = None
     try:
+        final = concatenate_videoclips(clips, method="chain")
         final.write_videofile(
             str(tmp), fps=FPS, codec="libx264", audio=False, preset="medium",
             bitrate=f"{bitrate}" if bitrate else None,
@@ -248,6 +265,7 @@ def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None) -> No
         tmp.unlink(missing_ok=True)
         raise
     finally:
-        final.close()
+        if final is not None:
+            final.close()
         for clip in clips:
             close_clip(clip)
