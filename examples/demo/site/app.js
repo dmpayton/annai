@@ -101,10 +101,10 @@ function initBoard() {
   renderBoard(state);
   enableDrag(state);
 
-  const backdrop = document.querySelector('.modal-backdrop');
+  const dialog = document.querySelector('#task-dialog');
   const form = document.querySelector('#task-form');
-  const open = () => { form.reset(); backdrop.classList.add('open'); form.elements.title.focus(); };
-  const close = () => backdrop.classList.remove('open');
+  const open = () => { form.reset(); dialog.showModal(); form.elements.title.focus(); };
+  const close = () => dialog.close();
   document.querySelector('#add-task').addEventListener('click', open);
   document.querySelector('#cancel').addEventListener('click', close);
   form.addEventListener('submit', (e) => {
