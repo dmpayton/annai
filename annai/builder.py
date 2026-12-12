@@ -60,11 +60,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     # Snapshot what this build is made of. The record side is the sidecar's (the clip
     # actually used), not the current fingerprint, so a stale scene stays stale.
     manifest: dict[str, dict[str, str | None]] = {}
+    # A sidecar removed since status() records None, so the scene does not show ok afterwards.
     for name in states:
         side = read_sidecar(sc, name) if recorded(sc, name) else None
-        if recorded(sc, name) and side is None:  # status() checked this; the file changed since
-            raise BuildError(f"scene {name}: sidecar unreadable (run `annai record`)")
-        manifest[name] = {"record": side["record_fingerprint"] if side else None,
+        manifest[name] = {"record": side.get("record_fingerprint") if side else None,
                           "compose": compose_fingerprint(sc, name)}
 
     viewport = sc.viewport
@@ -145,7 +144,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         bitrate = video_bitrate(max_size, total) if max_size else None
         done, clips = clips, []  # write_video closes what it is given
         write_video(done, out, bitrate=bitrate)
-        write_manifest(sc, manifest)
+        write_manifest(sc, manifest, max_size=max_size)
     except BuildError:
         raise
     except RenderError as e:

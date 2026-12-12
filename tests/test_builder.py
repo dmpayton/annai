@@ -153,6 +153,39 @@ def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
     assert status(edited) == {"a": "rebuild", "b": "ok"}
 
 
+def test_build_manifest_records_max_size_and_reencodes_on_change(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    build(sc, max_size=10485760)
+    assert read_manifest(sc)["max_size"] == 10485760
+    assert status(sc) == {"a": "ok", "b": "ok"}  # status ignores the cap
+    build(sc, max_size=1048576)  # a different cap: encoded again
+    assert len(fakes["write"]) == 2
+    assert fakes["write"][1][2] == video_bitrate(1048576, 4.0)
+    assert read_manifest(sc)["max_size"] == 1048576
+    build(sc)
+    assert len(fakes["write"]) == 3 and fakes["write"][2][2] is None
+    assert read_manifest(sc)["max_size"] is None
+
+
+def test_build_sidecar_gone_after_status_records_no_fingerprint(tmp_path, fakes, monkeypatch):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    real = builder.status
+
+    def status_then_lose_sidecar(sc):
+        states = real(sc)
+        sidecar_path(sc, "b").unlink()
+        return states
+
+    monkeypatch.setattr(builder, "status", status_then_lose_sidecar)
+    build(sc)
+    assert read_manifest(sc)["scenes"]["b"]["record"] is None
+    assert status(sc) == {"a": "ok", "b": "missing"}
+
+
 def test_build_manifest_keeps_stale_scene_stale(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a")

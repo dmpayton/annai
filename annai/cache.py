@@ -191,10 +191,13 @@ def read_sidecar(sc: Scenario, scene: str) -> dict | None:
     return data if data is not None and data.get("format") == RECORD_FORMAT else None
 
 
-def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]]) -> None:
+def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
+                   max_size: int | None = None) -> None:
     """Record what ``out/<name>.mp4`` was built from: per scene, the record fingerprint of
-    the clip used (``None`` for cards and stills) and the compose fingerprint."""
-    data = {"built_at": datetime.now(timezone.utc).isoformat(), "scenes": entries}
+    the clip used (``None`` for cards and stills) and the compose fingerprint, plus the
+    ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap."""
+    data = {"built_at": datetime.now(timezone.utc).isoformat(), "max_size": max_size,
+            "scenes": entries}
     path = manifest_path(sc)
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.part")
