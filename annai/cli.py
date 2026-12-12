@@ -112,12 +112,16 @@ def build_cmd(
     sc = _load(scenario)
     try:
         with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+            # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
+            # library DeprecationWarning/ResourceWarning noise stays hidden.
+            warnings.simplefilter("ignore")
+            warnings.simplefilter("always", UserWarning)
             try:
                 out = build(sc, strict=strict, max_size=size)
             finally:
                 for w in caught:
-                    typer.echo(f"warning: {w.message}", err=True)
+                    if issubclass(w.category, UserWarning):
+                        typer.echo(f"warning: {w.message}", err=True)
     except BuildError as exc:
         raise _fail(str(exc), 1) from None
     typer.echo(str(out))

@@ -163,6 +163,23 @@ def test_build_warning_to_stderr(tmp_path, monkeypatch):
     assert "warning: stale scenes: a" in result.stderr
 
 
+def test_build_hides_library_deprecation_and_resource_warnings(tmp_path, monkeypatch):
+    import warnings
+
+    def fake(sc, **kw):
+        warnings.warn("Setting the shape on a NumPy array has been deprecated", DeprecationWarning)
+        warnings.warn("unclosed file <_io.BufferedReader name=6>", ResourceWarning)
+        warnings.warn("stale scenes: a")
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert "warning: stale scenes: a" in result.stderr
+    assert "NumPy" not in result.stderr
+    assert "unclosed file" not in result.stderr
+
+
 def test_bad_max_size_exits_2(tmp_path):
     result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "lots"])
     assert result.exit_code == 2
