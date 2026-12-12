@@ -2,7 +2,6 @@
 
 import math
 import subprocess
-import tempfile
 import warnings
 from pathlib import Path
 
@@ -31,20 +30,27 @@ def _fmt(x: float) -> str:
     return f"{x:g}"
 
 
-def concat_list(entries: list[tuple[Path, float]]) -> str:
-    lines = []
-    for path, trim in entries:
-        escaped = str(path).replace("'", "'\\''")
-        lines.append(f"file '{escaped}'")
-        if trim:
-            lines.append(f"inpoint {_fmt(trim)}")
-    return "\n".join(lines) + "\n"
-
-
-def ffmpeg_args(list_file: Path, out: Path, *, bitrate: int | None) -> list[str]:
+def ffmpeg_args(
+    entries: list[tuple[Path, float]],
+    out: Path,
+    *,
+    viewport: tuple[int, int],
+    bitrate: int | None,
+) -> list[str]:
+    w, h = viewport
+    args = ["ffmpeg", "-y"]
+    chains = []
+    for i, (path, trim) in enumerate(entries):
+        args += ["-i", str(path)]
+        head = f"trim=start={_fmt(trim)}," if trim else ""
+        chains.append(
+            f"[{i}:v]{head}setpts=PTS-STARTPTS,fps=25,scale={w}:{h},setsar=1[v{i}]"
+        )
+    inputs = "".join(f"[v{i}]" for i in range(len(entries)))
+    chains.append(f"{inputs}concat=n={len(entries)}:v=1:a=0[out]")
     rate = ["-b:v", str(bitrate)] if bitrate else ["-crf", "23", "-preset", "medium"]
     return [
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+        *args, "-filter_complex", ";".join(chains), "-map", "[out]",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         *rate, "-an", str(out),
     ]
@@ -73,13 +79,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     bitrate = video_bitrate(max_size, total) if max_size and total > 0 else None
     out = sc.root / "out" / f"{sc.name}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        list_file = Path(tmp) / "clips.txt"
-        list_file.write_text(concat_list(entries))
-        proc = subprocess.run(
-            ffmpeg_args(list_file, out, bitrate=bitrate),
-            capture_output=True, text=True,
-        )
+    proc = subprocess.run(
+        ffmpeg_args(entries, out, viewport=sc.viewport, bitrate=bitrate),
+        capture_output=True, text=True,
+    )
     if proc.returncode != 0:
         tail = "\n".join((proc.stderr or "").strip().splitlines()[-15:])
         raise BuildError(f"ffmpeg failed (exit {proc.returncode}):\n{tail}")

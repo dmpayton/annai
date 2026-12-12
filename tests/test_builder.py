@@ -9,7 +9,7 @@ import yaml
 
 from annai import builder
 from annai.builder import (
-    BuildError, build, concat_list, ffmpeg_args, parse_size, video_bitrate,
+    BuildError, build, ffmpeg_args, parse_size, video_bitrate,
 )
 from annai.cache import clip_path, sidecar_path, write_sidecar
 from annai.models import load_scenario
@@ -45,22 +45,18 @@ def test_video_bitrate():
     assert video_bitrate(10485760, 264) == int(10485760 * 8 * 0.95 // 264)
 
 
-def test_concat_list_escapes_and_inpoint():
-    text = concat_list([(Path("/c/it's.webm"), 0.8), (Path("/c/b.webm"), 0)])
-    assert text == (
-        "file '/c/it'\\''s.webm'\n"
-        "inpoint 0.8\n"
-        "file '/c/b.webm'\n"
-    )
-
-
 def test_ffmpeg_args():
-    lst, out = Path("/t/list.txt"), Path("/o/x.mp4")
-    base = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "/t/list.txt",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-    assert ffmpeg_args(lst, out, bitrate=None) == base + [
+    out = Path("/o/x.mp4")
+    entries = [(Path("/c/a.webm"), 0.8), (Path("/c/b.webm"), 0)]
+    tail = ["-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart"]
+    fc = ("[0:v]trim=start=0.8,setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v0];"
+          "[1:v]setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v1];"
+          "[v0][v1]concat=n=2:v=1:a=0[out]")
+    head = ["ffmpeg", "-y", "-i", "/c/a.webm", "-i", "/c/b.webm", "-filter_complex", fc]
+    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=None) == head + tail + [
         "-crf", "23", "-preset", "medium", "-an", "/o/x.mp4"]
-    assert ffmpeg_args(lst, out, bitrate=300000) == base + [
+    assert ffmpeg_args(entries, out, viewport=(1280, 720), bitrate=300000) == head + tail + [
         "-b:v", "300000", "-an", "/o/x.mp4"]
 
 
@@ -139,7 +135,7 @@ def test_build_real_ffmpeg(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25",
-             "-t", "1", "-c:v", "libvpx", "-g", "5", str(p)],
+             "-t", "1", "-c:v", "libvpx", "-g", "1000", str(p)],
             check=True, capture_output=True)
     write_sidecar(sc, "a", trim_start=0.4, duration=1.0)
     write_sidecar(sc, "b", trim_start=0.0, duration=1.0)
@@ -149,4 +145,4 @@ def test_build_real_ffmpeg(tmp_path):
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-of", "default=nw=1:nk=1", str(out)],
         check=True, capture_output=True, text=True)
-    assert float(probe.stdout) == pytest.approx(1.6, abs=0.25)
+    assert float(probe.stdout) == pytest.approx(1.6, abs=0.1)
