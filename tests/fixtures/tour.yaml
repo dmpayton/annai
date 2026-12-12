@@ -1,0 +1,21 @@
+title: Tour
+site: demo
+intro: { card: "Hello", subtitle: "A tour" }
+outro: { card: "Bye" }
+scenes:
+  overview:
+    start: /
+    steps:
+      - caption: "Everything due."
+        hold: 3s
+      - hover: { css: ".item", nth: "40%" }
+      - click: ".button"
+  calendar:
+    start: /cal/
+    setup: ./steps/setup.py
+    steps:
+      - run: ./steps/do.py
+  email:
+    still: emails/reminder.html
+    caption: "An email."
+    hold: 4s

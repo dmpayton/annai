@@ -1,0 +1,111 @@
+"""The ``annai`` command line."""
+
+import time
+import warnings
+from importlib import metadata
+from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+
+from annai.builder import BuildError, build, parse_size
+from annai.cache import status
+from annai.models import Scenario, ScenarioError, load_scenario
+from annai.recorder import RecordError, record_scene
+
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Record scripted browser scenes and build them into an mp4.")
+
+ScenarioArg = Annotated[Path, typer.Argument(help="Path to the scenario YAML file.")]
+
+
+def _version(value: bool) -> None:
+    if value:
+        typer.echo(f"annai {metadata.version('annai')}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[Optional[bool], typer.Option(
+        "--version", callback=_version, is_eager=True, help="Show the version and exit.")] = None,
+) -> None:
+    pass
+
+
+def _fail(message: str, code: int) -> typer.Exit:
+    typer.echo(message, err=True)
+    return typer.Exit(code)
+
+
+def _load(path: Path) -> Scenario:
+    try:
+        return load_scenario(path)
+    except ScenarioError as exc:
+        raise _fail(str(exc), 2) from None
+
+
+@app.command()
+def record(
+    scenario: ScenarioArg,
+    scenes: Annotated[Optional[list[str]], typer.Argument(
+        help="Scenes to record (default: all, including _intro/_outro).")] = None,
+) -> None:
+    """Record all scenes, or only the named ones."""
+    sc = _load(scenario)
+    valid = sc.ordered_scene_names()
+    wanted = scenes or valid
+    unknown = [n for n in wanted if n not in valid]
+    if unknown:
+        raise _fail(
+            f"unknown scene(s): {', '.join(unknown)}. Valid scenes: {', '.join(valid)}", 2)
+    failed = False
+    for name in wanted:
+        started = time.monotonic()
+        try:
+            record_scene(sc, name)
+        except (RecordError, ScenarioError) as exc:
+            failed = True
+            typer.echo(f"✗ {name} {exc}", err=True)
+        except Exception as exc:
+            failed = True
+            typer.echo(f"✗ {name} {type(exc).__name__}: {exc}", err=True)
+        else:
+            typer.echo(f"✓ {name} {time.monotonic() - started:.1f}s")
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command(name="status")
+def status_cmd(scenario: ScenarioArg) -> None:
+    """Show ok / missing / stale for each scene."""
+    states = status(_load(scenario))
+    width = max(len(n) for n in states)
+    for name, state in states.items():
+        typer.echo(f"{name:<{width}}  {state}")
+
+
+@app.command(name="build")
+def build_cmd(
+    scenario: ScenarioArg,
+    strict: Annotated[bool, typer.Option("--strict", help="Fail on stale scenes.")] = False,
+    max_size: Annotated[Optional[str], typer.Option(
+        "--max-size", help="Target file size, e.g. 10M, 500K.")] = None,
+) -> None:
+    """Concatenate recorded clips into out/<scenario>.mp4."""
+    try:
+        size = parse_size(max_size) if max_size is not None else None
+    except ValueError as exc:
+        raise _fail(str(exc), 2) from None
+    sc = _load(scenario)
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                out = build(sc, strict=strict, max_size=size)
+            finally:
+                for w in caught:
+                    typer.echo(f"warning: {w.message}", err=True)
+    except BuildError as exc:
+        raise _fail(str(exc), 1) from None
+    typer.echo(str(out))

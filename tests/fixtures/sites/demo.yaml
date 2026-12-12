@@ -1,0 +1,10 @@
+base_url: http://localhost:8000
+auth:
+  hook: ./auth.py
+browser:
+  executable: ~/chromium/chrome
+style:
+  caption_font: Inter
+  accent: "#3b5bdb"
+  logo: ./logo.svg
+blur: [".api-key"]

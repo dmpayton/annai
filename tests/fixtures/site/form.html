@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Form</title>
+<style>body{font:20px sans-serif;margin:40px} .box{width:120px;height:60px;border:2px solid #888;margin:20px;display:inline-block}
+#card{width:80px;height:40px;background:#fc0;cursor:grab}
+.row{display:flex;align-items:center;height:60px} .lane-slot{width:120px;height:50px;border:2px dashed #888}
+#card2{width:80px;height:30px;margin:10px auto;background:#0c6} .label{margin-left:300px}</style></head>
+<body>
+<h1>Form</h1>
+<form onsubmit="return false">
+  <label>Name <input id="name" name="name"></label>
+  <label>Colour <select id="colour"><option value="red">Red</option><option value="blue">Blue</option></select></label>
+</form>
+<div class="box" id="from"><div id="card" draggable="false"></div></div>
+<div class="box" id="to"></div>
+<!-- drag with `within`: the drop targets are the lane's slots; the labels to
+     the right share a slot's y but sit outside the lane. -->
+<div class="row"><div class="lane-slot" id="slotA"><div id="card2"></div></div><span class="label" id="labelA">A</span></div>
+<div class="row"><div class="lane-slot" id="slotB"></div><span class="label" id="labelB">B</span></div>
+<script>
+  let drag = false;
+  const card = document.getElementById('card');
+  card.addEventListener('mousedown', () => { drag = true; });
+  document.addEventListener('mouseup', (e) => {
+    if (!drag) return; drag = false;
+    const to = document.getElementById('to').getBoundingClientRect();
+    if (e.clientX >= to.left && e.clientX <= to.right && e.clientY >= to.top && e.clientY <= to.bottom) {
+      document.getElementById('to').appendChild(card);
+    }
+  });
+  let drag2 = false;
+  const card2 = document.getElementById('card2');
+  card2.addEventListener('mousedown', () => { drag2 = true; });
+  document.addEventListener('mouseup', (e) => {
+    if (!drag2) return; drag2 = false;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const slot = el && el.closest('.lane-slot');
+    if (slot) slot.appendChild(card2);
+  });
+</script>
+</body></html>

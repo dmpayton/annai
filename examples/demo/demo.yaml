@@ -1,0 +1,62 @@
+# annai demo: a tour of the bundled Taskboard app (examples/demo/site).
+# Exercises every step verb, a setup hook, a run hook, a still and both cards.
+title: Taskboard tour
+site: demo                      # sites/demo.yaml
+viewport: 1280x720
+
+intro: { card: "Taskboard", subtitle: "A one-minute tour" }
+outro: { card: "That's Taskboard", subtitle: "Recorded with annai" }
+
+scenes:
+  overview:
+    start: /index.html
+    steps:
+      - caption: "My tasks lists everything assigned to you."
+        hold: 3s
+      - highlight: ".api-key"
+        caption: "Secrets like this sync key are blurred in every scene."
+        hold: 3s
+      - scroll: 300
+        caption: "Overdue tasks stand out in red."
+      - highlight: { css: ".task-list li.is-overdue", nth: 2 }
+        hold: 2.5s
+      - hover: { css: ".task-list li", nth: "50%" }
+        caption: "Hover a task for quick actions."
+        hold: 3s
+      - screenshot: list
+
+  add_task:
+    start: /tasks.html
+    setup: ./steps/reset_board.py
+    steps:
+      - caption: "Add a task from the board."
+        hold: 2s
+      - click: { role: button, name: "Add task" }
+      - wait_for: "#task-form"
+      - fill: { css: "#title", value: "Water the office plants" }
+        caption: "Give it a title, a due date and a priority."
+      - fill: { css: "#due", value: "2026-12-19" }
+      - select: { css: "#priority", value: "high" }
+        hold: 1.2s
+      - click: { role: button, name: "Save task" }
+      - highlight: { css: ".col-todo .card", nth: -1 }
+        caption: "The new card lands at the bottom of To do."
+        hold: 3.5s
+
+  board:
+    start: /index.html
+    setup: ./steps/reset_board.py
+    steps:
+      - caption: "The board shows the same tasks by status."
+        hold: 1.5s
+      - go: /tasks.html
+        hold: 1.5s
+      - drag: { from: { text: "Draft the quarterly newsletter" }, to: ".col-done .cards" }
+        caption: "Finished something? Drag it to Done."
+        hold: 1.5s
+      - run: ./steps/summarize_board.py
+
+  reminder:
+    still: emails/reminder.html
+    caption: "Overdue tasks also arrive as a morning email."
+    hold: 6s
