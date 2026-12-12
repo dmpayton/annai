@@ -10,7 +10,7 @@ import yaml
 
 from annai import recorder
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, read_sidecar, sidecar_path, timeline_path,
+    clip_dir, clip_path, fail_path, read_sidecar, record_fingerprint, sidecar_path, timeline_path,
 )
 from annai.models import load_scenario
 from annai.recorder import RecordError, record_scene
@@ -111,12 +111,10 @@ def test_two_step_scene_records_clip_and_sidecar(tmp_path, base_url):
     assert out.stat().st_size > 0
     assert probe_duration(out) > 0
     side = read_sidecar(sc, "home")
-    assert side["trim_start"] > 0
-    assert side["duration"] > side["trim_start"]
-    assert side["fingerprint"] == fingerprint(sc, "home")
+    assert side["record_fingerprint"] == record_fingerprint(sc, "home")
     assert not fail_path(sc, "home").exists()
     tl = load_timeline(timeline_path(sc, "home"))
-    assert tl.start == side["trim_start"]
+    assert tl.start > 0
     assert tl.end > tl.start
 
 
@@ -374,5 +372,5 @@ def test_scene_hold_pauses_after_last_step(tmp_path, base_url):
     sc = make(tmp_path, base_url, scenes)
     for name in scenes:
         record_scene(sc, name)
-    plain, held = (read_sidecar(sc, n)["duration"] for n in ("plain", "held"))
+    plain, held = (tl.end - tl.start for tl in (load_timeline(timeline_path(sc, n)) for n in ("plain", "held")))
     assert held - plain >= 0.8, (plain, held)

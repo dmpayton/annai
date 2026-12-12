@@ -1,7 +1,15 @@
-"""Clip paths, content fingerprints, sidecars, and per-scene status."""
+"""Clip paths, record and compose fingerprints, sidecars, the build manifest, and status.
+
+A recorded scene has two fingerprints. The *record* fingerprint covers what is filmed
+(steps without their captions, setup/run/auth hooks, site, viewport, blur); it is stored
+in the clip's sidecar, and a mismatch means re-record (``stale``). The *compose*
+fingerprint covers what the build draws on top (captions, style, cards, stills); the build
+stores it with the sidecar's record fingerprint in ``out/<name>.json``, and a mismatch
+there means rebuild only (``rebuild``)."""
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -9,7 +17,10 @@ from typing import Literal
 from annai.models import Scenario, effective_style, is_image_background
 from annai.timeline import load_timeline
 
-Status = Literal["ok", "missing", "stale"]
+Status = Literal["ok", "rebuild", "stale", "missing"]
+RECORD_FORMAT = 2
+COMPOSE_FORMAT = 1
+_ASSETS = Path(__file__).parent / "assets"
 _MISSING = b"<annai:missing-file>"
 
 
@@ -31,6 +42,14 @@ def timeline_path(sc: Scenario, scene: str) -> Path:
 
 def fail_path(sc: Scenario, scene: str) -> Path:
     return clip_dir(sc) / f"{scene}.fail.png"
+
+
+def output_path(sc: Scenario) -> Path:
+    return sc.root / "out" / f"{sc.name}.mp4"
+
+
+def manifest_path(sc: Scenario) -> Path:
+    return sc.root / "out" / f"{sc.name}.json"
 
 
 def _json(value) -> bytes:
@@ -60,72 +79,13 @@ def _file_bytes(path: Path | None) -> bytes:
         return _MISSING
 
 
-def _referenced_files(sc: Scenario, scene: str) -> list[Path | None]:
-    if scene in ("_intro", "_outro"):
-        card = sc.intro if scene == "_intro" else sc.outro
-        style = effective_style(sc)
-        logo = style.logo if card.logo is None else card.logo
-        background = Path(card.background) if card.background and is_image_background(card.background) else None
-        return [logo or None, background, card.html, style.card_template]
-    s = sc.scenes[scene]
-    runs = [step.arg for step in s.steps if step.verb == "run"]
-    return [s.setup, *runs, s.still, sc.site.auth_hook]
-
-
-def fingerprint(sc: Scenario, scene: str) -> str:
-    """sha256 over everything that affects a scene's recorded clip."""
-    if scene == "_intro":
-        body = sc.intro
-    elif scene == "_outro":
-        body = sc.outro
-    else:
-        body = sc.scenes[scene]
-    dump = body.model_dump() if body else None
-    if dump and isinstance(dump.get("background"), str) and is_image_background(dump["background"]):
-        dump["background"] = Path(dump["background"])  # an absolute image path: make it portable
-    parts = [
-        _json(_portable(dump, sc.root)),
-        _json(list(sc.viewport)),
-        _json(_portable(effective_style(sc).model_dump(), sc.root)),
-    ]
-    if scene not in ("_intro", "_outro"):
-        parts += [
-            _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
-            _json(_portable(sc.site.auth_hook, sc.root)),
-        ]
+def _digest(parts: list[bytes], files: list[Path | None]) -> str:
     h = hashlib.sha256()
     for part in parts:
         h.update(hashlib.sha256(part).digest())
-    for path in _referenced_files(sc, scene):
+    for path in files:
         h.update(hashlib.sha256(_file_bytes(path)).digest())
     return h.hexdigest()
-
-
-_fingerprint = fingerprint
-
-
-def write_sidecar(
-    sc: Scenario, scene: str, *, trim_start: float, duration: float, fingerprint: str | None = None,
-) -> None:
-    """``fingerprint`` defaults to the current one; the recorder passes the value it
-    snapshotted at record start, so edits made mid-recording leave the clip stale."""
-    data = {
-        "fingerprint": fingerprint if fingerprint is not None else _fingerprint(sc, scene),
-        "recorded_at": datetime.now(timezone.utc).isoformat(),
-        "trim_start": trim_start,
-        "duration": duration,
-    }
-    path = sidecar_path(sc, scene)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
-
-
-def read_sidecar(sc: Scenario, scene: str) -> dict | None:
-    try:
-        data = json.loads(sidecar_path(sc, scene).read_text())
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def recorded(sc: Scenario, scene: str) -> bool:
@@ -133,18 +93,141 @@ def recorded(sc: Scenario, scene: str) -> bool:
     return scene not in ("_intro", "_outro") and bool(sc.scenes[scene].steps)
 
 
-def status(sc: Scenario) -> dict[str, Status]:
-    result: dict[str, Status] = {}
-    for name in sc.ordered_scene_names():
-        if not recorded(sc, name):
-            result[name] = "ok"  # rendered at build; nothing to record
-            continue
-        side = read_sidecar(sc, name)
-        if (side is None or not clip_path(sc, name).exists()
-                or load_timeline(timeline_path(sc, name)) is None):
-            result[name] = "missing"
-        elif side.get("fingerprint") == fingerprint(sc, name):
-            result[name] = "ok"
+def record_fingerprint(sc: Scenario, scene: str) -> str | None:
+    """sha256 over everything that affects what is filmed; ``None`` for cards and stills.
+
+    Captions are drawn at build, so they are removed (scene caption, step captions and
+    the ``caption`` verb's text); a caption step's ``hold`` still counts. Style is not included."""
+    if not recorded(sc, scene):
+        return None
+    s = sc.scenes[scene]
+    dump = s.model_dump()
+    dump["caption"] = None
+    for step in dump["steps"]:
+        step["caption"] = None
+        if step["verb"] == "caption":
+            step["arg"] = None
+    parts = [
+        _json(RECORD_FORMAT),
+        _json(_portable(dump, sc.root)),
+        _json(list(sc.viewport)),
+        _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
+        _json(_portable(sc.site.auth_hook, sc.root)),
+    ]
+    runs = [step.arg for step in s.steps if step.verb == "run"]
+    return _digest(parts, [s.setup, *runs, sc.site.auth_hook])
+
+
+def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | None]]:
+    card = sc.intro if scene == "_intro" else sc.outro
+    style = effective_style(sc)
+    dump = card.model_dump() if card else None
+    image = None
+    if card and card.background and is_image_background(card.background):
+        image = Path(card.background)
+        dump["background"] = image  # an absolute image path: make it portable
+    logo = style.logo if card is None or card.logo is None else card.logo
+    parts = [_json(_portable(dump, sc.root)), _json(_portable(style.model_dump(), sc.root))]
+    return parts, [logo or None, image, card.html if card else None, style.card_template]
+
+
+def compose_fingerprint(sc: Scenario, scene: str) -> str:
+    """sha256 over everything the build draws for a scene: caption texts, caption font and
+    accent, the viewport, a card's body, style and files, a still's file, hold and caption
+    (and blur, for HTML/SVG stills), and the built-in page templates. A change here means
+    rebuild; it never needs a re-record."""
+    from annai.render import safe_accent, safe_font  # annai.render imports this module
+
+    style = effective_style(sc)
+    parts = [
+        _json(COMPOSE_FORMAT),
+        _json(list(sc.viewport)),
+        _json([safe_font(style), safe_accent(style)]),
+    ]
+    files: list[Path | None] = []
+    if scene in ("_intro", "_outro"):
+        more, files = _card_inputs(sc, scene)
+        parts += more
+    else:
+        s = sc.scenes[scene]
+        if recorded(sc, scene):
+            captions = [[i, step.arg if step.verb == "caption" else step.caption]
+                        for i, step in enumerate(s.steps, 1)]
+            parts.append(_json(["scene", s.caption, captions]))
         else:
-            result[name] = "stale"
+            vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
+            blur = [list(sc.site.blur), list(sc.blur)] if vector else None
+            parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
+            files = [s.still]
+    assets = sorted(_ASSETS.glob("*.html"))
+    parts.append(_json([p.name for p in assets]))
+    return _digest(parts, [*files, *assets])
+
+
+def write_sidecar(sc: Scenario, scene: str, *, fingerprint: str) -> None:
+    """``fingerprint`` is the record fingerprint snapshotted at record start, so edits
+    made mid-recording leave the clip stale."""
+    data = {
+        "format": RECORD_FORMAT,
+        "record_fingerprint": fingerprint,
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    path = sidecar_path(sc, scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_sidecar(sc: Scenario, scene: str) -> dict | None:
+    """The sidecar, or ``None`` if absent, unreadable or not format 2 (an older clip)."""
+    data = _read_json(sidecar_path(sc, scene))
+    return data if data is not None and data.get("format") == RECORD_FORMAT else None
+
+
+def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]]) -> None:
+    """Record what ``out/<name>.mp4`` was built from: per scene, the record fingerprint of
+    the clip used (``None`` for cards and stills) and the compose fingerprint."""
+    data = {"built_at": datetime.now(timezone.utc).isoformat(), "scenes": entries}
+    path = manifest_path(sc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.part")
+    part.write_text(json.dumps(data, indent=2))
+    os.replace(part, path)
+
+
+def read_manifest(sc: Scenario) -> dict | None:
+    data = _read_json(manifest_path(sc))
+    return data if data is not None and isinstance(data.get("scenes"), dict) else None
+
+
+def status(sc: Scenario) -> dict[str, Status]:
+    """Per scene, in order: ``missing`` (no clip, timeline or format-2 sidecar), ``stale``
+    (filmed inputs changed: re-record), ``rebuild`` (the mp4 is missing or was built from
+    other clips or compose inputs), else ``ok``. Cards and stills are never missing or stale."""
+    names = sc.ordered_scene_names()
+    manifest = read_manifest(sc) if output_path(sc).exists() else None
+    built = manifest["scenes"] if manifest and list(manifest["scenes"]) == names else {}
+    result: dict[str, Status] = {}
+    for name in names:
+        current = record_fingerprint(sc, name)
+        taken = None
+        if current is not None:
+            side = read_sidecar(sc, name)
+            if (side is None or not clip_path(sc, name).exists()
+                    or load_timeline(timeline_path(sc, name)) is None):
+                result[name] = "missing"
+                continue
+            taken = side.get("record_fingerprint")
+            if taken != current:
+                result[name] = "stale"
+                continue
+        want = {"record": taken, "compose": compose_fingerprint(sc, name)}
+        result[name] = "ok" if built.get(name) == want else "rebuild"
     return result

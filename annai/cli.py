@@ -79,13 +79,22 @@ def record(
         raise typer.Exit(1)
 
 
+HINTS = {
+    "missing": "run annai record",
+    "stale": "re-record",
+    "rebuild": "run annai build (no re-record needed)",
+    "ok": "",
+}
+
+
 @app.command(name="status")
 def status_cmd(scenario: ScenarioArg) -> None:
-    """Show ok / missing / stale for each scene."""
+    """Show ok / rebuild / stale / missing for each scene."""
     states = status(_load(scenario))
     width = max(len(n) for n in states)
+    state_width = max(len(s) for s in states.values())
     for name, state in states.items():
-        typer.echo(f"{name:<{width}}  {state}")
+        typer.echo(f"{name:<{width}}  {state:<{state_width}}  {HINTS[state]}".rstrip())
 
 
 @app.command(name="build")

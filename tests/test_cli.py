@@ -72,8 +72,58 @@ def test_status_lists_scenes_from_other_cwd(tmp_path, monkeypatch):
     lines = result.output.strip().splitlines()
     assert [l.split()[0] for l in lines] == ["_intro", "overview", "calendar", "email", "_outro"]
     states = {l.split()[0]: l.split()[1] for l in lines}
-    assert states == {"_intro": "ok", "overview": "missing", "calendar": "missing",
-                      "email": "ok", "_outro": "ok"}
+    assert states == {"_intro": "rebuild", "overview": "missing", "calendar": "missing",
+                      "email": "rebuild", "_outro": "rebuild"}
+
+
+def test_status_hints(tmp_path, monkeypatch):
+    states = {"_intro": "ok", "overview": "missing", "calendar": "stale", "email": "rebuild"}
+    monkeypatch.setattr(cli, "status", lambda sc: states)
+    result = runner.invoke(cli.app, ["status", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert result.output.splitlines() == [
+        "_intro    ok",
+        "overview  missing  run annai record",
+        "calendar  stale    re-record",
+        "email     rebuild  run annai build (no re-record needed)",
+    ]
+
+
+def test_status_caption_edit_end_to_end(tmp_path):
+    """Record (faked) and build (faked), then edit only a caption: rebuild, not stale."""
+    from annai.cache import (
+        clip_path, compose_fingerprint, read_sidecar, record_fingerprint, recorded, timeline_path,
+        write_manifest, write_sidecar,
+    )
+    from annai.models import load_scenario
+    from annai.timeline import Timeline, save_timeline
+
+    path = scenario(tmp_path)
+    sc = load_scenario(path)
+    for name in sc.ordered_scene_names():
+        if recorded(sc, name):
+            clip_path(sc, name).parent.mkdir(parents=True, exist_ok=True)
+            clip_path(sc, name).write_bytes(b"x")
+            save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                                   cursor=[], clicks=[], highlights=[]), timeline_path(sc, name))
+            write_sidecar(sc, name, fingerprint=record_fingerprint(sc, name))
+    out = sc.root / "out" / f"{sc.name}.mp4"
+    out.parent.mkdir()
+    out.write_bytes(b"mp4")
+    write_manifest(sc, {n: {"record": (read_sidecar(sc, n) or {}).get("record_fingerprint"),
+                            "compose": compose_fingerprint(sc, n)} for n in sc.ordered_scene_names()})
+
+    def states():
+        result = runner.invoke(cli.app, ["status", str(path)])
+        assert result.exit_code == 0
+        return {l.split()[0]: l.split()[1] for l in result.output.strip().splitlines()}
+
+    assert set(states().values()) == {"ok"}
+    text = path.read_text()
+    assert 'caption: "Everything due."' in text
+    path.write_text(text.replace('caption: "Everything due."', 'caption: "All of it."'))
+    assert states() == {"_intro": "ok", "overview": "rebuild", "calendar": "ok",
+                        "email": "ok", "_outro": "ok"}
 
 
 def test_build_passes_max_size_and_prints_path(tmp_path, monkeypatch):

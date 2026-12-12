@@ -12,7 +12,10 @@ from PIL import Image
 
 from annai import builder, render
 from annai.builder import BuildError, build, parse_size, video_bitrate
-from annai.cache import clip_path, fingerprint, sidecar_path, timeline_path, write_sidecar
+from annai.cache import (
+    clip_path, compose_fingerprint, manifest_path, read_manifest, record_fingerprint, sidecar_path,
+    status, timeline_path, write_sidecar,
+)
 from annai.models import load_scenario
 from annai.render import RenderJob, caption_html, caption_position, render_dir
 from annai.timeline import Timeline, save_timeline
@@ -42,7 +45,7 @@ def record(sc, scene, trim=0.0, duration=2.0, captions=()):
     p = clip_path(sc, scene)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"x")
-    write_sidecar(sc, scene, trim_start=trim, duration=duration)
+    write_sidecar(sc, scene, fingerprint=record_fingerprint(sc, scene))
     make_timeline(sc, scene, trim, duration, captions)
 
 
@@ -70,7 +73,7 @@ def test_build_stale_strict_raises(tmp_path):
     record(sc, "b")
     side = sidecar_path(sc, "b")
     data = json.loads(side.read_text())
-    data["fingerprint"] = "0" * 64
+    data["record_fingerprint"] = "0" * 64
     side.write_text(json.dumps(data))
     with pytest.raises(BuildError, match="b"):
         build(sc, strict=True)
@@ -114,7 +117,7 @@ def test_build_stale_nonstrict_warns_and_builds(tmp_path, fakes):
     record(sc, "b", duration=3.0)
     side = sidecar_path(sc, "b")
     data = json.loads(side.read_text())
-    data["fingerprint"] = "0" * 64
+    data["record_fingerprint"] = "0" * 64
     side.write_text(json.dumps(data))
     with pytest.warns(UserWarning, match="b"):
         out = build(sc, max_size=10485760)
@@ -132,6 +135,47 @@ def test_build_ok_no_warning_default_crf(tmp_path, fakes):
         build(sc)
     assert fakes["write"][0][2] is None
     assert len(fakes["write"][0][0]) == 2
+
+
+def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Hi"}]}, "b": {"steps": [{"go": "/b"}]}})
+    record(sc, "a")
+    record(sc, "b")
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+    build(sc)
+    manifest = read_manifest(sc)
+    assert manifest_path(sc) == tmp_path / "out" / "t.json"
+    assert "T" in manifest["built_at"]
+    assert manifest["scenes"] == {
+        n: {"record": record_fingerprint(sc, n), "compose": compose_fingerprint(sc, n)} for n in ("a", "b")}
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    edited = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Bye"}]}, "b": {"steps": [{"go": "/b"}]}})
+    assert status(edited) == {"a": "rebuild", "b": "ok"}
+
+
+def test_build_manifest_keeps_stale_scene_stale(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    side = sidecar_path(sc, "b")
+    data = json.loads(side.read_text())
+    data["record_fingerprint"] = "0" * 64
+    side.write_text(json.dumps(data))
+    with pytest.warns(UserWarning, match="b"):
+        build(sc)
+    assert read_manifest(sc)["scenes"]["b"]["record"] == "0" * 64  # the sidecar's, not the current fp
+    assert status(sc) == {"a": "ok", "b": "stale"}
+
+
+def test_build_manifest_cards_and_stills_have_no_record(tmp_path, fakes, stills):
+    Image.new("RGB", (8, 8)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "T"})
+    assert status(sc) == {"_intro": "rebuild", "s": "rebuild"}
+    build(sc)
+    assert read_manifest(sc)["scenes"]["s"] == {"record": None, "compose": compose_fingerprint(sc, "s")}
+    assert status(sc) == {"_intro": "ok", "s": "ok"}
+    edited = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Other"})
+    assert status(edited) == {"_intro": "rebuild", "s": "ok"}
 
 
 def test_build_one_render_job_per_distinct_text(tmp_path, fakes):
@@ -161,6 +205,8 @@ def test_build_write_failure_is_build_error_and_keeps_old_mp4(tmp_path, monkeypa
     with pytest.raises(BuildError, match="disk on fire"):
         build(sc)
     assert out.read_bytes() == b"old"
+    assert read_manifest(sc) is None  # no manifest for a build that did not finish
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
 
 
 def test_build_render_error_is_build_error(tmp_path, monkeypatch, fakes):
@@ -208,7 +254,7 @@ def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
     sc = make(tmp_path, viewport="64x48")
     for name in ("a", "b"):
         grey_webm(clip_path(sc, name))
-        write_sidecar(sc, name, trim_start=0.0, duration=1.0)
+        write_sidecar(sc, name, fingerprint=record_fingerprint(sc, name))
     make_timeline(sc, "a", 0.0, 1.0, captions=[(0.0, "Hello")])
     make_timeline(sc, "b", 0.0, 1.0)
     # seed the cache with a dark caption PNG under the key the build will compute
@@ -230,7 +276,7 @@ def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
                           capture_output=True, text=True).stderr
     h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
     assert int(h) * 3600 + int(m) * 60 + float(sec) == pytest.approx(2.0, abs=0.1)
-    assert [p.name for p in out.parent.iterdir()] == ["t.mp4"]
+    assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
 
 
 @pytest.mark.parametrize("value", ["0", "0M", "-1", "-5K"])
@@ -413,14 +459,14 @@ def test_card_inputs_change_render_key_or_duration(tmp_path, fakes, stills, whic
         sc = make(tmp_path, {"s": {"still": "bg.png"}}, intro=card, **style)
         build(sc)
         (job,) = [j for j in fakes["jobs"] if j.element is None and j.file != tmp_path / "bg.png"]
-        return job.key, stills["image"][0][1], fingerprint(sc, "_intro")
+        return job.key, stills["image"][0][1], compose_fingerprint(sc, "_intro")
 
     first = run(before)
     if mutate:
         mutate()
     second = run(after or before)
     assert first[:2] != second[:2]
-    assert first[2] != second[2]  # TODO(Task 9): compose fingerprint
+    assert first[2] != second[2]
 
 
 def test_build_scenario_style_logo_false_hides_site_logo(tmp_path, fakes, stills):

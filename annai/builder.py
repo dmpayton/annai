@@ -6,7 +6,10 @@ import warnings
 from pathlib import Path
 
 from annai.browser import executable
-from annai.cache import clip_path, recorded, status, timeline_path
+from annai.cache import (
+    clip_path, compose_fingerprint, output_path, read_sidecar, recorded, status, timeline_path,
+    write_manifest,
+)
 from annai.compose import (
     CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
 )
@@ -54,6 +57,15 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         if strict:
             raise BuildError(msg)
         warnings.warn(msg, stacklevel=2)
+    # Snapshot what this build is made of. The record side is the sidecar's (the clip
+    # actually used), not the current fingerprint, so a stale scene stays stale.
+    manifest: dict[str, dict[str, str | None]] = {}
+    for name in states:
+        side = read_sidecar(sc, name) if recorded(sc, name) else None
+        if recorded(sc, name) and side is None:  # status() checked this; the file changed since
+            raise BuildError(f"scene {name}: sidecar unreadable (run `annai record`)")
+        manifest[name] = {"record": side["record_fingerprint"] if side else None,
+                          "compose": compose_fingerprint(sc, name)}
 
     viewport = sc.viewport
     style = effective_style(sc)
@@ -110,7 +122,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 caption_job(scene.caption)
             plans.append((name, "still", (scene, hold, job)))
 
-    out = sc.root / "out" / f"{sc.name}.mp4"
+    out = output_path(sc)
     clips = []
     try:
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
@@ -133,6 +145,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         bitrate = video_bitrate(max_size, total) if max_size else None
         done, clips = clips, []  # write_video closes what it is given
         write_video(done, out, bitrate=bitrate)
+        write_manifest(sc, manifest)
     except BuildError:
         raise
     except RenderError as e:

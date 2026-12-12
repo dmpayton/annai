@@ -215,7 +215,7 @@ def test_install_removes_old_sidecar_before_replacing_clip(tmp_path, monkeypatch
         raise OSError("crash between replace and sidecar")
     monkeypatch.setattr(recorder, "write_sidecar", boom)
     with pytest.raises(OSError):
-        recorder._install(sc, target, video, Ctx(None, sc, "a", TimelineLog(sc.viewport)), "fp", 1.0)
+        recorder._install(sc, target, video, Ctx(None, sc, "a", TimelineLog(sc.viewport)), "fp")
     assert not sidecar_path(sc, "a").exists()
 
     seen = []
@@ -224,7 +224,7 @@ def test_install_removes_old_sidecar_before_replacing_clip(tmp_path, monkeypatch
     sidecar_path(sc, "a").write_text('{"fingerprint": "old"}')
     video.write_bytes(b"new clip")
     with pytest.raises(OSError):
-        recorder._install(sc, target, video, Ctx(None, sc, "a", TimelineLog(sc.viewport)), "fp", 1.0)
+        recorder._install(sc, target, video, Ctx(None, sc, "a", TimelineLog(sc.viewport)), "fp")
     assert seen[0] is False  # first replace is the clip; the sidecar was already gone
 
 
@@ -243,12 +243,13 @@ def test_install_writes_clip_timeline_then_sidecar(tmp_path):
     target.parent.mkdir(parents=True)
     video = tmp_path / "new.webm"
     video.write_bytes(b"new clip")
-    recorder._install(sc, target, video, Ctx(None, sc, "a", log), "fp", 3.0)
+    recorder._install(sc, target, video, Ctx(None, sc, "a", log), "fp")
     assert target.read_bytes() == b"new clip"
     tl = load_timeline(timeline_path(sc, "a"))
     assert (tl.start, tl.end) == (1.25, 2.5)
     side = read_sidecar(sc, "a")
-    assert side["trim_start"] == 1.25 and side["duration"] == 3.0 and side["fingerprint"] == "fp"
+    assert side["format"] == 2 and side["record_fingerprint"] == "fp"
+    assert "trim_start" not in side and "duration" not in side
 
 
 class _FakeScreencast:

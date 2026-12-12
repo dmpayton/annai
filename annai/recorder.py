@@ -7,12 +7,10 @@ clicks, highlight boxes, step start times, hook captions -- to a TimelineLog,
 and the build composites cursor, ring, captions and fades afterwards.
 """
 
-import json
 import math
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -24,7 +22,7 @@ from playwright.sync_api import Page, sync_playwright
 from annai.blur import blur_script
 from annai.browser import executable
 from annai.cache import (
-    clip_dir, clip_path, fail_path, fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
+    clip_dir, clip_path, fail_path, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
 from annai.compose import FADE, TICK
 from annai.hooks import load_hook
@@ -412,37 +410,12 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
     _phase(scene, 0, "finish", finish)
 
 
-def _probe_duration(path: Path) -> float | None:
-    """Real duration of a webm. Playwright's webm often lacks a container
-    duration, so fall back to the last video packet's timestamp."""
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "format=duration:packet=pts_time,duration_time", "-of", "json", str(path)],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        data = json.loads(out)
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return None
-    try:
-        return float(data["format"]["duration"])
-    except (KeyError, TypeError, ValueError):
-        pass
-    ends = []
-    for packet in data.get("packets", []):
-        try:
-            ends.append(float(packet["pts_time"]) + float(packet.get("duration_time") or 0))
-        except (KeyError, TypeError, ValueError):
-            continue
-    return max(ends) if ends else None
-
-
 def _save_failure(page: Page | None, path: Path) -> None:
     if page is not None:
         _quietly(page.screenshot, path=str(path))
 
 
-def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str, duration: float) -> None:
+def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str) -> None:
     """Swap the new clip in atomically, then write its timeline and sidecar.
 
     The old sidecar goes first, so a crash in between leaves the scene
@@ -458,9 +431,7 @@ def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str, d
     finally:
         part.unlink(missing_ok=True)
     save_timeline(tl, timeline_path(sc, ctx.scene))
-    # trim_start/duration keep the current builder working until it reads the timeline.
-    write_sidecar(sc, ctx.scene, trim_start=tl.start,
-                  duration=round(duration, 3), fingerprint=snapshot)
+    write_sidecar(sc, ctx.scene, fingerprint=snapshot)
 
 
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
@@ -492,11 +463,9 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
         raise
     try:
         context.close()
-        wall = log.now() - origin.offset  # the video starts at its first frame
         video = Path(page.video.path())
-        duration = _probe_duration(video) or wall
         target = clip_path(sc, scene)
-        _install(sc, target, video, ctx, snapshot, duration)
+        _install(sc, target, video, ctx, snapshot)
     except Exception as exc:
         raise RecordError(scene, 0, exc, "save") from exc
     return target
@@ -510,7 +479,7 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
         raise ValueError(f"unknown scene {scene!r}")
     if not recorded(sc, scene):
         return None
-    snapshot = fingerprint(sc, scene)  # what we are about to record
+    snapshot = record_fingerprint(sc, scene)  # what we are about to film
     clip_dir(sc).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="annai-video-"))
 
