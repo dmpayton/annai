@@ -163,7 +163,7 @@ def render_dir(sc: Scenario) -> Path:
 
 @dataclass(frozen=True)
 class RenderJob:
-    """One PNG to render. For file jobs the key hashes only the HTML file's bytes,
+    """One PNG to render. For file jobs the key hashes the HTML file's path and bytes,
     not any assets (images, CSS, scripts) it links to."""
 
     html: str | None
@@ -190,6 +190,8 @@ class RenderJob:
             part(self.html.encode())
         else:
             part(b"file")
+            # The path too: identical pages in other folders load other relative assets.
+            part(str(self.file.resolve()).encode())  # type: ignore[union-attr]
             part(self.file.read_bytes())  # type: ignore[union-attr]
         part(f"{self.viewport[0]}x{self.viewport[1]}".encode())
         part((self.element or "").encode())

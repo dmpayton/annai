@@ -78,7 +78,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     def card_job(card: Card) -> RenderJob:
         if card.html is not None:
             # Rendered as is, like an HTML still (but no blur). The cache key hashes this
-            # file's bytes only: assets it loads by relative URL are not tracked.
+            # file's path and bytes only: assets it loads by relative URL are not tracked.
             return RenderJob(html=None, file=card.html, viewport=viewport, element=None,
                              transparent=False)
         # The HTML embeds every input (accent, colours, font, background image and logo as

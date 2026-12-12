@@ -269,6 +269,18 @@ def test_key_uses_file_bytes(tmp_path):
     assert j.key != k1
 
 
+def test_key_includes_file_path(tmp_path):
+    """Byte-identical pages in different folders can load different relative assets."""
+    keys = set()
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        f = tmp_path / folder / "p.html"
+        f.write_text('<img src="logo.png">')
+        keys.add(RenderJob(html=None, file=f, viewport=VIEWPORT, element=None,
+                           transparent=False).key)
+    assert len(keys) == 2
+
+
 def test_key_includes_asset_bytes(monkeypatch):
     before = job().key
     real = Path.read_bytes
