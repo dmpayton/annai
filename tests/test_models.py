@@ -1,0 +1,112 @@
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from annai.models import Locator, ScenarioError, load_scenario
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def make_scenario(tmp_path, scenes, **extra):
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    return path
+
+
+def test_load_fixture_scenario():
+    sc = load_scenario(FIXTURES / "tour.yaml")
+    assert sc.name == "tour"
+    assert sc.viewport == (1920, 1080)
+    assert list(sc.scenes) == ["overview", "calendar", "email"]
+    assert sc.site.base_url == "http://localhost:8000"
+    assert sc.site.auth_hook == (FIXTURES / "sites" / "auth.py").resolve()
+    assert sc.site.style.caption_font == "Inter"
+    assert sc.site.style.logo == (FIXTURES / "sites" / "logo.svg").resolve()
+    assert sc.site.blur == [".api-key"]
+    names = sc.ordered_scene_names()
+    assert names == ["_intro", "overview", "calendar", "email", "_outro"]
+    first = sc.scenes["overview"].steps
+    assert (first[0].verb, first[0].arg, first[0].hold) == ("caption", "Everything due.", 3.0)
+    assert first[1].verb == "hover"
+    assert first[1].arg == {"css": ".item", "nth": "40%"}
+
+
+def test_viewport_parsed(tmp_path):
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}}, viewport="1280x720")
+    assert load_scenario(path).viewport == (1280, 720)
+
+
+def test_bare_string_locator_is_css():
+    loc = Locator.model_validate(".foo")
+    assert loc.css == ".foo"
+    assert Locator.model_validate({"text": "Hi", "nth": 2}).nth == 2
+    with pytest.raises(ValueError):
+        Locator.model_validate({"css": "a", "nth": "lots"})
+
+
+def test_unknown_verb_error_names_scene_step_key(tmp_path):
+    path = make_scenario(
+        tmp_path, {"calendar": {"start": "/", "steps": [{"click": "a"}, {"clik": "b"}]}}
+    )
+    with pytest.raises(ScenarioError) as err:
+        load_scenario(path)
+    msg = str(err.value)
+    assert "calendar" in msg and "step 2" in msg and "clik" in msg
+
+
+def test_two_verbs_in_one_step_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"click": "a", "hover": "b"}]}})
+    with pytest.raises(ScenarioError, match="step 1"):
+        load_scenario(path)
+
+
+def test_caption_and_hold_as_modifiers(tmp_path):
+    path = make_scenario(
+        tmp_path,
+        {"s": {"steps": [{"click": "a", "caption": "hi", "hold": "500ms"}, {"hold": "2s"}]}},
+    )
+    click, hold = load_scenario(path).scenes["s"].steps
+    assert (click.verb, click.caption, click.hold) == ("click", "hi", 0.5)
+    assert (hold.verb, hold.arg, hold.hold) == ("hold", 2.0, None)
+
+
+def test_scene_with_still_and_steps_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"both": {"still": "a.png", "steps": [{"hold": 1}]}})
+    with pytest.raises(ScenarioError, match="both"):
+        load_scenario(path)
+
+
+def test_scene_with_neither_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"empty": {"start": "/"}})
+    with pytest.raises(ScenarioError, match="empty"):
+        load_scenario(path)
+
+
+def test_paths_resolve_against_scenario_dir(tmp_path, monkeypatch):
+    shutil.copytree(FIXTURES, tmp_path / "fx")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sc = load_scenario(tmp_path / "fx" / "tour.yaml")
+    fx = (tmp_path / "fx").resolve()
+    assert sc.root == fx
+    assert sc.scenes["calendar"].setup == fx / "steps" / "setup.py"
+    assert sc.scenes["email"].still == fx / "emails" / "reminder.html"
+    assert sc.scenes["email"].still.is_absolute()
+
+
+def test_reserved_scene_names_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"_intro": {"still": "a.png"}})
+    with pytest.raises(ScenarioError, match="_intro"):
+        load_scenario(path)
+
+
+def test_missing_site_file_is_error(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("site: nope\nscenes: {a: {still: x.png}}\n")
+    with pytest.raises(ScenarioError, match="nope"):
+        load_scenario(path)
