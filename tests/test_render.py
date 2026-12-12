@@ -323,6 +323,33 @@ def test_render_error_wraps_launch_failure(tmp_path):
         render_all([job()], tmp_path, "/nonexistent/chrome")
 
 
+def test_render_error_from_a_job_is_not_wrapped_again(tmp_path, monkeypatch):
+    class Browser:
+        def new_page(self, **kw):
+            return object()
+
+        def close(self):
+            pass
+
+    class PW:
+        chromium = type("C", (), {"launch": staticmethod(lambda **kw: Browser())})()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def shoot(page, job, target):
+        raise render.RenderError("element '#wrap' not found or not visible")
+
+    monkeypatch.setattr(render, "sync_playwright", PW)
+    monkeypatch.setattr(render, "_shoot", shoot)
+    with pytest.raises(render.RenderError) as ei:
+        render_all([job()], tmp_path, None)
+    assert str(ei.value) == "element '#wrap' not found or not visible"
+
+
 # --- browser ------------------------------------------------------------------------
 
 def read_png(path: Path):
@@ -388,5 +415,5 @@ def test_missing_element_fails_fast(tmp_path, chromium):
     with pytest.raises(render.RenderError, match="#nope") as ei:
         render_all([j], tmp_path, chromium)
     assert time.monotonic() - t < 15
-    assert str(ei.value).count("Chromium render failed") == 1
+    assert "Chromium render failed" not in str(ei.value)
     assert not list(tmp_path.glob("*.part")) and not list(tmp_path.glob("*.png"))

@@ -252,6 +252,8 @@ def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -
                     _shoot(page, job, paths[job])
             finally:
                 browser.close()
+    except RenderError:
+        raise  # already readable (bad blur selector, missing element)
     except Exception as exc:
         raise RenderError(f"Chromium render failed: {exc}") from exc
     return paths
