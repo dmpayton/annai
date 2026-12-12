@@ -50,7 +50,7 @@ def test_ffmpeg_args():
     entries = [(Path("/c/a.webm"), 0.8), (Path("/c/b.webm"), 0)]
     tail = ["-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart"]
-    fc = ("[0:v]trim=start=0.8,setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v0];"
+    fc = ("[0:v]trim=start=0.800,setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v0];"
           "[1:v]setpts=PTS-STARTPTS,fps=25,scale=1280:720,setsar=1[v1];"
           "[v0][v1]concat=n=2:v=1:a=0[out]")
     head = ["ffmpeg", "-y", "-i", "/c/a.webm", "-i", "/c/b.webm", "-filter_complex", fc]
@@ -117,13 +117,46 @@ def test_build_ok_no_warning_default_crf(tmp_path, monkeypatch):
     assert "-crf" in calls[0][0] and "-b:v" not in calls[0][0]
 
 
-def test_build_ffmpeg_failure(tmp_path, monkeypatch):
+def test_build_ffmpeg_failure_removes_partial(tmp_path, monkeypatch):
     sc = make(tmp_path)
     record(sc, "a")
     record(sc, "b")
-    stub_run(monkeypatch, [], rc=1, stderr="line1\nboom happened")
+    out = tmp_path / "out" / "t.mp4"
+
+    def fake(args, **kw):
+        out.write_bytes(b"partial")
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="line1\nboom happened")
+
+    monkeypatch.setattr(builder.subprocess, "run", fake)
     with pytest.raises(BuildError, match="boom happened"):
         build(sc)
+    assert not out.exists()
+
+
+def test_build_ffmpeg_missing(tmp_path, monkeypatch):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+
+    def boom(*a, **k):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(builder.subprocess, "run", boom)
+    with pytest.raises(BuildError, match="ffmpeg not found"):
+        build(sc)
+
+
+def test_build_max_size_zero_duration(tmp_path):
+    sc = make(tmp_path)
+    record(sc, "a", duration=0.0)
+    record(sc, "b", duration=0.0)
+    with pytest.raises(BuildError, match="duration"):
+        build(sc, max_size=1000)
+
+
+def test_parse_size_invalid():
+    with pytest.raises(ValueError, match="invalid size '10MB'"):
+        parse_size("10MB")
 
 
 @pytest.mark.browser

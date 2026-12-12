@@ -17,17 +17,18 @@ class BuildError(Exception):
 
 def parse_size(value: str) -> int:
     v = value.strip().upper()
-    if v and v[-1] in _UNITS:
-        return int(float(v[:-1]) * _UNITS[v[-1]])
-    return int(v)
+    try:
+        if v and v[-1] in _UNITS:
+            return int(float(v[:-1]) * _UNITS[v[-1]])
+        return int(v)
+    except ValueError:
+        raise ValueError(
+            f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes"
+        ) from None
 
 
 def video_bitrate(max_bytes: int, duration: float) -> int:
     return math.floor(max_bytes * 8 * 0.95 / duration)
-
-
-def _fmt(x: float) -> str:
-    return f"{x:g}"
 
 
 def ffmpeg_args(
@@ -42,7 +43,7 @@ def ffmpeg_args(
     chains = []
     for i, (path, trim) in enumerate(entries):
         args += ["-i", str(path)]
-        head = f"trim=start={_fmt(trim)}," if trim else ""
+        head = f"trim=start={trim:.3f}," if trim else ""
         chains.append(
             f"[{i}:v]{head}setpts=PTS-STARTPTS,fps=25,scale={w}:{h},setsar=1[v{i}]"
         )
@@ -76,14 +77,22 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         total += float(side.get("duration", 0) or 0) - trim
         entries.append((clip_path(sc, name).resolve(), trim))
 
-    bitrate = video_bitrate(max_size, total) if max_size and total > 0 else None
+    if max_size and total <= 0:
+        raise BuildError("cannot apply --max-size: total clip duration is not positive")
+    bitrate = video_bitrate(max_size, total) if max_size else None
     out = sc.root / "out" / f"{sc.name}.mp4"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ffmpeg_args(entries, out, viewport=sc.viewport, bitrate=bitrate),
-        capture_output=True, text=True,
-    )
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            ffmpeg_args(entries, out, viewport=sc.viewport, bitrate=bitrate),
+            capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        raise BuildError("ffmpeg not found on PATH") from None
+    except OSError as e:
+        raise BuildError(f"cannot run ffmpeg: {e}") from e
     if proc.returncode != 0:
+        out.unlink(missing_ok=True)
         tail = "\n".join((proc.stderr or "").strip().splitlines()[-15:])
         raise BuildError(f"ffmpeg failed (exit {proc.returncode}):\n{tail}")
     return out
