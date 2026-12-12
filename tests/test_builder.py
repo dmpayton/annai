@@ -196,3 +196,9 @@ def test_parse_size_rejects_odd_forms(value):
 def test_parse_size_fractional():
     assert parse_size("1.5M") == 1572864
     assert parse_size(" 2k ") == 2048
+
+
+@pytest.mark.parametrize("value", ["9" * 400, "9" * 400 + "G", "١٢M"])
+def test_parse_size_rejects_overflow_and_non_ascii_digits(value):
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size(value)

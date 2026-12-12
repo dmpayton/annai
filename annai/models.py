@@ -1,5 +1,6 @@
 """Scenario and site models, and the YAML loader."""
 
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -150,7 +151,8 @@ def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
             raise ValueError("key 'run': must be a file path")
         return _resolve(value, root or Path.cwd())
     if verb == "scroll":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)):
             raise ValueError("key 'scroll': must be a number of pixels")
     elif verb == "go":
         if not isinstance(value, str) or not value.strip():

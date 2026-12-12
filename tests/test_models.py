@@ -273,3 +273,11 @@ def test_steps_scene_keeps_caption_and_hold(tmp_path):
     scene = load_scenario(make_scenario(
         tmp_path, {"x": {"steps": [{"hold": 1}], "caption": "Hi", "hold": "2s"}})).scenes["x"]
     assert (scene.caption, scene.hold) == ("Hi", 2.0)
+
+
+@pytest.mark.parametrize("value", [".inf", "-.inf", ".nan"])
+def test_scroll_rejects_non_finite(tmp_path, value):
+    path = make_scenario(tmp_path, {"s": {"steps": [{"hold": 1}]}})
+    path.write_text(path.read_text().replace("- hold: 1", f"- scroll: {value}"))
+    with pytest.raises(ScenarioError, match="key 'scroll': must be a number of pixels"):
+        load_scenario(path)

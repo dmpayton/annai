@@ -16,14 +16,17 @@ class BuildError(Exception):
     pass
 
 
-_SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([KMG])?\s*", re.IGNORECASE)
+_SIZE = re.compile(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMG])?\s*", re.IGNORECASE | re.ASCII)
 
 
 def parse_size(value: str) -> int:
     match = _SIZE.fullmatch(value)
     size = 0
     if match:
-        size = int(float(match.group(1)) * _UNITS.get((match.group(2) or "").upper(), 1))
+        try:
+            size = int(float(match.group(1)) * _UNITS.get((match.group(2) or "").upper(), 1))
+        except OverflowError:  # float() gave inf
+            size = 0
     if size <= 0:
         raise ValueError(f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes")
     return size
