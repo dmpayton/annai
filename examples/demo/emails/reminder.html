@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reminder email</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { background: #e9ecf2; font: 17px/1.5 "Inter", "Helvetica Neue", Arial, sans-serif; color: #1d2433;
+         display: flex; align-items: flex-start; justify-content: center; padding-top: 40px; }
+  .mail { width: 640px; background: #fff; border-radius: 14px; box-shadow: 0 20px 50px rgba(20,30,50,.15); overflow: hidden; }
+  .head { padding: 18px 28px; border-bottom: 1px solid #e3e6ee; font-size: 15px; color: #6b7385; }
+  .head b { color: #1d2433; }
+  .bar { background: #0f9d76; color: #fff; padding: 22px 28px; font-weight: 800; font-size: 22px; }
+  .body { padding: 22px 28px 28px; }
+  ul { padding: 0; list-style: none; margin: 14px 0 20px; }
+  li { padding: 10px 14px; border: 1px solid #e3e6ee; border-radius: 9px; margin-bottom: 8px; display: flex; justify-content: space-between; }
+  li span { color: #d64545; font-weight: 700; font-size: 15px; }
+  .cta { display: inline-block; background: #0f9d76; color: #fff; padding: 11px 22px; border-radius: 9px; font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+  <div class="mail">
+    <div class="head"><b>Taskboard</b> &lt;reminders@taskboard.example&gt;<br>To: Sam Rivera · Subject: 3 tasks are overdue</div>
+    <div class="bar">Good morning, Sam</div>
+    <div class="body">
+      <p>A few things slipped past their due date:</p>
+      <ul>
+        <li>Renew the domain name <span>Dec 2</span></li>
+        <li>Reply to the venue about catering <span>Dec 5</span></li>
+        <li>Submit the expense report <span>Dec 9</span></li>
+      </ul>
+      <a class="cta" href="#">Open my tasks</a>
+    </div>
+  </div>
+</body>
+</html>
