@@ -11,9 +11,7 @@ one is open the cursor, caption and fade cover are hidden behind it. There is
 no workaround in v1.
 """
 
-import base64
 import json
-import mimetypes
 import os
 import re
 import shutil
@@ -27,11 +25,13 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Locator as PwLocator
 from playwright.sync_api import Page, sync_playwright
 
+from annai.browser import executable
 from annai.cache import clip_dir, clip_path, fail_path, fingerprint, sidecar_path, write_sidecar
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
-from annai.overlay import overlay_script, render_card
+from annai.overlay import overlay_script
+from annai.render import data_uri, render_card, still_html
 
 # Read at record time (tests shorten it).
 STEP_TIMEOUT_MS = 10_000
@@ -253,27 +253,6 @@ def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:
     return clip_dir(sc) / f"{scene}-{name}.png"
 
 
-def _executable(sc: Scenario) -> str | None:
-    if sc.site.browser_executable:
-        return str(sc.site.browser_executable)
-    return os.environ.get("ANNAI_CHROMIUM") or None
-
-
-def _data_uri(path: Path) -> str:
-    mime = mimetypes.guess_type(path.name)[0]
-    if path.suffix.lower() == ".svg":
-        mime = "image/svg+xml"
-    return f"data:{mime or 'application/octet-stream'};base64,{base64.b64encode(path.read_bytes()).decode()}"
-
-
-def _still_html(path: Path) -> str:
-    return (
-        "<!doctype html><html><head><style>html,body{margin:0;height:100%;background:#000}"
-        "img{display:block;width:100vw;height:100vh;object-fit:contain}</style></head>"
-        f'<body><img src="{_data_uri(path)}" alt=""></body></html>'
-    )
-
-
 def _phase(scene: str, index: int, label: str | None, fn, *args) -> None:
     try:
         fn(*args)
@@ -297,7 +276,7 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
         logo = sc.site.style.logo
 
         def show_card():
-            uri = _data_uri(logo) if logo else None
+            uri = data_uri(logo) if logo else None
             page.set_content(render_card(card, sc.site.style, sc.viewport, uri))
             ctx.reveal()
             ctx.hold(DEFAULT_HOLD)
@@ -320,7 +299,7 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
                 if s.still.suffix.lower() in (".html", ".htm"):
                     page.goto(s.still.as_uri(), wait_until="load")
                 else:
-                    page.set_content(_still_html(s.still))
+                    page.set_content(still_html(s.still))
                 if s.caption:
                     ctx.caption(s.caption)
                 ctx.reveal()
@@ -463,7 +442,7 @@ def record_scene(sc: Scenario, scene: str) -> Path:
     try:
         with sync_playwright() as pw:
             browser = phase("browser", pw.chromium.launch,
-                            headless=True, executable_path=_executable(sc))
+                            headless=True, executable_path=executable(sc.site))
             try:
                 target = _record(sc, scene, browser, tmp, snapshot, phase)
             finally:

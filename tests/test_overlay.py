@@ -7,7 +7,7 @@ from functools import partial
 import pytest
 
 from annai.models import Card, Style
-from annai.overlay import DEFAULT_ACCENT, DEFAULT_FONT, overlay_script, render_card
+from annai.overlay import DEFAULT_ACCENT, DEFAULT_FONT, overlay_script
 
 VIEWPORT = (1280, 720)
 
@@ -18,49 +18,6 @@ def config_of(script: str) -> dict:
     assert first.startswith(prefix) and first.endswith(suffix)
     assert "window.annai" in rest
     return json.loads(first[len(prefix):-len(suffix)])
-
-
-# --- render_card -------------------------------------------------------------
-
-def test_card_escapes_title():
-    html = render_card(Card(card="<b>Hi</b> & bye"), Style(), VIEWPORT, None)
-    assert "<b>Hi</b>" not in html
-    assert "&lt;b&gt;Hi&lt;/b&gt; &amp; bye" in html
-
-
-def test_card_has_accent_and_subtitle():
-    html = render_card(Card(card="T", subtitle="Sub <i>x</i>"), Style(accent="#ff8800"), VIEWPORT, None)
-    assert "#ff8800" in html
-    assert "Sub &lt;i&gt;x&lt;/i&gt;" in html
-
-
-def test_card_without_subtitle_or_logo():
-    html = render_card(Card(card="T"), Style(), VIEWPORT, None)
-    assert "<img" not in html
-    assert 'class="subtitle"' not in html
-    assert html.lstrip().lower().startswith("<!doctype html>")
-
-
-def test_card_with_logo_and_viewport():
-    uri = "data:image/png;base64,AAAA"
-    html = render_card(Card(card="T"), Style(), (1920, 1080), uri)
-    assert f'<img class="logo" src="{uri}"' in html
-    assert "1920px" in html and "1080px" in html
-
-
-def test_card_logo_uri_is_attribute_escaped():
-    html = render_card(Card(card="T"), Style(), VIEWPORT, 'file:///x"onerror="y.png')
-    assert '"onerror="' not in html
-
-
-def test_card_rejects_css_injection_in_accent():
-    html = render_card(Card(card="T"), Style(accent="red;}</style><script>x()</script>"), VIEWPORT, None)
-    assert "<script>" not in html
-
-
-def test_card_font_from_style():
-    html = render_card(Card(card="T"), Style(caption_font="Inter"), VIEWPORT, None)
-    assert "Inter" in html
 
 
 # --- overlay_script ----------------------------------------------------------
