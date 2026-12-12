@@ -10,6 +10,7 @@ there means rebuild only (``rebuild``)."""
 import hashlib
 import json
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -166,10 +167,13 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
 
 def write_sidecar(sc: Scenario, scene: str, *, fingerprint: str) -> None:
     """``fingerprint`` is the record fingerprint snapshotted at record start, so edits
-    made mid-recording leave the clip stale."""
+    made mid-recording leave the clip stale. ``take`` is a fresh id per recording: a
+    re-record with unchanged inputs keeps the fingerprint but gets a new take, so the
+    mp4 built from the old take shows ``rebuild``."""
     data = {
         "format": RECORD_FORMAT,
         "record_fingerprint": fingerprint,
+        "take": uuid.uuid4().hex,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     path = sidecar_path(sc, scene)
@@ -191,10 +195,20 @@ def read_sidecar(sc: Scenario, scene: str) -> dict | None:
     return data if data is not None and data.get("format") == RECORD_FORMAT else None
 
 
+def manifest_entry(sc: Scenario, scene: str) -> dict[str, str | None]:
+    """What a build made from the current files records for one scene: the sidecar's
+    record fingerprint and take (the clip actually used, so a stale scene stays stale;
+    ``None`` for cards, stills and a sidecar that is gone) and the compose fingerprint."""
+    side = read_sidecar(sc, scene) if recorded(sc, scene) else None
+    return {"record": side.get("record_fingerprint") if side else None,
+            "take": side.get("take") if side else None,
+            "compose": compose_fingerprint(sc, scene)}
+
+
 def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
                    max_size: int | None = None) -> None:
-    """Record what ``out/<name>.mp4`` was built from: per scene, the record fingerprint of
-    the clip used (``None`` for cards and stills) and the compose fingerprint, plus the
+    """Record what ``out/<name>.mp4`` was built from: per scene, the ``manifest_entry``
+    (record fingerprint and take of the clip used, compose fingerprint), plus the
     ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap."""
     data = {"built_at": datetime.now(timezone.utc).isoformat(), "max_size": max_size,
             "scenes": entries}
@@ -213,24 +227,22 @@ def read_manifest(sc: Scenario) -> dict | None:
 def status(sc: Scenario) -> dict[str, Status]:
     """Per scene, in order: ``missing`` (no clip, timeline or format-2 sidecar), ``stale``
     (filmed inputs changed: re-record), ``rebuild`` (the mp4 is missing or was built from
-    other clips or compose inputs), else ``ok``. Cards and stills are never missing or stale."""
+    other clips, including an older take of the same inputs, or other compose inputs),
+    else ``ok``. Cards and stills are never missing or stale."""
     names = sc.ordered_scene_names()
     manifest = read_manifest(sc) if output_path(sc).exists() else None
     built = manifest["scenes"] if manifest and list(manifest["scenes"]) == names else {}
     result: dict[str, Status] = {}
     for name in names:
         current = record_fingerprint(sc, name)
-        taken = None
         if current is not None:
             side = read_sidecar(sc, name)
             if (side is None or not clip_path(sc, name).exists()
                     or load_timeline(timeline_path(sc, name)) is None):
                 result[name] = "missing"
                 continue
-            taken = side.get("record_fingerprint")
-            if taken != current:
+            if side.get("record_fingerprint") != current:
                 result[name] = "stale"
                 continue
-        want = {"record": taken, "compose": compose_fingerprint(sc, name)}
-        result[name] = "ok" if built.get(name) == want else "rebuild"
+        result[name] = "ok" if built.get(name) == manifest_entry(sc, name) else "rebuild"
     return result

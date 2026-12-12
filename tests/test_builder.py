@@ -13,7 +13,8 @@ from PIL import Image
 from annai import builder, render
 from annai.builder import BuildError, build, parse_size, video_bitrate
 from annai.cache import (
-    clip_path, compose_fingerprint, manifest_path, read_manifest, record_fingerprint, sidecar_path,
+    clip_path, compose_fingerprint, manifest_path, read_manifest, read_sidecar, record_fingerprint,
+    sidecar_path,
     status, timeline_path, write_sidecar,
 )
 from annai.models import load_scenario
@@ -147,7 +148,8 @@ def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
     assert manifest_path(sc) == tmp_path / "out" / "t.json"
     assert "T" in manifest["built_at"]
     assert manifest["scenes"] == {
-        n: {"record": record_fingerprint(sc, n), "compose": compose_fingerprint(sc, n)} for n in ("a", "b")}
+        n: {"record": record_fingerprint(sc, n), "take": read_sidecar(sc, n)["take"],
+            "compose": compose_fingerprint(sc, n)} for n in ("a", "b")}
     assert status(sc) == {"a": "ok", "b": "ok"}
     edited = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Bye"}]}, "b": {"steps": [{"go": "/b"}]}})
     assert status(edited) == {"a": "rebuild", "b": "ok"}
@@ -186,6 +188,19 @@ def test_build_sidecar_gone_after_status_records_no_fingerprint(tmp_path, fakes,
     assert status(sc) == {"a": "ok", "b": "missing"}
 
 
+def test_build_rerecord_same_inputs_needs_rebuild(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a")
+    record(sc, "b")
+    build(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    record(sc, "a")  # a new take, inputs unchanged (e.g. the app changed)
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+    build(sc)
+    assert read_manifest(sc)["scenes"]["a"]["take"] == read_sidecar(sc, "a")["take"]
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
 def test_build_manifest_keeps_stale_scene_stale(tmp_path, fakes):
     sc = make(tmp_path)
     record(sc, "a")
@@ -205,7 +220,8 @@ def test_build_manifest_cards_and_stills_have_no_record(tmp_path, fakes, stills)
     sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "T"})
     assert status(sc) == {"_intro": "rebuild", "s": "rebuild"}
     build(sc)
-    assert read_manifest(sc)["scenes"]["s"] == {"record": None, "compose": compose_fingerprint(sc, "s")}
+    assert read_manifest(sc)["scenes"]["s"] == {
+        "record": None, "take": None, "compose": compose_fingerprint(sc, "s")}
     assert status(sc) == {"_intro": "ok", "s": "ok"}
     edited = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Other"})
     assert status(edited) == {"_intro": "rebuild", "s": "ok"}

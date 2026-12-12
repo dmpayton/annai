@@ -92,8 +92,8 @@ def test_status_hints(tmp_path, monkeypatch):
 def test_status_caption_edit_end_to_end(tmp_path):
     """Record (faked) and build (faked), then edit only a caption: rebuild, not stale."""
     from annai.cache import (
-        clip_path, compose_fingerprint, read_sidecar, record_fingerprint, recorded, timeline_path,
-        write_manifest, write_sidecar,
+        clip_path, manifest_entry, record_fingerprint, recorded, timeline_path, write_manifest,
+        write_sidecar,
     )
     from annai.models import load_scenario
     from annai.timeline import Timeline, save_timeline
@@ -110,8 +110,7 @@ def test_status_caption_edit_end_to_end(tmp_path):
     out = sc.root / "out" / f"{sc.name}.mp4"
     out.parent.mkdir()
     out.write_bytes(b"mp4")
-    write_manifest(sc, {n: {"record": (read_sidecar(sc, n) or {}).get("record_fingerprint"),
-                            "compose": compose_fingerprint(sc, n)} for n in sc.ordered_scene_names()})
+    write_manifest(sc, {n: manifest_entry(sc, n) for n in sc.ordered_scene_names()})
 
     def states():
         result = runner.invoke(cli.app, ["status", str(path)])

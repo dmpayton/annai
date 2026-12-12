@@ -6,7 +6,7 @@ import json
 
 from annai.cache import (
     COMPOSE_FORMAT, RECORD_FORMAT, clip_dir, clip_path, compose_fingerprint, fail_path,
-    manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
+    manifest_entry, manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
     status, timeline_path, write_manifest, write_sidecar,
 )
 from annai.models import load_scenario
@@ -63,12 +63,7 @@ def built(sc):
     out = sc.root / "out" / f"{sc.name}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(b"mp4")
-    entries = {}
-    for name in sc.ordered_scene_names():
-        side = read_sidecar(sc, name) if recorded(sc, name) else None
-        entries[name] = {"record": side and side["record_fingerprint"],
-                         "compose": compose_fingerprint(sc, name)}
-    write_manifest(sc, entries)
+    write_manifest(sc, {name: manifest_entry(sc, name) for name in sc.ordered_scene_names()})
 
 
 def test_formats():
@@ -329,12 +324,33 @@ def test_status_rebuild_when_mp4_or_manifest_missing(tmp_path):
 def test_status_rebuild_after_rerecord(tmp_path):
     sc = build(tmp_path)
     take(sc, "a"), take(sc, "b"), built(sc)
+    first = read_sidecar(sc, "a")["take"]
     write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))  # same fp, a new take
+    assert read_sidecar(sc, "a")["take"] != first
+    assert status(sc) == {"a": "rebuild", "b": "ok"}  # the mp4 still holds the old take
+    built(sc)
     assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_status_rebuild_when_manifest_has_other_record_fp(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
     manifest = read_manifest(sc)
-    manifest["scenes"]["a"]["record"] = "0" * 64  # the mp4 holds an older take
+    manifest["scenes"]["a"]["record"] = "0" * 64
     write_manifest(sc, manifest["scenes"])
     assert status(sc) == {"a": "rebuild", "b": "ok"}
+
+
+def test_status_sidecar_without_take_is_rebuild_until_built(tmp_path):
+    """A sidecar from before takes were tracked: no take id, so status cannot prove ok."""
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    data = json.loads(sidecar_path(sc, "a").read_text())
+    del data["take"]
+    sidecar_path(sc, "a").write_text(json.dumps(data))
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+    built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
 
 
 def test_status_rebuild_when_scene_order_changes(tmp_path):

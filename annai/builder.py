@@ -7,8 +7,7 @@ from pathlib import Path
 
 from annai.browser import executable
 from annai.cache import (
-    clip_path, compose_fingerprint, output_path, read_sidecar, recorded, status, timeline_path,
-    write_manifest,
+    clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
 )
 from annai.compose import (
     CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
@@ -57,14 +56,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         if strict:
             raise BuildError(msg)
         warnings.warn(msg, stacklevel=2)
-    # Snapshot what this build is made of. The record side is the sidecar's (the clip
-    # actually used), not the current fingerprint, so a stale scene stays stale.
-    manifest: dict[str, dict[str, str | None]] = {}
-    # A sidecar removed since status() records None, so the scene does not show ok afterwards.
-    for name in states:
-        side = read_sidecar(sc, name) if recorded(sc, name) else None
-        manifest[name] = {"record": side.get("record_fingerprint") if side else None,
-                          "compose": compose_fingerprint(sc, name)}
+    # Snapshot what this build is made of: the sidecar's fingerprint and take (the clip
+    # actually used), not the current fingerprint, so a stale scene stays stale. A sidecar
+    # removed since status() records None, so the scene does not show ok afterwards.
+    manifest = {name: manifest_entry(sc, name) for name in states}
 
     viewport = sc.viewport
     style = effective_style(sc)
