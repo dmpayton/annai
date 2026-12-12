@@ -337,7 +337,9 @@ def test_setup_is_not_filmed(tmp_path, base_url):
         "from pathlib import Path\n"
         "def setup(ctx):\n"
         "    ctx.go('/form.html')\n"
-        "    Path(__file__).with_name('nav.txt').write_text(str(ctx.log.now()))\n"
+        # On the saved timeline's clock: log time minus where the video starts.
+        "    Path(__file__).with_name('nav.txt').write_text(\n"
+        "        str(ctx.log.now() - ctx._video_origin.offset))\n"
         "    ctx.caption('setup caption')\n"
         "    ctx.highlight('#card2')\n"
         "    ctx.click('#card2')\n"

@@ -90,7 +90,15 @@ class _VideoOrigin:
     however long the page stayed still. ``wait`` repaints annai's own blank
     lead-in document (not filmed: it is before ``start``) until the first frame
     arrives; a one-frame screencast client reads that frame's timestamp.
-    Without the screencast API the video is assumed to start with the page."""
+
+    A first frame that arrives only after ``wait`` gives up still sets the
+    offset (the client keeps listening until it has one frame). The offset is 0
+    only when ``page.screencast`` is unavailable or no frame ever arrives.
+
+    The client is added after the video's own: if frames already arrived,
+    Playwright replays its last frame to it. That is the video's first frame only
+    if at most one frame arrived before ``screencast.start()`` -- true in
+    practice, as it runs right after ``new_page()``, before anything is drawn."""
 
     def __init__(self, page: Page):
         self._page = page
@@ -224,8 +232,8 @@ class Ctx:
         self._ticks(n, step)
 
     def go(self, path: Any) -> None:
+        self.clear_highlight()  # the ring ends as the page starts to leave
         self.page.goto(self.url(path), wait_until="load")
-        self.clear_highlight()
         if self.log.in_setup or self.log.started:
             return
         self.log.mark_start()
@@ -255,12 +263,12 @@ class Ctx:
             return
         try:
             box = self._ring.evaluate(_BOX)
-            if box is not None:
+            if box is not None and (box[2] or box[3]):
                 self.log.highlight_sample(tuple(box))
                 return
         except Exception:
             pass
-        self.log.highlight_end()  # removed, navigated away, or unreadable
+        self.log.highlight_end()  # removed, hidden (0x0), navigated away, or unreadable
         self._drop_ring()
 
     def clear_highlight(self) -> None:
@@ -507,7 +515,7 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
         raise
     try:
         context.close()
-        wall = log.now()
+        wall = log.now() - origin.offset  # the video starts at its first frame
         video = Path(page.video.path())
         duration = _probe_duration(video) or wall
         target = clip_path(sc, scene)

@@ -299,3 +299,34 @@ def test_video_origin_wait_repaints_until_first_frame(monkeypatch):
     assert len(painted) == 3 and len(set(painted)) == 2  # alternating blank documents
     origin.wait()
     assert len(painted) == 3  # already has its frame
+
+
+def test_video_origin_late_frame_still_sets_offset(monkeypatch):
+    from annai import recorder
+    page = _FakePage()
+    page.screencast = _FakeScreencast()
+    page.set_content = lambda html: None
+    monkeypatch.setattr(recorder.time, "time", lambda: 100.0)
+    origin = recorder._VideoOrigin(page)
+    origin.wait(timeout=0.05)  # gives up: no frame yet
+    assert origin.offset == 0.0 and not page.screencast.stopped
+    page.screencast.on_frame({"timestamp": 103_000.0})  # arrives later
+    assert origin.offset == pytest.approx(3.0) and page.screencast.stopped
+
+
+def test_zero_size_box_ends_highlight(tmp_path):
+    c = _live(tmp_path)
+    handle = _FakeHandle()
+    c.highlight(_FakeLocator(handle))
+    handle.box = (10, 20, 0, 0)  # connected but hidden (display: none)
+    c.hold(TICK)
+    assert not c.log.highlight_open
+
+
+def test_go_ends_highlight_before_navigating(tmp_path):
+    c = _live(tmp_path)
+    c.highlight(_FakeLocator(_FakeHandle()))
+    seen = []
+    c.page.goto = lambda url, **kw: seen.append(c.log.highlight_open)
+    c.go("/next")
+    assert seen == [False]
