@@ -113,7 +113,9 @@ def build_cmd(
     try:
         with warnings.catch_warnings(record=True) as caught:
             # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
-            # library DeprecationWarning/ResourceWarning noise stays hidden.
+            # library DeprecationWarning/ResourceWarning noise stays hidden. So annai's own
+            # warnings must be UserWarning (warnings.warn's default) or a subclass of it:
+            # any other category is silently dropped here.
             warnings.simplefilter("ignore")
             warnings.simplefilter("always", UserWarning)
             try:

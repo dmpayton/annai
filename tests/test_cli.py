@@ -256,3 +256,22 @@ def test_missing_still_exits_2_naming_key(tmp_path):
     assert result.exit_code == 2
     assert "scene 'email': key 'still': file not found" in result.output
     assert "Traceback" not in result.output
+
+
+def test_build_shows_only_user_warning_categories(tmp_path, monkeypatch):
+    """annai's own build warnings must be UserWarning (or a subclass) to reach the user."""
+    import warnings
+
+    class StaleWarning(UserWarning):
+        pass
+
+    def fake(sc, **kw):
+        warnings.warn("subclass shown", StaleWarning)
+        warnings.warn("runtime hidden", RuntimeWarning)
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert "warning: subclass shown" in result.stderr
+    assert "runtime hidden" not in result.stderr
