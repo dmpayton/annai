@@ -12,7 +12,7 @@ from PIL import Image
 
 from annai import builder, render
 from annai.builder import BuildError, build, parse_size, video_bitrate
-from annai.cache import clip_path, sidecar_path, timeline_path, write_sidecar
+from annai.cache import clip_path, fingerprint, sidecar_path, timeline_path, write_sidecar
 from annai.models import load_scenario
 from annai.render import RenderJob, caption_html, caption_position, render_dir
 from annai.timeline import Timeline, save_timeline
@@ -348,3 +348,76 @@ def test_build_error_messages_pass_through(tmp_path, monkeypatch, fakes):
     with pytest.raises(BuildError) as info:
         build(sc)
     assert str(info.value) == "no chromium"
+
+
+# --- card styling (Task 8b) ----------------------------------------------------
+
+def test_build_card_hold_overrides_card_hold(tmp_path, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}},
+              intro={"card": "Hi", "hold": "1.5s"}, outro={"card": "Bye"})
+    record(sc, "a")
+    build(sc)
+    assert [d for _, d, _, _ in stills["image"]] == [1.5, builder.CARD_HOLD]
+
+
+def test_build_html_card_is_a_file_job(tmp_path, fakes, stills):
+    (tmp_path / "page.html").write_text("<body style='background:#0f0'></body>")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"html": "page.html", "hold": 2},
+              blur=[".secret"])
+    record(sc, "a")
+    build(sc)
+    (job,) = [j for j in fakes["jobs"] if j.element is None]
+    assert job.file == tmp_path / "page.html" and job.html is None
+    assert not job.transparent and job.blur == ()
+    assert stills["image"][0][1] == 2.0
+
+
+def test_build_card_uses_scenario_style_over_site(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"s": {"still": "pic.png", "caption": "Cap"}},
+              intro={"card": "Hi"}, style={"accent": "#0a0b0c", "caption_font": "Georgia"})
+    build(sc)
+    (card,) = [j for j in fakes["jobs"] if j.element is None]
+    assert "#0a0b0c" in card.html and "Georgia" in card.html
+    (cap,) = [j for j in fakes["jobs"] if j.element == "#wrap"]
+    assert "Georgia" in cap.html  # captions use the effective style too
+
+
+def _card_variants(tmp_path):
+    """name -> (scenario extra keys, mutate files) pairs, each changing one card input."""
+    Image.new("RGB", (8, 8), "red").save(tmp_path / "bg.png")
+    (tmp_path / "l.svg").write_text("<svg id='1'/>")
+    (tmp_path / "tpl.html").write_text("<h1>{{title}}</h1>")
+    (tmp_path / "page.html").write_text("<body>1</body>")
+    return {
+        "accent": ({"card": "T", "accent": "#000001"}, {"card": "T", "accent": "#000002"}, None),
+        "background": ({"card": "T", "background": "bg.png"}, None,
+                       lambda: Image.new("RGB", (8, 8), "blue").save(tmp_path / "bg.png")),
+        "text_color": ({"card": "T", "text_color": "#000001"}, {"card": "T", "text_color": "#000002"}, None),
+        "font": ({"card": "T", "font": "Georgia"}, {"card": "T", "font": "Verdana"}, None),
+        "logo": ({"card": "T", "logo": "l.svg"}, None, lambda: (tmp_path / "l.svg").write_text("<svg id='2'/>")),
+        "hold": ({"card": "T", "hold": 1}, {"card": "T", "hold": 2}, None),
+        "template": ({"card": "T"}, None, lambda: (tmp_path / "tpl.html").write_text("<h2>{{title}}</h2>")),
+        "html": ({"html": "page.html"}, None, lambda: (tmp_path / "page.html").write_text("<body>2</body>")),
+    }
+
+
+@pytest.mark.parametrize("which", ["accent", "background", "text_color", "font", "logo", "hold",
+                                   "template", "html"])
+def test_card_inputs_change_render_key_or_duration(tmp_path, fakes, stills, which):
+    before, after, mutate = _card_variants(tmp_path)[which]
+    style = {"style": {"card_template": "tpl.html"}} if which == "template" else {}
+
+    def run(card):
+        stills["image"].clear()
+        sc = make(tmp_path, {"s": {"still": "bg.png"}}, intro=card, **style)
+        build(sc)
+        (job,) = [j for j in fakes["jobs"] if j.element is None and j.file != tmp_path / "bg.png"]
+        return job.key, stills["image"][0][1], fingerprint(sc, "_intro")
+
+    first = run(before)
+    if mutate:
+        mutate()
+    second = run(after or before)
+    assert first[:2] != second[:2]
+    assert first[2] != second[2]  # TODO(Task 9): compose fingerprint

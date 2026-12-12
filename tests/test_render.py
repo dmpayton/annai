@@ -2,55 +2,184 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
+from PIL import Image
 
 from annai import render
-from annai.models import Card, Style
-from annai.render import RenderJob, caption_html, caption_position, render_all, render_card
+from annai.models import Card, Style, load_scenario
+from annai.render import (
+    CardLook, RenderJob, caption_html, caption_position, card_look, render_all, render_card,
+)
 
 VIEWPORT = (1280, 720)
 
 
-# --- render_card (moved from test_overlay) ------------------------------------
+# --- render_card ---------------------------------------------------------------
+
+def look(**kw):
+    base = dict(accent="#2563eb", background_css="#2563eb", text_color="#fff",
+                font=render.DEFAULT_FONT, logo_uri=None, template=None)
+    base.update(kw)
+    return CardLook(**base)
+
 
 def test_card_escapes_title():
-    html = render_card(Card(card="<b>Hi</b> & bye"), Style(), VIEWPORT, None)
+    html = render_card(Card(card="<b>Hi</b> & bye"), look(), VIEWPORT)
     assert "<b>Hi</b>" not in html
     assert "&lt;b&gt;Hi&lt;/b&gt; &amp; bye" in html
 
 
 def test_card_has_accent_and_subtitle():
-    html = render_card(Card(card="T", subtitle="Sub <i>x</i>"), Style(accent="#ff8800"), VIEWPORT, None)
+    html = render_card(Card(card="T", subtitle="Sub <i>x</i>"), look(accent="#ff8800"), VIEWPORT)
     assert "#ff8800" in html
     assert "Sub &lt;i&gt;x&lt;/i&gt;" in html
 
 
 def test_card_without_subtitle_or_logo():
-    html = render_card(Card(card="T"), Style(), VIEWPORT, None)
+    html = render_card(Card(card="T"), look(), VIEWPORT)
     assert "<img" not in html
     assert 'class="subtitle"' not in html
+    assert "{{" not in html
     assert html.lstrip().lower().startswith("<!doctype html>")
 
 
 def test_card_with_logo_and_viewport():
     uri = "data:image/png;base64,AAAA"
-    html = render_card(Card(card="T"), Style(), (1920, 1080), uri)
+    html = render_card(Card(card="T"), look(logo_uri=uri), (1920, 1080))
     assert f'<img class="logo" src="{uri}"' in html
     assert "1920px" in html and "1080px" in html
 
 
 def test_card_logo_uri_is_attribute_escaped():
-    html = render_card(Card(card="T"), Style(), VIEWPORT, 'file:///x"onerror="y.png')
+    html = render_card(Card(card="T"), look(logo_uri='file:///x"onerror="y.png'), VIEWPORT)
     assert '"onerror="' not in html
 
 
-def test_card_rejects_css_injection_in_accent():
-    html = render_card(Card(card="T"), Style(accent="red;}</style><script>x()</script>"), VIEWPORT, None)
-    assert "<script>" not in html
+def test_card_background_and_text_colour_in_builtin():
+    html = render_card(Card(card="T"), look(background_css="#123456", text_color="#abcdef"), VIEWPORT)
+    assert "#123456" in html and "#abcdef" in html
+    assert "rgba(0,0,0,.5" not in html  # the image overlay is only for image backgrounds
 
 
-def test_card_font_from_style():
-    html = render_card(Card(card="T"), Style(caption_font="Inter"), VIEWPORT, None)
-    assert "Inter" in html
+def test_card_image_background_gets_readability_overlay():
+    css = 'url("data:image/png;base64,AAAA") center/cover no-repeat'
+    html = render_card(Card(card="T"), look(background_css=css), VIEWPORT)
+    assert css in html and "linear-gradient(rgba(0,0,0," in html
+
+
+def test_card_custom_template_fills_every_placeholder(tmp_path):
+    names = "title subtitle accent background text_color font logo width height".split()
+    tpl = tmp_path / "t.html"
+    tpl.write_text("|".join(f"{n}={{{{{n}}}}}" for n in names))
+    lk = look(accent="#e11d48", background_css="#010203", text_color="#fefefe",
+              font="Georgia, serif", logo_uri='data:x"y', template=tpl)
+    html = render_card(Card(card="<b>x</b>", subtitle="a & b"), lk, (640, 360))
+    assert "title=&lt;b&gt;x&lt;/b&gt;|" in html
+    assert 'subtitle=<p class="subtitle">a &amp; b</p>|' in html
+    assert "accent=#e11d48|" in html and "background=#010203|" in html
+    assert "text_color=#fefefe|" in html and "font=Georgia, serif|" in html
+    assert 'logo=<img class="logo" src="data:x&quot;y" alt="">|' in html
+    assert "width=640px|" in html and html.endswith("height=360px")
+    assert "{{" not in html
+
+
+def test_card_custom_template_unknown_placeholder_is_render_error(tmp_path):
+    tpl = tmp_path / "t.html"
+    tpl.write_text("{{nope}}")  # edited after load
+    with pytest.raises(render.RenderError, match="nope"):
+        render_card(Card(card="T"), look(template=tpl), VIEWPORT)
+
+
+# --- card_look (precedence: card > scenario style > site style > default) --------
+
+def scenario(tmp_path, site_style=None, style=None, **cards):
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", "style": site_style or {}}))
+    data = {"site": "demo", "scenes": {"s": {"still": "a.png"}}, **cards}
+    if style is not None:
+        data["style"] = style
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return load_scenario(path)
+
+
+@pytest.mark.parametrize("card,style,site,want", [
+    ({"accent": "#000001"}, {"accent": "#000002"}, {"accent": "#000003"}, "#000001"),
+    ({}, {"accent": "#000002"}, {"accent": "#000003"}, "#000002"),
+    ({}, {}, {"accent": "#000003"}, "#000003"),
+    ({}, {}, {}, render.DEFAULT_ACCENT),
+])
+def test_card_look_accent_precedence(tmp_path, card, style, site, want):
+    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+    lk = card_look(sc, sc.intro)
+    assert lk.accent == want
+    assert want in lk.background_css and "linear-gradient" in lk.background_css  # default background
+
+
+@pytest.mark.parametrize("card,style,site,want", [
+    ({"font": "Card"}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Card"),
+    ({}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Scen"),
+    ({}, {}, {"caption_font": "Site"}, "Site"),
+])
+def test_card_look_font_precedence(tmp_path, card, style, site, want):
+    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+    assert card_look(sc, sc.intro).font.startswith(f"{want}, ")
+
+
+def test_card_look_font_default(tmp_path):
+    sc = scenario(tmp_path, intro={"card": "T"})
+    assert card_look(sc, sc.intro).font == render.DEFAULT_FONT
+
+
+def test_card_look_logo_precedence(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "site.svg").write_text("<svg id='site'/>")
+    (tmp_path / "scen.svg").write_text("<svg id='scen'/>")
+    (tmp_path / "card.svg").write_text("<svg id='card'/>")
+
+    def logo(style=None, **card):
+        sc = scenario(tmp_path, {"logo": "site.svg"}, style, intro={"card": "T", **card})
+        return card_look(sc, sc.intro).logo_uri
+
+    assert logo(logo="card.svg") == render.data_uri(tmp_path / "card.svg")
+    assert logo({"logo": "scen.svg"}) == render.data_uri(tmp_path / "scen.svg")
+    assert logo() == render.data_uri(tmp_path / "sites" / "site.svg")
+    assert logo({"logo": "scen.svg"}, logo=False) is None  # false hides it even when the style has one
+    assert logo({"logo": False}) is None
+
+
+def test_card_look_background_colour_and_image(tmp_path):
+    Image.new("RGB", (4, 4), "red").save(tmp_path / "bg.png")
+    sc = scenario(tmp_path, intro={"card": "T", "background": "#112233", "text_color": "#000"},
+                  outro={"card": "U", "background": "bg.png"})
+    intro = card_look(sc, sc.intro)
+    assert intro.background_css == "#112233" and intro.text_color == "#000"
+    outro = card_look(sc, sc.outro)
+    assert outro.background_css == f'url("{render.data_uri(tmp_path / "bg.png")}") center/cover no-repeat'
+    assert outro.text_color == "#fff"
+
+
+def test_card_look_sanitizes_unvalidated_values(tmp_path):
+    """Cards built in code skip the loader: render-time sanitizing still falls back."""
+    sc = scenario(tmp_path, intro={"card": "T"})
+    bad = Card(card="T", accent="red;}</style><script>x()</script>", text_color="url(x)",
+               background="#1;}<script>", font="a;}</style>")
+    lk = card_look(sc, bad)
+    assert lk.accent == render.DEFAULT_ACCENT and lk.text_color == "#fff"
+    assert lk.font == render.DEFAULT_FONT and "<script>" not in lk.background_css
+    assert "<script>" not in render_card(bad, lk, VIEWPORT)
+
+
+def test_card_look_template_from_effective_style(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "a.html").write_text("{{title}}")
+    (tmp_path / "b.html").write_text("{{title}}!")
+    sc = scenario(tmp_path, {"card_template": "a.html"}, intro={"card": "T"})
+    assert card_look(sc, sc.intro).template == tmp_path / "sites" / "a.html"
+    sc = scenario(tmp_path, {"card_template": "a.html"}, {"card_template": "b.html"}, intro={"card": "T"})
+    assert card_look(sc, sc.intro).template == tmp_path / "b.html"
+    assert render_card(sc.intro, card_look(sc, sc.intro), VIEWPORT) == "T!"
 
 
 # --- caption_html -------------------------------------------------------------
@@ -203,7 +332,7 @@ def test_caption_png(tmp_path, chromium):
 
 @pytest.mark.browser
 def test_card_png(tmp_path, chromium):
-    html = render_card(Card(card="Title", subtitle="Sub"), Style(accent="#2563eb"), VIEWPORT, None)
+    html = render_card(Card(card="Title", subtitle="Sub"), look(), VIEWPORT)
     j = RenderJob(html=html, file=None, viewport=VIEWPORT, element=None, transparent=False)
     img = read_png(render_all([j], tmp_path, chromium)[j])
     assert img.size == VIEWPORT

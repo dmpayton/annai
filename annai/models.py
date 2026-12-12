@@ -3,7 +3,7 @@
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
@@ -18,15 +18,53 @@ RESERVED_SCENES = ("_intro", "_outro")
 DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
 _SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur")
+SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur", "style")
+STYLE_KEYS = ("caption_font", "accent", "logo", "card_template")
+CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html")
 SITE_KEYS = {
     "base_url": None, "blur": None,
-    "auth": ("hook",), "browser": ("executable",), "style": ("caption_font", "accent", "logo"),
+    "auth": ("hook",), "browser": ("executable",), "style": STYLE_KEYS,
 }
+CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
+                     "width", "height")
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
+# Colours and fonts go into CSS declarations. A colour is a hex value, a bare name, or one of
+# the CSS colour functions with plain arguments (no url(), var(), or nested functions).
+_SAFE_COLOR = re.compile(
+    r"^\s*(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+"
+    r"|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/+-]*\))\s*$")
+_SAFE_FONT = re.compile(r"^[\w\s\"',.-]+$")
+_PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
 
 class ScenarioError(Exception):
     """A scenario or site file is invalid. The message names scene/step/key."""
+
+
+def is_safe_color(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SAFE_COLOR.match(value))
+
+
+def is_safe_font(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and bool(_SAFE_FONT.match(value))
+
+
+def check_color(value: Any, key: str) -> str:
+    """Return ``value`` stripped if it is a safe CSS colour, else raise naming ``key``."""
+    if not is_safe_color(value):
+        raise ScenarioError(f"key {key!r}: invalid colour {value!r}")
+    return value.strip()
+
+
+def check_font(value: Any, key: str) -> str:
+    if not is_safe_font(value):
+        raise ScenarioError(f"key {key!r}: invalid font {value!r}")
+    return value.strip()
+
+
+def is_image_background(value: str) -> bool:
+    """A card ``background`` is an image path if it has an image suffix or contains '/'."""
+    return value.lower().endswith(IMAGE_SUFFIXES) or "/" in value
 
 
 class Locator(BaseModel):
@@ -173,16 +211,29 @@ class Scene(BaseModel):
 
 
 class Card(BaseModel):
+    """An intro/outro card. Exactly one of ``card`` (built-in or template card) and ``html``
+    (a page rendered as is). ``background`` is a colour, or an absolute image path."""
+
     model_config = ConfigDict(extra="forbid")
 
-    card: str
+    card: str | None = None
     subtitle: str | None = None
+    accent: str | None = None
+    background: str | None = None
+    text_color: str | None = None
+    font: str | None = None
+    logo: Path | Literal[False] | None = None
+    hold: float | None = None
+    html: Path | None = None
 
 
 class Style(BaseModel):
+    """Site or scenario style. Unset keys are None; ``logo: False`` hides an inherited logo."""
+
     caption_font: str | None = None
     accent: str | None = None
-    logo: Path | None = None
+    logo: Path | Literal[False] | None = None
+    card_template: Path | None = None
 
 
 class Site(BaseModel):
@@ -204,6 +255,7 @@ class Scenario(BaseModel):
     outro: Card | None = None
     scenes: dict[str, Scene]
     blur: list[str] = []
+    style: Style = Style()
 
     def ordered_scene_names(self) -> list[str]:
         names = list(self.scenes)
@@ -260,15 +312,109 @@ def load_site(path: Path) -> Site:
             base_url=data.get("base_url"),
             auth_hook=_resolve(auth.get("hook"), base),
             browser_executable=_resolve(browser.get("executable"), base),
-            style=Style(
-                caption_font=style.get("caption_font"),
-                accent=style.get("accent"),
-                logo=_resolve(style.get("logo"), base),
-            ),
+            style=_parse_style(style, base, f"site file {path}: style"),
             blur=data.get("blur") or [],
         )
     except ValidationError as exc:
         raise ScenarioError(f"site file {path}: {_fmt_validation(exc)}") from None
+
+
+def _existing(value: Any, base: Path, key: str) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ScenarioError(f"key {key!r}: must be a file path")
+    path = _resolve(value, base)
+    if not path.is_file():
+        raise ScenarioError(f"key {key!r}: file not found: {path}")
+    return path
+
+
+def _logo(value: Any, base: Path) -> Path | Literal[False] | None:
+    if value is None or value is False:
+        return value
+    if not isinstance(value, str):
+        raise ScenarioError("key 'logo': must be a path or false")
+    return _existing(value, base, "logo")
+
+
+def _card_template(value: Any, base: Path) -> Path | None:
+    if value is None:
+        return None
+    path = _existing(value, base, "card_template")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ScenarioError(f"key 'card_template': cannot read {path}: {exc}") from None
+    for name in _PLACEHOLDER.findall(text):
+        if name not in CARD_PLACEHOLDERS:
+            raise ScenarioError(f"key 'card_template': unknown placeholder '{{{{{name}}}}}'")
+    return path
+
+
+def _parse_style(raw: dict, base: Path, where: str) -> Style:
+    """Validate a (site or scenario) ``style:`` mapping; paths resolve against ``base``."""
+    try:
+        return Style(
+            caption_font=None if raw.get("caption_font") is None
+            else check_font(raw["caption_font"], "caption_font"),
+            accent=None if raw.get("accent") is None else check_color(raw["accent"], "accent"),
+            logo=_logo(raw.get("logo"), base),
+            card_template=_card_template(raw.get("card_template"), base),
+        )
+    except ScenarioError as exc:
+        raise ScenarioError(f"{where}: {exc}") from None
+
+
+def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ScenarioError(f"{which}: must be a mapping")
+    _reject_unknown(raw, CARD_KEYS, which)
+    has_html = raw.get("html") is not None
+    if has_html and (raw.get("card") is not None or raw.get("subtitle") is not None):
+        raise ScenarioError(f"{which}: 'html' cannot be combined with 'card' or 'subtitle'")
+    if not has_html and raw.get("card") is None:
+        raise ScenarioError(f"{which}: needs either 'card' or 'html'")
+    fields: dict[str, Any] = {}
+    try:
+        for key in ("card", "subtitle"):
+            if raw.get(key) is not None:
+                if not isinstance(raw[key], (str, int, float)) or isinstance(raw[key], bool):
+                    raise ScenarioError(f"key {key!r}: must be a string")
+                fields[key] = str(raw[key])
+        for key in ("accent", "text_color"):
+            if raw.get(key) is not None:
+                fields[key] = check_color(raw[key], key)
+        if raw.get("font") is not None:
+            fields["font"] = check_font(raw["font"], "font")
+        background = raw.get("background")
+        if background is not None:
+            if not isinstance(background, str) or not background.strip():
+                raise ScenarioError("key 'background': must be a colour or an image path")
+            fields["background"] = (str(_existing(background, root, "background"))
+                                    if is_image_background(background.strip())
+                                    else check_color(background, "background"))
+        fields["logo"] = _logo(raw.get("logo"), root)
+        if has_html:
+            fields["html"] = _existing(raw["html"], root, "html")
+        if raw.get("hold") is not None:
+            try:
+                hold = parse_duration(raw["hold"])
+            except ValueError as exc:
+                raise ScenarioError(f"key 'hold': {exc}") from None
+            if hold <= 0:
+                raise ScenarioError(f"key 'hold': must be greater than 0, got {raw['hold']!r}")
+            fields["hold"] = hold
+    except ScenarioError as exc:
+        raise ScenarioError(f"{which}: {exc}") from None
+    return Card(**fields)
+
+
+def effective_style(sc: "Scenario") -> Style:
+    """Per key: the scenario's ``style`` value if set, else the site's."""
+    own, site = sc.style, sc.site.style
+    return Style(**{k: getattr(own, k) if getattr(own, k) is not None else getattr(site, k)
+                    for k in Style.model_fields})
 
 
 def _parse_viewport(value: Any) -> tuple[int, int]:
@@ -334,6 +480,13 @@ def load_scenario(path: Path) -> Scenario:
     if not site_name:
         raise ScenarioError("missing key 'site'")
     site = load_site(root / "sites" / f"{site_name}.yaml")
+    raw_style = data.get("style") or {}
+    if not isinstance(raw_style, dict):
+        raise ScenarioError(f"scenario {path}: 'style' must be a mapping")
+    _reject_unknown(raw_style, STYLE_KEYS, f"scenario {path}", "style.")
+    style = _parse_style(raw_style, root, "style")
+    intro = _parse_card("intro", data.get("intro"), root)
+    outro = _parse_card("outro", data.get("outro"), root)
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, dict) or not raw_scenes:
         raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
@@ -355,10 +508,11 @@ def load_scenario(path: Path) -> Scenario:
             title=data.get("title"),
             site=site,
             viewport=_parse_viewport(data["viewport"]) if "viewport" in data else DEFAULT_VIEWPORT,
-            intro=data.get("intro"),
-            outro=data.get("outro"),
+            intro=intro,
+            outro=outro,
             scenes=scenes,
             blur=data.get("blur") or [],
+            style=style,
         )
     except ValidationError as exc:
         raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None

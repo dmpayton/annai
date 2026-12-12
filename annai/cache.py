@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from annai.models import Scenario
+from annai.models import Scenario, effective_style, is_image_background
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "missing", "stale"]
@@ -62,7 +62,11 @@ def _file_bytes(path: Path | None) -> bytes:
 
 def _referenced_files(sc: Scenario, scene: str) -> list[Path | None]:
     if scene in ("_intro", "_outro"):
-        return [sc.site.style.logo]
+        card = sc.intro if scene == "_intro" else sc.outro
+        style = effective_style(sc)
+        logo = style.logo if card.logo is None else card.logo
+        background = Path(card.background) if card.background and is_image_background(card.background) else None
+        return [logo or None, background, card.html, style.card_template]
     s = sc.scenes[scene]
     runs = [step.arg for step in s.steps if step.verb == "run"]
     return [s.setup, *runs, s.still, sc.site.auth_hook]
@@ -76,10 +80,13 @@ def fingerprint(sc: Scenario, scene: str) -> str:
         body = sc.outro
     else:
         body = sc.scenes[scene]
+    dump = body.model_dump() if body else None
+    if dump and isinstance(dump.get("background"), str) and is_image_background(dump["background"]):
+        dump["background"] = Path(dump["background"])  # an absolute image path: make it portable
     parts = [
-        _json(_portable(body.model_dump() if body else None, sc.root)),
+        _json(_portable(dump, sc.root)),
         _json(list(sc.viewport)),
-        _json(_portable(sc.site.style.model_dump(), sc.root)),
+        _json(_portable(effective_style(sc).model_dump(), sc.root)),
     ]
     if scene not in ("_intro", "_outro"):
         parts += [

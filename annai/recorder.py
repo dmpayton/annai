@@ -30,7 +30,6 @@ from annai.compose import FADE, TICK
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
-from annai.render import data_uri, render_card, still_html
 from annai.timeline import TimelineLog, save_timeline, shift_timeline
 
 # Read at record time (tests shorten it).
@@ -39,7 +38,6 @@ NAV_TIMEOUT_MS = 30_000
 CLICK_PAUSE = 0.4
 SCROLL_PAUSE = 1.2
 SETTLE = 0.5          # pause after the page appears and before the end
-DEFAULT_HOLD = 3.0    # still and card scenes
 GLIDE_SPEED = 1600    # px/s
 GLIDE_MIN = 0.2       # s
 GLIDE_MAX = 0.7       # s

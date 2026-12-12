@@ -14,7 +14,10 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from annai.cache import clip_dir
-from annai.models import Card, Scenario, Style
+from annai.models import (  # noqa: F401  (_SAFE_COLOR, _SAFE_FONT, check_color re-exported)
+    _SAFE_COLOR, _SAFE_FONT, Card, Scenario, Style, check_color, effective_style, is_image_background,
+    is_safe_color, is_safe_font,
+)
 
 ASSETS = Path(__file__).parent / "assets"
 DEFAULT_ACCENT = "#2563eb"
@@ -23,9 +26,10 @@ CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
 BLUR_PX = 9
 ELEMENT_TIMEOUT_MS = 5000
-# Colours go into a CSS declaration: allow hex, names and rgb()/hsl() forms only.
-_SAFE_COLOR = re.compile(r"^[#\w\s.,%()/+-]+$")
-_SAFE_FONT = re.compile(r"^[\w\s\"',.-]+$")
+DEFAULT_TEXT_COLOR = "#fff"
+# The built-in card's sheen over a flat accent, and the scrim that keeps text readable on an image.
+_SHEEN = "linear-gradient(160deg, rgba(255,255,255,.12), rgba(0,0,0,.28))"
+_SCRIM = "linear-gradient(rgba(0,0,0,.25), rgba(0,0,0,.55))"
 
 
 class RenderError(Exception):
@@ -36,36 +40,92 @@ def _asset(name: str) -> str:
     return (ASSETS / name).read_text(encoding="utf-8")
 
 
+def _fill_text(text: str, values: dict[str, str]) -> str:
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m.group(1)], text)
+
+
 def _fill(template: str, values: dict[str, str]) -> str:
-    return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m.group(1)], _asset(template))
+    return _fill_text(_asset(template), values)
+
+
+def _safe_color(value: str | None, default: str) -> str:
+    return value.strip() if is_safe_color(value) else default
 
 
 def safe_accent(style: Style) -> str:
-    value = (style.accent or "").strip()
-    return value if value and _SAFE_COLOR.match(value) else DEFAULT_ACCENT
+    return _safe_color(style.accent, DEFAULT_ACCENT)
 
 
 def safe_font(style: Style) -> str:
-    value = (style.caption_font or "").strip()
-    if value and _SAFE_FONT.match(value):
-        return f"{value}, {DEFAULT_FONT}"
-    return DEFAULT_FONT
+    value = style.caption_font
+    return f"{value.strip()}, {DEFAULT_FONT}" if is_safe_font(value) else DEFAULT_FONT
 
 
-def render_card(card: Card, style: Style, viewport: tuple[int, int], logo_uri: str | None) -> str:
-    """Full-viewport title card HTML. ``logo_uri`` may be a data: or file: URI."""
+@dataclass(frozen=True)
+class CardLook:
+    """Resolved, sanitized styling for one built-in or template card."""
+
+    accent: str
+    background_css: str  # a CSS ``background`` value
+    text_color: str
+    font: str
+    logo_uri: str | None
+    template: Path | None
+
+
+def card_look(sc: Scenario, card: Card) -> CardLook:
+    """Resolve a card's look: card keys, then the scenario ``style``, then the site's, then defaults.
+    Values are sanitized again here, so a Card built in code cannot inject CSS."""
+    style = effective_style(sc)
+    accent = _safe_color(card.accent or style.accent, DEFAULT_ACCENT)
+    background = (card.background or "").strip()
+    if background and is_image_background(background):
+        background_css = f'url("{data_uri(Path(background))}") center/cover no-repeat'
+    elif is_safe_color(background):
+        background_css = background
+    else:
+        background_css = f"{_SHEEN}, {accent}"
+    logo = style.logo if card.logo is None else card.logo
+    return CardLook(
+        accent=accent,
+        background_css=background_css,
+        text_color=_safe_color(card.text_color, DEFAULT_TEXT_COLOR),
+        font=safe_font(Style(caption_font=card.font or style.caption_font)),
+        logo_uri=data_uri(logo) if logo else None,
+        template=style.card_template,
+    )
+
+
+def render_card(card: Card, look: CardLook, viewport: tuple[int, int]) -> str:
+    """Full-viewport card HTML from ``look.template`` (a user file) or the built-in card.html.
+
+    Every value is escaped or was sanitized by ``card_look``. Assets a custom template loads by
+    URL are not part of the HTML, so the render cache does not see them change."""
     width, height = viewport
-    logo = f'<img class="logo" src="{html.escape(logo_uri, quote=True)}" alt="">' if logo_uri else ""
+    logo = f'<img class="logo" src="{html.escape(look.logo_uri, quote=True)}" alt="">' if look.logo_uri else ""
     subtitle = f'<p class="subtitle">{html.escape(card.subtitle)}</p>' if card.subtitle else ""
-    return _fill("card.html", {
+    background = look.background_css
+    if look.template is None and background.startswith("url("):
+        background = f"{_SCRIM}, {background}"  # built-in only: keep the title readable on an image
+    values = {
         "width": f"{int(width)}px",
         "height": f"{int(height)}px",
-        "accent": safe_accent(style),
-        "font": safe_font(style),
-        "title": html.escape(card.card),
+        "accent": look.accent,
+        "background": background,
+        "text_color": look.text_color,
+        "font": look.font,
+        "title": html.escape(card.card or ""),
         "subtitle": subtitle,
         "logo": logo,
-    })
+    }
+    if look.template is None:
+        return _fill("card.html", values)
+    try:
+        return _fill_text(look.template.read_text(encoding="utf-8"), values)
+    except KeyError as exc:
+        raise RenderError(f"card template {look.template}: unknown placeholder {{{{{exc.args[0]}}}}}") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RenderError(f"card template {look.template}: {exc}") from None
 
 
 def caption_html(text: str, style: Style, viewport: tuple[int, int]) -> str:

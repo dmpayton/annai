@@ -1,6 +1,7 @@
 """End-to-end: record a page with a top-layer dialog, build it, check the overlay is on top."""
 
 import functools
+import os
 import subprocess
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -110,3 +111,65 @@ def test_cards_and_html_stills_render_at_build(tmp_path, base_url):
     # HTML still starts at 3 s and lasts 1 s: its green background fills the frame mid-hold.
     still = decode_frame(out, 3.5)
     assert close(still[300, 600], (0, 255, 0), 40), still[300, 600]
+
+
+def _card_png(tmp_path, intro, name):
+    """Load a scenario whose intro is ``intro``, render it as the build does, return RGB array."""
+    from annai.browser import executable
+    from annai.render import RenderJob, card_look, render_all, render_card
+
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360", "intro": intro,
+        "scenes": {"s": {"steps": [{"go": "/"}]}}}))
+    sc = load_scenario(path)
+    if sc.intro.html is not None:
+        job = RenderJob(html=None, file=sc.intro.html, viewport=sc.viewport, element=None, transparent=False)
+    else:
+        job = RenderJob(html=render_card(sc.intro, card_look(sc, sc.intro), sc.viewport), file=None,
+                        viewport=sc.viewport, element=None, transparent=False)
+    png = render_all([job], render_dir(sc), executable(sc.site))[job]
+    out = Path(os.environ.get("ANNAI_CARD_SAMPLES", tmp_path)) / f"{name}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out != png:
+        out.write_bytes(png.read_bytes())
+    with Image.open(png) as img:
+        assert img.size == VIEWPORT
+        assert img.mode in ("RGB", "RGBA")
+        rgba = np.asarray(img.convert("RGBA"))
+    assert (rgba[..., 3] == 255).all()  # opaque
+    return rgba[..., :3].astype(int)
+
+
+def test_styled_cards_render(tmp_path):
+    w, h = 64, 48
+    grad = np.zeros((h, w, 3), np.uint8)
+    grad[..., 0] = np.linspace(0, 255, w)[None, :]
+    grad[..., 2] = np.linspace(255, 0, h)[:, None]
+    Image.fromarray(grad).save(tmp_path / "bg.png")
+    (tmp_path / "page.html").write_text("<body style='margin:0;background:#00ff00'></body>")
+
+    (tmp_path / "logo.svg").write_text(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>"
+        "<circle cx='20' cy='20' r='18' fill='#facc15'/></svg>")
+
+    # 1. Image background, custom accent and a logo: the image covers the card, the title is white.
+    a = _card_png(tmp_path, {"card": "Hello", "subtitle": "Styled card", "accent": "#e11d48",
+                             "background": "bg.png", "logo": "logo.svg"}, "image")
+    assert a.reshape(-1, 3).var(axis=0).sum() > 100  # the gradient, not a flat colour
+    assert not all(abs(a[2, 2] - (0xE1, 0x1D, 0x48)) <= 3)
+    assert a[2, 2, 2] > a[-3, 2, 2] and a[2, -3, 0] > a[2, 2, 0]  # blue top, red right as in bg.png
+    yellow = (a[..., 0] > 200) & (a[..., 1] > 170) & (a[..., 2] < 80)
+    assert yellow.any(), "logo missing"
+    centre = a[150:210, 240:400].reshape(-1, 3)
+    assert (centre.min(axis=1) > 225).any(), "no near-white title text at the centre"
+
+    # 2. Colour background: the accent colour fills the corner.
+    b = _card_png(tmp_path, {"card": "Hello", "background": "#e11d48"}, "colour")
+    assert all(abs(b[2, 2] - (0xE1, 0x1D, 0x48)) <= 3), b[2, 2]
+
+    # 3. html: card shows the page as is.
+    c = _card_png(tmp_path, {"html": "page.html"}, "html")
+    assert all(abs(c[180, 320] - (0, 255, 0)) <= 3), c[180, 320]

@@ -188,6 +188,7 @@ def test_unknown_site_key_rejected(tmp_path, extra, key):
 def test_known_site_keys_accepted(tmp_path):
     path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, title="T", blur=[],
                          viewport="640x360", intro={"card": "I"}, outro={"card": "O"})
+    (tmp_path / "sites" / "l.svg").write_text("<svg/>")
     (tmp_path / "sites" / "demo.yaml").write_text(
         "base_url: http://x\nauth: {hook: a.py}\nbrowser: {executable: /c}\n"
         "style: {caption_font: Inter, accent: red, logo: l.svg}\nblur: []\n")
@@ -281,3 +282,144 @@ def test_scroll_rejects_non_finite(tmp_path, value):
     path.write_text(path.read_text().replace("- hold: 1", f"- scroll: {value}"))
     with pytest.raises(ScenarioError, match="key 'scroll': must be a number of pixels"):
         load_scenario(path)
+
+
+# --- scenario style and card styling (Task 8b) --------------------------------
+
+from annai.models import Card, Style, effective_style  # noqa: E402
+
+
+def styled(tmp_path, site_style=None, **extra):
+    """Write a scenario with one still scene plus ``extra`` top-level keys and load it."""
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, **extra)
+    if site_style is not None:
+        (tmp_path / "sites" / "demo.yaml").write_text(
+            yaml.safe_dump({"base_url": "http://x", "style": site_style}))
+    return path
+
+
+def test_effective_style_scenario_overrides_site_per_key(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+    path = styled(tmp_path, {"accent": "#111111", "caption_font": "Inter", "logo": "logo.svg"},
+                  style={"accent": "#222222"})
+    sc = load_scenario(path)
+    assert sc.style == Style(accent="#222222")
+    eff = effective_style(sc)
+    assert eff.accent == "#222222"
+    assert eff.caption_font == "Inter"
+    assert eff.logo == (tmp_path / "sites" / "logo.svg").resolve()
+    assert eff.card_template is None
+
+
+def test_scenario_style_paths_resolve_against_scenario_dir(tmp_path):
+    (tmp_path / "brand").mkdir()
+    (tmp_path / "brand" / "l.png").write_bytes(b"x")
+    (tmp_path / "brand" / "card.html").write_text("<h1>{{title}}</h1>{{logo}}")
+    sc = load_scenario(styled(tmp_path, style={"logo": "brand/l.png", "card_template": "brand/card.html"}))
+    assert sc.style.logo == tmp_path / "brand" / "l.png"
+    assert sc.style.card_template == tmp_path / "brand" / "card.html"
+
+
+def test_site_style_accepts_card_template(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "c.html").write_text("{{title}}")
+    sc = load_scenario(styled(tmp_path, {"card_template": "c.html"}))
+    assert sc.site.style.card_template == tmp_path / "sites" / "c.html"
+
+
+def test_scenario_style_logo_false_hides_site_logo(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+    sc = load_scenario(styled(tmp_path, {"logo": "logo.svg"}, style={"logo": False}))
+    assert effective_style(sc).logo is False
+
+
+def test_card_fields_load(tmp_path):
+    (tmp_path / "bg.png").write_bytes(b"x")
+    (tmp_path / "l.svg").write_text("<svg/>")
+    sc = load_scenario(styled(tmp_path, intro={
+        "card": "Hi", "subtitle": "S", "accent": "#e11d48", "background": "bg.png",
+        "text_color": "#000", "font": "Georgia", "logo": "l.svg", "hold": "1.5s"},
+        outro={"card": "Bye", "logo": False, "background": "#112233"}))
+    assert sc.intro == Card(card="Hi", subtitle="S", accent="#e11d48",
+                            background=str(tmp_path / "bg.png"), text_color="#000",
+                            font="Georgia", logo=tmp_path / "l.svg", hold=1.5)
+    assert sc.outro.logo is False and sc.outro.background == "#112233"
+
+
+def test_html_card_loads(tmp_path):
+    (tmp_path / "page.html").write_text("<body>x</body>")
+    sc = load_scenario(styled(tmp_path, intro={"html": "page.html", "hold": 2}))
+    assert sc.intro.html == tmp_path / "page.html" and sc.intro.card is None and sc.intro.hold == 2.0
+
+
+@pytest.mark.parametrize("value,image", [
+    ("#112233", False), ("red", False), ("rgb(1, 2, 3)", False),
+    ("bg.png", True), ("BG.JPG", True), ("x.webp", True), ("x.svg", True), ("x.gif", True),
+    ("x.jpeg", True), ("img/bg", True),
+])
+def test_background_image_or_colour(value, image):
+    from annai.models import is_image_background
+    assert is_image_background(value) is image
+
+
+@pytest.mark.parametrize("card,match", [
+    ({"html": "p.html", "card": "T"}, r"intro: 'html' cannot be combined with 'card' or 'subtitle'"),
+    ({"html": "p.html", "subtitle": "S"}, r"intro: 'html' cannot be combined with 'card' or 'subtitle'"),
+    ({"subtitle": "S"}, r"intro: needs either 'card' or 'html'"),
+    ({"card": "T", "hold": 0}, r"intro: key 'hold': "),
+    ({"card": "T", "hold": "abc"}, r"intro: key 'hold': "),
+    ({"card": "T", "bogus": 1}, r"intro: unknown key 'bogus'"),
+    ({"card": "T", "accent": "red;}"}, r"intro: key 'accent': invalid colour 'red;}'"),
+    ({"card": "T", "text_color": "url(x)"}, r"intro: key 'text_color': invalid colour 'url\(x\)'"),
+    ({"card": "T", "background": "#12;}"}, r"intro: key 'background': invalid colour"),
+    ({"card": "T", "font": "a;}</style>"}, r"intro: key 'font': invalid font"),
+    ({"card": "T", "logo": True}, r"intro: key 'logo': must be a path or false"),
+    ({"card": "T", "logo": "nope.svg"}, r"intro: key 'logo': file not found: .*nope\.svg"),
+    ({"card": "T", "background": "nope.png"}, r"intro: key 'background': file not found: .*nope\.png"),
+    ({"html": "nope.html"}, r"intro: key 'html': file not found: .*nope\.html"),
+    ("just text", r"intro: must be a mapping"),
+])
+def test_bad_card_rejected(tmp_path, card, match):
+    (tmp_path / "p.html").write_text("x")
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(styled(tmp_path, intro=card))
+
+
+def test_bad_outro_names_outro(tmp_path):
+    with pytest.raises(ScenarioError, match=r"outro: key 'accent': invalid colour"):
+        load_scenario(styled(tmp_path, outro={"card": "T", "accent": "x;y"}))
+
+
+@pytest.mark.parametrize("style,match", [
+    ({"bogus": 1}, r"unknown key 'style\.bogus'"),
+    ({"logo": "nope.svg"}, r"style: key 'logo': file not found: .*nope\.svg"),
+    ({"logo": True}, r"style: key 'logo': must be a path or false"),
+    ({"card_template": "nope.html"}, r"style: key 'card_template': file not found: .*nope\.html"),
+    ({"accent": "red;}"}, r"style: key 'accent': invalid colour 'red;}'"),
+    ({"caption_font": "a;}"}, r"style: key 'caption_font': invalid font"),
+    ("red", r"'style' must be a mapping"),
+])
+def test_bad_scenario_style_rejected(tmp_path, style, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(styled(tmp_path, style=style))
+
+
+def test_bad_site_style_rejected(tmp_path):
+    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'accent': invalid colour"):
+        load_scenario(styled(tmp_path, {"accent": "url(x)"}))
+    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'logo': file not found"):
+        load_scenario(styled(tmp_path, {"logo": "missing.svg"}))
+
+
+def test_card_template_unknown_placeholder_rejected(tmp_path):
+    (tmp_path / "t.html").write_text("<h1>{{title}}</h1>{{nope}}")
+    with pytest.raises(ScenarioError, match=r"style: key 'card_template': unknown placeholder '\{\{nope\}\}'"):
+        load_scenario(styled(tmp_path, style={"card_template": "t.html"}))
+
+
+def test_card_template_all_placeholders_accepted(tmp_path):
+    names = "title subtitle accent background text_color font logo width height".split()
+    (tmp_path / "t.html").write_text("".join(f"{{{{{n}}}}}" for n in names))
+    assert load_scenario(styled(tmp_path, style={"card_template": "t.html"})).style.card_template

@@ -10,9 +10,9 @@ from annai.cache import clip_path, recorded, status, timeline_path
 from annai.compose import (
     CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
 )
-from annai.models import Scenario
+from annai.models import Card, Scenario, effective_style
 from annai.render import (
-    RenderError, RenderJob, caption_html, data_uri, render_all, render_card, render_dir, still_html,
+    RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
 )
 from annai.timeline import load_timeline
 
@@ -56,20 +56,25 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         warnings.warn(msg, stacklevel=2)
 
     viewport = sc.viewport
+    style = effective_style(sc)
     blur = (*sc.site.blur, *sc.blur)
     jobs: dict[tuple, RenderJob] = {}
 
     def caption_job(text: str) -> RenderJob:
         return jobs.setdefault(("caption", text, viewport), RenderJob(
-            html=caption_html(text, sc.site.style, viewport), file=None,
+            html=caption_html(text, style, viewport), file=None,
             viewport=viewport, element="#wrap", transparent=True))
 
-    def card_job(name: str) -> RenderJob:
-        logo = sc.site.style.logo
-        card = sc.intro if name == "_intro" else sc.outro
-        return jobs.setdefault(("card", name), RenderJob(
-            html=render_card(card, sc.site.style, viewport, data_uri(logo) if logo else None),
-            file=None, viewport=viewport, element=None, transparent=False))
+    def card_job(card: Card) -> RenderJob:
+        if card.html is not None:
+            # Rendered as is, like an HTML still (but no blur). The cache key hashes this
+            # file's bytes only: assets it loads by relative URL are not tracked.
+            return RenderJob(html=None, file=card.html, viewport=viewport, element=None,
+                             transparent=False)
+        # The HTML embeds every input (accent, colours, font, background image and logo as
+        # data URIs, the template's text), so RenderJob.key changes whenever the card would.
+        return RenderJob(html=render_card(card, card_look(sc, card), viewport), file=None,
+                         viewport=viewport, element=None, transparent=False)
 
     def still_job(still: Path) -> RenderJob | None:
         suffix = still.suffix.lower()
@@ -84,7 +89,9 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     plans = []  # (name, kind, data)
     for name in states:
         if name in ("_intro", "_outro"):
-            plans.append((name, "card", card_job(name)))
+            card = sc.intro if name == "_intro" else sc.outro
+            job = jobs[("card", name)] = card_job(card)
+            plans.append((name, "card", (job, card.hold or CARD_HOLD)))
         elif recorded(sc, name):
             tl = load_timeline(timeline_path(sc, name))
             if tl is None:  # status() checked this; the file changed since
@@ -109,11 +116,12 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
         for name, kind, data in plans:
             if kind == "card":
-                clips.append(image_clip(pngs[data], CARD_HOLD, [], viewport))
+                job, hold = data
+                clips.append(image_clip(pngs[job], hold, [], viewport))
             elif kind == "video":
                 tl, spans = data
                 captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
-                clips.append(scene_clip(clip_path(sc, name), tl, captions, sc.site.style))
+                clips.append(scene_clip(clip_path(sc, name), tl, captions, style))
             else:
                 scene, hold, job = data
                 captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []

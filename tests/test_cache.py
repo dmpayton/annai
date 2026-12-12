@@ -93,9 +93,10 @@ def test_fingerprint_cards(tmp_path):
     assert fingerprint(make("Other"), "_outro") == fingerprint(make(), "_outro")
     logo.write_text("<svg id='2'/>")
     assert fingerprint(make(), "_intro") != base
-    edited = fingerprint(make(), "_intro")
-    logo.unlink()
-    assert fingerprint(make(), "_intro") != edited  # missing logo must not crash
+    sc = make()
+    edited = fingerprint(sc, "_intro")
+    logo.unlink()  # after load: loading now rejects a missing logo
+    assert fingerprint(sc, "_intro") != edited  # missing logo must not crash
 
 
 def test_sidecar_roundtrip(tmp_path):
@@ -165,10 +166,12 @@ def test_fingerprint_independent_of_project_location(tmp_path):
         (first / name).write_text("x\n")
     (first / "sites" / "auth.py").write_text("y\n")
     (first / "sites" / "logo.svg").write_text("<svg/>")
-    a = build(first, scenes, site=site, intro={"card": "T"})
+    (first / "bg.png").write_bytes(b"png")
+    intro = {"card": "T", "background": "bg.png"}
+    a = build(first, scenes, site=site, intro=intro)
     second = tmp_path / "two" / "deeper"
     shutil.copytree(first, second)
-    b = build(second, scenes, site=site, intro={"card": "T"})
+    b = build(second, scenes, site=site, intro=intro)
     for name in ("a", "_intro"):
         assert fingerprint(a, name) == fingerprint(b, name)
 
