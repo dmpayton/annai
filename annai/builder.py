@@ -92,33 +92,34 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                              transparent=False, blur=blur)
         return None  # a raster image: fitted at composite time
 
-    plans = []  # (name, kind, data)
-    for name in states:
-        if name in ("_intro", "_outro"):
-            card = sc.intro if name == "_intro" else sc.outro
-            job = jobs[("card", name)] = card_job(card)
-            plans.append((name, "card", (job, card.hold or CARD_HOLD)))
-        elif recorded(sc, name):
-            tl = load_timeline(timeline_path(sc, name))
-            if tl is None:  # status() checked this; the file changed since
-                raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
-            spans = caption_spans(tl, sc.scenes[name])
-            for _, _, text in spans:
-                caption_job(text)
-            plans.append((name, "video", (tl, spans)))
-        else:
-            scene = sc.scenes[name]
-            hold = scene.hold if scene.hold is not None else DEFAULT_HOLD
-            job = still_job(scene.still)
-            if job is not None:
-                jobs[("still", name)] = job
-            if scene.caption:
-                caption_job(scene.caption)
-            plans.append((name, "still", (scene, hold, job)))
-
     out = output_path(sc)
     clips = []
     try:
+        # Planning reads files (timelines, stills, card templates, logos) that may have
+        # changed since load, so it sits inside the try: any failure is a BuildError.
+        plans = []  # (name, kind, data)
+        for name in states:
+            if name in ("_intro", "_outro"):
+                card = sc.intro if name == "_intro" else sc.outro
+                job = jobs[("card", name)] = card_job(card)
+                plans.append((name, "card", (job, card.hold or CARD_HOLD)))
+            elif recorded(sc, name):
+                tl = load_timeline(timeline_path(sc, name))
+                if tl is None:  # status() checked this; the file changed since
+                    raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+                spans = caption_spans(tl, sc.scenes[name])
+                for _, _, text in spans:
+                    caption_job(text)
+                plans.append((name, "video", (tl, spans)))
+            else:
+                scene = sc.scenes[name]
+                hold = scene.hold if scene.hold is not None else DEFAULT_HOLD
+                job = still_job(scene.still)
+                if job is not None:
+                    jobs[("still", name)] = job
+                if scene.caption:
+                    caption_job(scene.caption)
+                plans.append((name, "still", (scene, hold, job)))
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
         for name, kind, data in plans:
             if kind == "card":

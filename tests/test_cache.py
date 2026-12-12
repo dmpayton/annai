@@ -13,6 +13,16 @@ from annai.models import load_scenario
 from annai.timeline import Timeline, save_timeline
 
 
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
 def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text(site)
@@ -20,6 +30,7 @@ def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
         "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
+    touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
@@ -158,7 +169,9 @@ def test_record_fingerprint_tracks_auth_hook(tmp_path):
 
 def test_compose_fingerprint_tracks_still_bytes_hold_and_missing_file(tmp_path):
     scenes = {"a": {"still": "x.png"}}
-    missing = compose_fingerprint(build(tmp_path, scenes), "a")
+    sc = build(tmp_path, scenes)
+    (tmp_path / "x.png").unlink()  # removed after load
+    missing = compose_fingerprint(sc, "a")
     (tmp_path / "x.png").write_bytes(b"1")
     present = compose_fingerprint(build(tmp_path, scenes), "a")
     assert present != missing

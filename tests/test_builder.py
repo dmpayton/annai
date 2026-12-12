@@ -24,6 +24,16 @@ from annai.timeline import Timeline, save_timeline
 VP = (64, 48)
 
 
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
 def make(tmp_path, scenes=None, **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
@@ -31,6 +41,7 @@ def make(tmp_path, scenes=None, **extra):
         "a": {"steps": [{"go": "/a"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
+    touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
     return load_scenario(path)
@@ -533,3 +544,26 @@ def test_build_scenario_style_logo_false_hides_site_logo(tmp_path, fakes, stills
 
     assert '<img class="logo"' in card_html()
     assert '<img class="logo"' not in card_html(style={"logo": False})
+
+
+# --- final review: planning errors are BuildErrors; clip size must match viewport ---
+
+
+def test_build_still_gone_after_load_is_build_error(tmp_path, fakes, stills):
+    (tmp_path / "pic.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    sc = make(tmp_path, {"s": {"still": "pic.svg"}})
+    (tmp_path / "pic.svg").unlink()  # removed between load and build
+    with pytest.raises(BuildError, match=r"^cannot build t\.mp4: FileNotFoundError"):
+        build(sc)
+
+
+def test_build_card_render_error_while_planning_is_build_error(tmp_path, monkeypatch, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, intro={"card": "Hi"})
+    record(sc, "a")
+
+    def boom(*args, **kw):
+        raise render.RenderError("cannot read card template")
+
+    monkeypatch.setattr(builder, "render_card", boom)
+    with pytest.raises(BuildError, match="^cannot read card template$"):
+        build(sc)

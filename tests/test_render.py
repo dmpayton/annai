@@ -103,6 +103,7 @@ def scenario(tmp_path, site_style=None, style=None, **cards):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text(
         yaml.safe_dump({"base_url": "http://x", "style": site_style or {}}))
+    (tmp_path / "a.png").touch()
     data = {"site": "demo", "scenes": {"s": {"still": "a.png"}}, **cards}
     if style is not None:
         data["style"] = style

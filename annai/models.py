@@ -462,6 +462,12 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         hold = None if raw.get("hold") is None else parse_duration(raw["hold"])
     except ValueError as exc:
         raise ScenarioError(f"scene {name!r}: key 'hold': {exc}") from None
+    still = None
+    if raw.get("still"):
+        try:
+            still = _existing(raw["still"], root, "still")
+        except ScenarioError as exc:
+            raise ScenarioError(f"scene {name!r}: {exc}") from None
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -473,7 +479,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             start=raw.get("start"),
             setup=_resolve(raw.get("setup"), root),
             steps=steps,
-            still=_resolve(raw.get("still"), root),
+            still=still,
             caption=caption,
             hold=hold,
         )

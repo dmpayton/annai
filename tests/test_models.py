@@ -9,7 +9,18 @@ from annai.models import Locator, ScenarioError, load_scenario
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+
+def touch_stills(root, scenes):
+    """Stills must exist at load: create an empty placeholder for any that does not."""
+    for raw in (scenes or {}).values():
+        if isinstance(raw, dict) and isinstance(raw.get("still"), str):
+            path = root / raw["still"]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
 def make_scenario(tmp_path, scenes, **extra):
+    touch_stills(tmp_path, scenes)
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     path = tmp_path / "t.yaml"
@@ -451,3 +462,13 @@ def test_card_template_placeholders_allow_inner_spaces(tmp_path):
     (tmp_path / "bad.html").write_text("{{ title }}{{  nope }}")
     with pytest.raises(ScenarioError, match=r"unknown placeholder '\{\{nope\}\}'"):
         load_scenario(styled(tmp_path, style={"card_template": "bad.html"}))
+
+
+# --- final review: still file checked at load, still hold > 0 -------------------
+
+
+def test_missing_still_is_load_error_naming_key(tmp_path):
+    path = make_scenario(tmp_path, {"x": {"still": "nope.svg"}})
+    (tmp_path / "nope.svg").unlink()
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'still': file not found: .*nope\.svg"):
+        load_scenario(path)

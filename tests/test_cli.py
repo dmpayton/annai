@@ -247,3 +247,12 @@ def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):
 def test_build_max_size_inf_exits_2(tmp_path):
     result = runner.invoke(cli.app, ["build", str(scenario(tmp_path)), "--max-size", "infM"])
     assert result.exit_code == 2
+
+
+def test_missing_still_exits_2_naming_key(tmp_path):
+    path = scenario(tmp_path)
+    (path.parent / "emails" / "reminder.html").unlink()
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 2
+    assert "scene 'email': key 'still': file not found" in result.output
+    assert "Traceback" not in result.output
