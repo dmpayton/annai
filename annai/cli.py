@@ -67,6 +67,9 @@ def record(
         except (RecordError, ScenarioError) as exc:
             failed = True
             typer.echo(f"✗ {name} {exc}")
+        except Exception as exc:
+            failed = True
+            typer.echo(f"✗ {name} {type(exc).__name__}: {exc}")
         else:
             typer.echo(f"✓ {name} {time.monotonic() - started:.1f}s")
     if failed:

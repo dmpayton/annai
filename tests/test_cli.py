@@ -135,3 +135,18 @@ def test_scenario_error_during_record_is_per_scene(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "✗ overview hook file x.py not found" in result.output
     assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+
+
+def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
+    called = []
+
+    def fake(sc, name):
+        called.append(name)
+        if name == "overview":
+            raise KeyError("oops")
+
+    monkeypatch.setattr(cli, "record_scene", fake)
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert result.exit_code == 1
+    assert "✗ overview KeyError: 'oops'" in result.output
+    assert called == ["_intro", "overview", "calendar", "email", "_outro"]

@@ -10,13 +10,13 @@ file and optional Python hooks.
 ## Install
 
 ```sh
-uv tool install .          # or run without installing: uvx annai ...
+uv tool install .          # or run without installing: uvx --from . annai ...
 playwright install chromium
 ```
 
 Instead of `playwright install chromium` you can point annai at an existing
 Chromium with the `ANNAI_CHROMIUM` environment variable or the site setting
-`browser.executable`. `ffmpeg` and `ffprobe` must be on `PATH`.
+`browser.executable` (the site setting wins if both are set). `ffmpeg` and `ffprobe` must be on `PATH`.
 
 ## Quick start
 
@@ -151,7 +151,7 @@ base_url: http://localhost:8000
 auth:
   hook: ./auth.py            # optional
 browser:
-  executable: /path/to/chrome   # optional (ANNAI_CHROMIUM also works)
+  executable: /path/to/chrome   # optional (takes precedence over ANNAI_CHROMIUM)
 style:
   caption_font: Inter
   accent: "#3b5bdb"
@@ -178,7 +178,7 @@ Hooks are Python files loaded by path.
 - `ctx.go(path)`, `ctx.click(loc)`, `ctx.move(loc)` (glide the cursor to an element and return it)
 - `ctx.drag(src, dst, within)`, `ctx.highlight(loc)`, `ctx.scroll(px)`
 - `ctx.caption(text)`, `ctx.hold(seconds)`
-- `ctx.resolve(loc)` a Playwright locator from a locator mapping, bare CSS string or Playwright locator
+- `ctx.resolve(loc)` returns a Playwright locator. Every `loc` argument above (`click`, `move`, `drag`, `highlight`, `resolve`) accepts a CSS string, a `annai.models.Locator` (e.g. `Locator(role="button", name="Save")`), or a Playwright locator such as `page.get_by_text("x")`. Plain dicts are not accepted.
 
 Use `ctx.click` and `ctx.move` rather than raw `page.click` so the on-screen
 cursor moves.
