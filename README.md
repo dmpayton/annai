@@ -298,20 +298,25 @@ There are two fingerprints per recorded scene:
 
 - the record fingerprint covers what is filmed: the scene's steps (without
   their captions), `hold`s, viewport, `blur`, base URL, and the contents of its
-  `setup`, `run` and auth hook files. It is stored in the sidecar.
+  `setup`, `run` and auth hook files. It is stored in the sidecar, with an id
+  for the take (each recording gets a new one).
 - the compose fingerprint covers what the build draws: caption text, the
   style (caption font, accent), a card's text, style and files, a still's file, hold and
-  caption, and the built-in page templates. It is stored in the manifest.
+  caption, and the built-in page templates. It is stored in the manifest, with
+  the record fingerprint and take of each clip the build used.
 
 `status` compares both:
 
 - `ok`: the clip matches and the mp4 was built from it with the current captions
   and style
 - `rebuild`: a caption, card, still or style changed, or there is no mp4 yet;
-  run `annai build`, no re-record needed. Also shown for every scene when scenes
-  are added, removed or reordered (the video must change)
+  run `annai build`, no re-record needed. Also shown after a re-record (a new
+  take), and for every scene when scenes are added, removed or reordered (the
+  video must change)
 - `stale`: the filmed inputs changed (steps, `blur`, hooks, a step or scene
   `hold` on a recorded scene); re-record. `build` warns and still uses the old clip
+  (`--strict` fails instead), except after a `viewport` change: a clip of another
+  size always fails the build, since it cannot be joined with the rest
 - `missing`: no clip yet, or a clip recorded by an older annai (no timeline);
   run `annai record`
 
@@ -321,14 +326,15 @@ or `stale`.
 
 Changes to the app being recorded (its own pages, scripts and styles) do not
 change a scene's status; only the scenario, the site file and the hook, still and
-logo files it references do (filmed inputs make a scene stale, the rest rebuild). Re-record by name after changing the app.
+logo files it references do (filmed inputs make a scene stale, the rest rebuild). Re-record by name after changing the app; the new take shows `rebuild` until the next build.
 
 Rendered captions, cards and stills are cached as PNGs in
 `clips/<scenario>/render/`, keyed by a hash of their content, so a rebuild with
 unchanged captions does not start Chromium. A successful build removes the PNGs it
 did not use. A failed scene keeps its previous
-good clip and writes `clips/<scenario>/<scene>.fail.png`. The build trims each
-clip to its first visible frame and fades scenes in and out itself.
+good clip and writes `clips/<scenario>/<scene>.fail.png`. The build trims off
+setup and the page load before each scene starts, and fades scenes in and out
+itself.
 
 ## Limitations
 
