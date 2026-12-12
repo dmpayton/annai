@@ -104,7 +104,7 @@ you can run annai from anywhere. `clips/` and `out/` are created next to it.
 title: Getting started
 site: demo                    # loads sites/demo.yaml next to this file
 viewport: 1920x1080           # default; width and height must be even
-blur: [".api-key"]            # CSS selectors blurred in every scene (optional)
+blur: [".api-key"]            # CSS selectors blurred on recorded pages and HTML/SVG stills (optional)
 style: { accent: "#e8590c" }  # overrides the site's style (optional, see Cards and style)
 
 intro: { card: "Getting started", subtitle: "A two-minute tour" }
@@ -244,10 +244,11 @@ style:
   accent: "#3b5bdb"
   logo: ./logo.svg
   card_template: ./card.html
-blur: [".api-key"]           # selectors blurred in every scene
+blur: [".api-key"]           # selectors blurred on recorded pages and HTML/SVG stills
 ```
 
-`blur:` may be set on the site, the scenario, or both. The scenario's `style:`
+`blur:` applies to recorded pages and HTML/SVG stills; cards (including `html:`
+cards) and raster stills are not blurred. It may be set on the site, the scenario, or both. The scenario's `style:`
 overrides the site's key by key.
 
 ## Hooks
@@ -289,7 +290,8 @@ loaded, so an `import` inside `setup()`/`step()`/`cookies()` will fail.
 
 `record` films each scene clean (nothing is drawn in the page) and writes, in
 `clips/<scenario>/`: `<scene>.webm`, a `<scene>.timeline.json` (times of steps,
-cursor positions, clicks, highlight boxes and caption changes), and a
+cursor positions, clicks, highlight boxes and hook captions from `ctx.caption`; scenario
+`caption:` text is read from the scenario at build time), and a
 `<scene>.json` sidecar. `build` composites the overlay from the timeline and
 writes `out/<scenario>.mp4` and `out/<scenario>.json`, a manifest of what that
 video was made of.
@@ -301,8 +303,9 @@ There are two fingerprints per recorded scene:
   `setup`, `run` and auth hook files. It is stored in the sidecar, with an id
   for the take (each recording gets a new one).
 - the compose fingerprint covers what the build draws: caption text, the
-  style (caption font, accent), a card's text, style and files, a still's file, hold and
-  caption, and the built-in page templates. It is stored in the manifest, with
+  style (caption font, accent), a card's text, style and files (logo, background image,
+  `html:` card file, card template), a still's file, hold and caption (and `blur`, for
+  HTML/SVG stills), and the built-in page templates. It is stored in the manifest, with
   the record fingerprint and take of each clip the build used.
 
 `status` compares both:
