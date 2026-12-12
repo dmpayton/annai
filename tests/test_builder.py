@@ -92,8 +92,9 @@ def test_build_stale_strict_raises(tmp_path):
 
 
 class FakeClip:
-    def __init__(self, duration):
+    def __init__(self, duration, size=VP):
         self.duration = duration
+        self.size = size
 
     def close(self):
         pass
@@ -110,7 +111,7 @@ def fakes(monkeypatch):
         return {j: cache / "x.png" for j in jobs}
 
     def fake_scene_clip(video, tl, captions, style):
-        return FakeClip(tl.end - tl.start)
+        return FakeClip(tl.end - tl.start, tl.viewport)
 
     def fake_write(clips, out, *, bitrate):
         calls["write"].append((clips, out, bitrate))
@@ -567,3 +568,29 @@ def test_build_card_render_error_while_planning_is_build_error(tmp_path, monkeyp
     monkeypatch.setattr(builder, "render_card", boom)
     with pytest.raises(BuildError, match="^cannot read card template$"):
         build(sc)
+
+
+def test_build_clip_recorded_at_other_viewport_fails_even_when_not_strict(tmp_path, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    resized = make(tmp_path, viewport="32x24")  # both scenes now stale, clips still 64x48
+    with pytest.warns(UserWarning, match="stale"), pytest.raises(
+            BuildError, match=r"^scenes recorded at another size than the scenario viewport "
+                              r"32x24: a \(64x48\), b \(64x48\)\. Re-record them: "
+                              r"annai record t\.yaml a b$"):
+        build(resized)
+    assert fakes["write"] == [] and fakes["render"] == 0
+    assert read_manifest(resized) is None
+
+
+def test_build_clip_frame_size_differs_from_viewport_fails(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    monkeypatch.setattr(builder, "scene_clip",
+                        lambda video, tl, captions, style: FakeClip(1.0, (32, 24)))
+    with pytest.raises(BuildError, match=r"scene a: clip frames are 32x24, scenario viewport is "
+                                         r"64x48\. Re-record it: annai record t\.yaml a$"):
+        build(sc)
+    assert fakes["write"] == []

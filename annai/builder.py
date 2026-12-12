@@ -41,6 +41,10 @@ def parse_size(value: str) -> int:
     return size
 
 
+def _size(wh) -> str:
+    return f"{wh[0]}x{wh[1]}"
+
+
 def video_bitrate(max_bytes: int, duration: float) -> int:
     return math.floor(max_bytes * 8 * 0.95 / duration)
 
@@ -98,6 +102,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         # Planning reads files (timelines, stills, card templates, logos) that may have
         # changed since load, so it sits inside the try: any failure is a BuildError.
         plans = []  # (name, kind, data)
+        resized = []  # recorded scenes whose timeline viewport is not the scenario's
         for name in states:
             if name in ("_intro", "_outro"):
                 card = sc.intro if name == "_intro" else sc.outro
@@ -107,6 +112,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 tl = load_timeline(timeline_path(sc, name))
                 if tl is None:  # status() checked this; the file changed since
                     raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+                if tuple(tl.viewport) != tuple(viewport):
+                    resized.append((name, tl.viewport))
                 spans = caption_spans(tl, sc.scenes[name])
                 for _, _, text in spans:
                     caption_job(text)
@@ -120,6 +127,15 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 if scene.caption:
                     caption_job(scene.caption)
                 plans.append((name, "still", (scene, hold, job)))
+        if resized:
+            # Even when not --strict: frames of another size cannot be concatenated (the
+            # writer would produce a short, garbled mp4), and resizing would misplace the
+            # overlay drawn from timeline coordinates.
+            found = ", ".join(f"{n} ({_size(vp)})" for n, vp in resized)
+            raise BuildError(
+                f"scenes recorded at another size than the scenario viewport {_size(viewport)}: "
+                f"{found}. Re-record them: annai record {sc.path.name} "
+                f"{' '.join(n for n, _ in resized)}")
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
         for name, kind, data in plans:
             if kind == "card":
@@ -128,7 +144,12 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             elif kind == "video":
                 tl, spans = data
                 captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
-                clips.append(scene_clip(clip_path(sc, name), tl, captions, style))
+                clip = scene_clip(clip_path(sc, name), tl, captions, style)
+                clips.append(clip)
+                if tuple(clip.size) != tuple(viewport):
+                    raise BuildError(
+                        f"scene {name}: clip frames are {_size(clip.size)}, scenario viewport is "
+                        f"{_size(viewport)}. Re-record it: annai record {sc.path.name} {name}")
             else:
                 scene, hold, job = data
                 captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []

@@ -347,3 +347,13 @@ def test_scene_clip_closes_source_on_any_failure(monkeypatch):
         scene_clip("x.webm", Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[],
                                        cursor=[], clicks=[], highlights=[]), [], Style())
     assert closed == [True]
+
+
+def test_write_video_rejects_mixed_frame_sizes(tmp_path):
+    """Mixed sizes would reach one raw-video writer and give a short, garbled mp4."""
+    big = image_clip(np.zeros((48, 64, 3), np.uint8), 0.4, [], VP)
+    small = image_clip(np.zeros((24, 32, 3), np.uint8), 0.4, [], (32, 24))
+    out = tmp_path / "demo.mp4"
+    with pytest.raises(ValueError, match=r"frame sizes differ: 64x48 and 32x24"):
+        write_video([big, small], out, bitrate=None)
+    assert list(tmp_path.iterdir()) == []

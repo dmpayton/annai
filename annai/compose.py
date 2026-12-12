@@ -262,6 +262,9 @@ def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None) -> No
     tmp = out.parent / f".{out.stem}.part.mp4"
     final = None
     try:
+        sizes = list(dict.fromkeys(tuple(c.size) for c in clips))
+        if len(sizes) > 1:  # "chain" would feed them to one raw writer: a garbled mp4
+            raise ValueError("frame sizes differ: " + " and ".join(f"{w}x{h}" for w, h in sizes))
         final = concatenate_videoclips(clips, method="chain")
         final.write_videofile(
             str(tmp), fps=FPS, codec="libx264", audio=False, preset="medium",
