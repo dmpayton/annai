@@ -1,0 +1,136 @@
+"""Per-scene timeline: what the build overlays on a clip, and when."""
+
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from pydantic import BaseModel, ValidationError
+
+TIMELINE_VERSION = 1
+
+Box = tuple[float, float, float, float]
+
+
+class Highlight(BaseModel):
+    boxes: list[tuple[float, float, float, float, float]]  # [t, x, y, w, h]
+    until: float
+
+
+class Timeline(BaseModel):
+    version: int = TIMELINE_VERSION
+    viewport: tuple[int, int]
+    start: float
+    end: float
+    steps: list[tuple[int, float]]
+    captions: list[tuple[float, str]]
+    cursor: list[tuple[float, float, float]]
+    clicks: list[tuple[float, float, float]]
+    highlights: list[Highlight]
+
+
+def save_timeline(tl: Timeline, path: Path) -> None:
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.part")
+    tmp.write_text(tl.model_dump_json(indent=2))
+    os.replace(tmp, path)
+
+
+def load_timeline(path: Path) -> Timeline | None:
+    try:
+        tl = Timeline.model_validate_json(Path(path).read_text())
+    except (OSError, ValueError, ValidationError):
+        return None
+    return tl if tl.version == TIMELINE_VERSION else None
+
+
+class TimelineLog:
+    def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic):
+        self._viewport = viewport
+        self._clock = clock
+        self._t0 = 0.0
+        self._start: float | None = None
+        self._end: float | None = None
+        self._steps: list[tuple[int, float]] = []
+        self._captions: list[tuple[float, str]] = []
+        self._cursor: list[tuple[float, float, float]] = []
+        self._clicks: list[tuple[float, float, float]] = []
+        self._rings: list[dict] = []  # {"boxes": [...], "until": float | None}
+        self.in_setup = False
+
+    def begin(self) -> None:
+        self._t0 = self._clock()
+
+    def now(self) -> float:
+        return round(self._clock() - self._t0, 3)
+
+    @property
+    def started(self) -> bool:
+        return self._start is not None
+
+    def mark_start(self) -> None:
+        if self._start is None:
+            self._start = self.now()
+
+    def mark_end(self) -> None:
+        t = self.now()
+        self._end = t
+        self._close_ring(t)
+
+    def step(self, index: int) -> None:
+        self._steps.append((index, self.now()))
+
+    def caption(self, text: str) -> None:
+        if self.in_setup:
+            return
+        self._captions.append((self.now(), text))
+
+    def pointer(self, x: float, y: float) -> None:
+        self._cursor.append((self.now(), x, y))
+
+    def click(self, x: float, y: float) -> None:
+        self._clicks.append((self.now(), x, y))
+
+    @property
+    def highlight_open(self) -> bool:
+        return bool(self._rings) and self._rings[-1]["until"] is None
+
+    def _close_ring(self, t: float) -> None:
+        if self.highlight_open:
+            self._rings[-1]["until"] = t
+
+    def highlight_begin(self, box: Box) -> None:
+        if self.in_setup:
+            return
+        t = self.now()
+        self._close_ring(t)
+        self._rings.append({"boxes": [(t, *box)], "until": None})
+
+    def highlight_sample(self, box: Box) -> None:
+        if self.in_setup or not self.highlight_open:
+            return
+        self._rings[-1]["boxes"].append((self.now(), *box))
+
+    def highlight_end(self) -> None:
+        self._close_ring(self.now())
+
+    def result(self) -> Timeline:
+        now = self.now()
+        end = self._end if self._end is not None else now
+        r = lambda v: round(v, 3)  # noqa: E731
+        return Timeline(
+            viewport=self._viewport,
+            start=0.0 if self._start is None else self._start,
+            end=end,
+            steps=[(i, r(t)) for i, t in self._steps],
+            captions=[(r(t), s) for t, s in self._captions],
+            cursor=[(r(t), r(x), r(y)) for t, x, y in self._cursor],
+            clicks=[(r(t), r(x), r(y)) for t, x, y in self._clicks],
+            highlights=[
+                Highlight(
+                    boxes=[tuple(r(v) for v in b) for b in ring["boxes"]],
+                    until=r(end if ring["until"] is None else ring["until"]),
+                )
+                for ring in self._rings
+            ],
+        )

@@ -1,0 +1,105 @@
+import json
+from itertools import chain, repeat
+
+from annai.timeline import Timeline, TimelineLog, load_timeline, save_timeline
+
+
+def make(*times):
+    it = chain(times, repeat(times[-1]))
+    return TimelineLog((1280, 720), clock=lambda: next(it))
+
+
+def test_step_and_rounding():
+    log = make(10.0, 10.5, 10.12345)
+    log.begin()
+    log.step(1)
+    log.pointer(1.0, 2.0)
+    tl = log.result()
+    assert tl.steps == [(1, 0.5)]
+    assert tl.cursor == [(0.123, 1.0, 2.0)]
+    assert tl.viewport == (1280, 720)
+
+
+def test_setup_drops_caption_and_highlight_keeps_pointer_click():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+    log.begin()
+    log.in_setup = True
+    log.caption("hidden")
+    log.highlight_begin((1, 2, 3, 4))
+    assert not log.highlight_open
+    log.pointer(5, 6)
+    log.click(5, 6)
+    log.in_setup = False
+    log.caption("shown")
+    tl = log.result()
+    assert tl.captions == [(3.0, "shown")]
+    assert len(tl.cursor) == 1 and len(tl.clicks) == 1
+    assert tl.highlights == []
+
+
+def test_highlight_begin_twice_closes_first():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+    log.begin()
+    log.highlight_begin((1, 1, 1, 1))  # t=1
+    log.highlight_sample((2, 2, 2, 2))  # t=2
+    log.highlight_begin((3, 3, 3, 3))  # t=3
+    assert log.highlight_open
+    log.highlight_end()  # t=4
+    assert not log.highlight_open
+    tl = log.result()
+    assert len(tl.highlights) == 2
+    assert tl.highlights[0].until == 3.0
+    assert tl.highlights[0].boxes == [(1.0, 1, 1, 1, 1), (2.0, 2, 2, 2, 2)]
+    assert tl.highlights[1].until == 4.0
+
+
+def test_mark_end_closes_open_ring():
+    log = make(0.0, 1.0, 9.0, 9.5)
+    log.begin()
+    log.highlight_begin((1, 2, 3, 4))
+    log.mark_end()
+    tl = log.result()
+    assert tl.end == 9.0
+    assert tl.highlights[0].until == 9.0
+    assert not log.highlight_open
+
+
+def test_mark_start_idempotent():
+    log = make(0.0, 1.0, 2.0, 3.0)
+    log.begin()
+    assert not log.started
+    log.mark_start()
+    log.mark_start()
+    assert log.started
+    assert log.result().start == 1.0
+
+
+def test_start_defaults_zero():
+    log = make(0.0, 1.0)
+    log.begin()
+    assert log.result().start == 0.0
+
+
+def test_roundtrip(tmp_path):
+    tl = Timeline(
+        viewport=(1280, 720), start=0.5, end=3.0, steps=[(1, 0.5)],
+        captions=[(1.0, "hi")], cursor=[(1.0, 2.0, 3.0)], clicks=[(1.5, 2.0, 3.0)],
+        highlights=[{"boxes": [(1.0, 1, 2, 3, 4)], "until": 2.0}],
+    )
+    p = tmp_path / "s.timeline.json"
+    save_timeline(tl, p)
+    assert not (tmp_path / ".s.timeline.json.part").exists()
+    assert load_timeline(p) == tl
+
+
+def test_load_invalid(tmp_path):
+    assert load_timeline(tmp_path / "nope.json") is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("garbage")
+    assert load_timeline(bad) is None
+    tl = Timeline(viewport=(1, 1), start=0, end=1, steps=[], captions=[], cursor=[], clicks=[], highlights=[])
+    v2 = tmp_path / "v2.json"
+    data = tl.model_dump(mode="json")
+    data["version"] = 2
+    v2.write_text(json.dumps(data))
+    assert load_timeline(v2) is None
