@@ -24,7 +24,7 @@ def _asset(name: str) -> str:
 
 def overlay_script(style: Style, blur: list[str]) -> str:
     """overlay.js with its config on the first line, for ``context.add_init_script``."""
-    config = {"caption_font": style.caption_font, "accent": style.accent, "blur": list(blur)}
+    config = {"caption_font": _font(style), "accent": _accent(style), "blur": list(blur)}
     # ensure_ascii escapes U+2028/2029; escaping "</" keeps it inert if ever inlined in HTML.
     line = json.dumps(config).replace("</", "<\\/")
     return f"window.__annai = {line};\n{_asset('overlay.js')}"

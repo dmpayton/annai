@@ -14,8 +14,8 @@
 
   const cfg = window.__annai || {};
   const ACCENT = cfg.accent || '#2563eb';
-  const FONT = (cfg.caption_font ? cfg.caption_font + ', ' : '') +
-    '"Inter", "Helvetica Neue", Arial, sans-serif';
+  // Python passes the sanitized, complete font stack (default appended).
+  const FONT = cfg.caption_font || '"Inter", "Helvetica Neue", Arial, sans-serif';
   const BLUR = Array.isArray(cfg.blur) ? cfg.blur : [];
   const FADE_MS = 400;
   const Z = 2147483647;

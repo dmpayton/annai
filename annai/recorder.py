@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Locator as PwLocator
 from playwright.sync_api import Page, sync_playwright
 
-from annai.cache import clip_dir, clip_path, fail_path, fingerprint, write_sidecar
+from annai.cache import clip_dir, clip_path, fail_path, fingerprint, sidecar_path, write_sidecar
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
@@ -80,6 +80,9 @@ class Ctx:
         self._started = started
         self._caption = ""
         self._origin: str | None = None
+        # While a scene's ``setup`` hook runs nothing is revealed: navigation
+        # there is not filmed and does not set ``trim_start``.
+        self._in_setup = False
 
     # -- primitives -------------------------------------------------------
     def resolve(self, locator: Locator | PwLocator | str) -> PwLocator:
@@ -106,7 +109,10 @@ class Ctx:
     def reveal(self) -> None:
         """Restore the current caption and fade in on the current document.
 
-        The first reveal marks ``trim_start``; build cuts everything before it."""
+        The first reveal marks ``trim_start``; build cuts everything before it.
+        Does nothing during ``setup``."""
+        if self._in_setup:
+            return
         if self.trim_start is None:
             self.trim_start = time.monotonic() - self._started
         self._origin = _origin(self.page.url)
@@ -121,7 +127,7 @@ class Ctx:
         per-origin: a document on a new origin starts black with no caption,
         however it got there (go, a clicked link, a redirect, a hook). Does
         nothing before the first reveal (setup is not filmed)."""
-        if self.trim_start is None:
+        if self.trim_start is None or self._in_setup:
             return
         self.page.wait_for_load_state("load")
         if _origin(self.page.url) != self._origin:
@@ -129,6 +135,8 @@ class Ctx:
 
     def go(self, path: Any) -> None:
         self.page.goto(self.url(path), wait_until="load")
+        if self._in_setup:
+            return
         if self.trim_start is None:
             self.reveal()
             self.hold(SETTLE)
@@ -223,9 +231,7 @@ class Ctx:
         elif verb == "wait_for":
             self.resolve(arg).wait_for(state="visible")
         elif verb == "screenshot":
-            name = re.sub(r"[^\w.-]", "_", str(arg))
-            path = clip_dir(self.scenario) / f"{self.scene}-{name}.png"
-            self.page.screenshot(path=str(path))
+            self.page.screenshot(path=str(_screenshot_path(self.scenario, self.scene, arg)))
         elif verb == "run":
             load_hook(arg, "step")(self.page, self)
         else:  # pragma: no cover - models.py rejects unknown verbs
@@ -233,6 +239,14 @@ class Ctx:
         self.sync_origin()
         self.hold(arg if verb == "hold" else step.hold)
         self.sync_origin()  # a navigation may have landed during the hold
+
+
+def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:
+    """``clips/<scenario>/<scene>-<name>.png``; a ``.png`` in ``name`` is not doubled."""
+    name = re.sub(r"[^\w.-]", "_", str(name))
+    if name.lower().endswith(".png"):
+        name = name[:-4]
+    return clip_dir(sc) / f"{scene}-{name}.png"
 
 
 def _executable(sc: Scenario) -> str | None:
@@ -267,7 +281,7 @@ def _phase(scene: str, index: int, label: str | None, fn, *args) -> None:
 
 def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
     page = ctx.page
-    if sc.site.auth_hook:
+    if sc.site.auth_hook and scene not in ("_intro", "_outro"):
         def auth():
             cookies = load_hook(sc.site.auth_hook, "cookies")(ctx)
             if cookies:
@@ -287,7 +301,16 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
     else:
         s: Scene = sc.scenes[scene]
         if s.setup:
-            _phase(scene, 0, "setup", lambda: load_hook(s.setup, "setup")(ctx))
+            def setup():
+                ctx._in_setup = True
+                try:
+                    load_hook(s.setup, "setup")(ctx)
+                finally:
+                    ctx._in_setup = False
+                # Nothing set during setup carries into the filmed scene.
+                ctx._caption = ""
+                _quietly(page.evaluate, "() => window.annai && window.annai.caption('')")
+            _phase(scene, 0, "setup", setup)
         if s.still:
             def show_still():
                 if s.still.suffix.lower() in (".html", ".htm"):
@@ -365,10 +388,14 @@ def _save_failure(page: Page | None, path: Path) -> None:
 
 
 def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str, duration: float) -> None:
-    """Swap the new clip in atomically, then write its sidecar."""
+    """Swap the new clip in atomically, then write its sidecar.
+
+    The old sidecar goes first, so a crash in between leaves the scene
+    ``missing`` rather than pairing the new clip with the old fingerprint."""
     part = target.with_name(f".{target.name}.part")
     try:
         shutil.move(str(video), part)
+        sidecar_path(sc, ctx.scene).unlink(missing_ok=True)
         os.replace(part, target)
     finally:
         part.unlink(missing_ok=True)

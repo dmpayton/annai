@@ -244,3 +244,39 @@ def test_highlight_scrolls_target_clear_of_caption_bar(tmp_path, base_url):
         {"run": "check.py"},
     ]}})
     record_scene(sc, "x")
+
+
+def test_setup_navigation_is_not_filmed(tmp_path, base_url, monkeypatch):
+    (tmp_path / "setup.py").write_text(
+        "def setup(ctx):\n"
+        "    ctx.go('/form.html')\n"
+        "    ctx.caption('setup caption')\n"
+        "    ctx.click('#card2')\n"
+        "    ctx.hold(1)\n")
+    (tmp_path / "check.py").write_text(check_overlay("Real", base_url))
+    revealed = []
+    original = recorder.Ctx.reveal
+
+    def spy(self):
+        revealed.append(self.page.url)
+        return original(self)
+    monkeypatch.setattr(recorder.Ctx, "reveal", spy)
+    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "setup": "setup.py", "steps": [
+        {"caption": "Real"}, {"run": "check.py"}]}})
+    record_scene(sc, "x")
+    assert read_sidecar(sc, "x")["trim_start"] >= 1.0
+    assert revealed[0] == base_url + "/index.html"
+
+
+def test_setup_caption_does_not_leak(tmp_path, base_url):
+    (tmp_path / "setup.py").write_text(
+        "def setup(ctx):\n"
+        "    ctx.go('/index.html')\n"
+        "    ctx.caption('setup caption')\n")
+    (tmp_path / "check.py").write_text(
+        "def step(page, ctx):\n"
+        "    t = page.evaluate(\"document.getElementById('annai-caption').textContent\")\n"
+        "    assert t == '', t\n")
+    sc = make(tmp_path, base_url, {"x": {"start": "/index.html", "setup": "setup.py",
+                                         "steps": [{"run": "check.py"}]}})
+    record_scene(sc, "x")

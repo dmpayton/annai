@@ -7,7 +7,7 @@ from functools import partial
 import pytest
 
 from annai.models import Card, Style
-from annai.overlay import overlay_script, render_card
+from annai.overlay import DEFAULT_ACCENT, DEFAULT_FONT, overlay_script, render_card
 
 VIEWPORT = (1280, 720)
 
@@ -70,20 +70,26 @@ def test_overlay_script_embeds_config_as_json():
     script = overlay_script(Style(caption_font='"Fira Sans"', accent="#123456"), blur)
     cfg = config_of(script)
     assert cfg["blur"] == blur
-    assert cfg["caption_font"] == '"Fira Sans"'
+    assert cfg["caption_font"] == f'"Fira Sans", {DEFAULT_FONT}'
     assert cfg["accent"] == "#123456"
 
 
 def test_overlay_script_defaults():
     cfg = config_of(overlay_script(Style(), []))
     assert cfg["blur"] == []
-    assert cfg["caption_font"] is None and cfg["accent"] is None
+    assert cfg["caption_font"] == DEFAULT_FONT and cfg["accent"] == DEFAULT_ACCENT
+
+
+def test_overlay_script_sanitizes_style():
+    cfg = config_of(overlay_script(Style(caption_font="a;}b", accent="red;}x{"), []))
+    assert cfg["caption_font"] == DEFAULT_FONT and cfg["accent"] == DEFAULT_ACCENT
 
 
 def test_overlay_script_cannot_break_out_of_config_line():
-    cfg = config_of(overlay_script(Style(caption_font="a b</script>"), ["x\ny"]))
-    assert cfg["caption_font"] == "a b</script>"
-    assert cfg["blur"] == ["x\ny"]
+    cfg = config_of(overlay_script(Style(caption_font="a b</script>"), ["x\ny", "</script>"]))
+    assert cfg["caption_font"] == DEFAULT_FONT
+    assert cfg["blur"] == ["x\ny", "</script>"]
+    assert "</script>" not in overlay_script(Style(), ["</script>"]).splitlines()[0]
 
 
 # --- browser -----------------------------------------------------------------

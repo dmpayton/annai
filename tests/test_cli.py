@@ -150,3 +150,16 @@ def test_unexpected_exception_is_per_scene(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "✗ overview KeyError: 'oops'" in result.output
     assert called == ["_intro", "overview", "calendar", "email", "_outro"]
+
+
+def test_failure_lines_go_to_stderr(tmp_path, monkeypatch):
+    def fake(sc, name):
+        if name == "calendar":
+            raise RecordError("calendar", 3, RuntimeError("boom"))
+
+    monkeypatch.setattr(cli, "record_scene", fake)
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert result.exit_code == 1
+    assert "✗ calendar" in result.stderr
+    assert "✗ calendar" not in result.stdout
+    assert "✓ overview" in result.stdout
