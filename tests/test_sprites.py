@@ -82,3 +82,9 @@ def test_ring_halo_alpha_and_corner_smooth():
     corner = arr[RING_MARGIN - RING_PAD : RING_MARGIN - RING_PAD + 10,
                  RING_MARGIN - RING_PAD : RING_MARGIN - RING_PAD + 10, 3]
     assert ((corner > 30) & (corner < 225)).sum() > 6
+
+
+def test_default_accent_is_single_sourced():
+    from annai import render, sprites
+    assert render.DEFAULT_ACCENT is sprites.DEFAULT_ACCENT
+    assert parse_color(None) == parse_color(sprites.DEFAULT_ACCENT)

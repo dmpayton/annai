@@ -17,9 +17,10 @@ RIPPLE_A0, RIPPLE_A1 = 0.9, 0.2
 RIPPLE_WIDTH = 3
 
 _SS = 4  # supersampling factor for the cursor
+DEFAULT_ACCENT = "#2563eb"  # also annai.render's default (it imports it from here)
 
 
-def parse_color(value: str | None, default: str = "#2563eb") -> tuple[int, int, int]:
+def parse_color(value: str | None, default: str = DEFAULT_ACCENT) -> tuple[int, int, int]:
     try:
         r, g, b = ImageColor.getrgb(value)[:3]  # type: ignore[arg-type]
         return (r, g, b)

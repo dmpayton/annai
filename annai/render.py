@@ -16,9 +16,9 @@ from annai.cache import clip_dir
 from annai.models import (
     PLACEHOLDER, Card, Scenario, Style, effective_style, is_image_background, is_safe_color, is_safe_font,
 )
+from annai.sprites import DEFAULT_ACCENT
 
 ASSETS = Path(__file__).parent / "assets"
-DEFAULT_ACCENT = "#2563eb"
 DEFAULT_FONT = '"Inter", "Helvetica Neue", Arial, sans-serif'
 CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
