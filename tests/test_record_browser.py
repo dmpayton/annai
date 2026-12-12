@@ -1,12 +1,14 @@
 import functools
 import json
-import subprocess
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import imageio_ffmpeg
+import numpy as np
 import pytest
 import yaml
+from PIL import Image
 
 from annai import recorder
 from annai.cache import (
@@ -74,11 +76,9 @@ def check_clean(origin, secret=False):
 
 
 def mean_luma(png):
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-f", "lavfi", f"movie={png},signalstats",
-         "-show_entries", "frame_tags=lavfi.signalstats.YAVG", "-of", "csv=p=0"],
-        capture_output=True, text=True, check=True)
-    return float(out.stdout.strip())
+    # Pillow, not a system ffprobe: annai needs no system ffmpeg, nor do its tests.
+    with Image.open(png) as im:
+        return float(np.asarray(im.convert("L")).mean())
 
 
 @pytest.fixture(autouse=True)
@@ -94,11 +94,10 @@ def make(tmp_path, base_url, scenes, site_extra="", **extra):
     return load_scenario(path)
 
 
-def probe_duration(path):
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets",
-         "-of", "json", str(path)], capture_output=True, text=True, check=True)
-    return int(json.loads(out.stdout)["streams"][0]["nb_read_packets"])
+def probe_frames(path):
+    """Decoded video frames, via the ffmpeg binary MoviePy bundles (imageio-ffmpeg)."""
+    frames, _ = imageio_ffmpeg.count_frames_and_secs(str(path))
+    return frames
 
 
 def test_two_step_scene_records_clip_and_sidecar(tmp_path, base_url):
@@ -109,7 +108,7 @@ def test_two_step_scene_records_clip_and_sidecar(tmp_path, base_url):
     out = record_scene(sc, "home")
     assert out == clip_path(sc, "home")
     assert out.stat().st_size > 0
-    assert probe_duration(out) > 0
+    assert probe_frames(out) > 0
     side = read_sidecar(sc, "home")
     assert side["record_fingerprint"] == record_fingerprint(sc, "home")
     assert not fail_path(sc, "home").exists()
