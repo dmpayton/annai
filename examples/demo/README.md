@@ -15,18 +15,32 @@ emails/reminder.html   still shown as its own scene
 
 ## Run it
 
-From the repository root:
+Install first (see the main README):
+
+```sh
+uv tool install . --with-executables-from playwright
+playwright install chromium
+```
+
+Then, from the repository root:
 
 ```sh
 python -m http.server 8765 -d examples/demo/site &   # serve the app
 annai record examples/demo/demo.yaml                 # all scenes -> examples/demo/clips/demo/
 annai status examples/demo/demo.yaml                 # ok / missing / stale per scene
 annai build  examples/demo/demo.yaml --max-size 10M  # -> examples/demo/out/demo.mp4
+kill %1                                              # stop the server
 ```
 
+`kill %1` stops the backgrounded server from the same shell; from another
+shell, `kill <PID>` with the PID printed when you started it (or `echo $!`
+right after starting it).
+
+If `annai` isn't installed, prefix the commands with `uv run` (e.g.
+`uv run annai record examples/demo/demo.yaml`, `uv run playwright install chromium`).
 Re-record a single scene with `annai record examples/demo/demo.yaml board`.
-If Chromium was not installed with `playwright install chromium`, point
-`ANNAI_CHROMIUM` at a Chromium/Chrome executable.
+Instead of `playwright install chromium` you can point `ANNAI_CHROMIUM` (or the
+site setting `browser.executable`) at an existing Chromium/Chrome executable.
 
 ## Notes on the app
 

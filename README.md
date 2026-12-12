@@ -10,9 +10,15 @@ file and optional Python hooks.
 ## Install
 
 ```sh
-uv tool install .          # or run without installing: uvx --from . annai ...
+uv tool install . --with-executables-from playwright   # puts both annai and playwright on PATH
 playwright install chromium
 ```
+
+Plain `uv tool install .` installs only `annai`; the `playwright` command
+stays inside the tool's environment. If you installed that way, run it from
+there: `"$(uv tool dir)/annai/bin/playwright" install chromium`. To run without
+installing, prefix commands with `uv run` from a checkout (e.g.
+`uv run annai record tour.yaml`, `uv run playwright install chromium`).
 
 Instead of `playwright install chromium` you can point annai at an existing
 Chromium with the `ANNAI_CHROMIUM` environment variable or the site setting
@@ -60,14 +66,15 @@ annai --version
 
 - `record`: scene names are checked first; an unknown name exits 2 and lists
   the valid ones. `_intro` and `_outro` are valid names. Prints `✓ name 12.3s`
-  or `✗ name <reason>` per scene, keeps going after a failure, and exits 1 if
-  any scene failed.
+  (stdout) or `✗ name <reason>` (stderr) per scene, keeps going after a
+  failure, and exits 1 if any scene failed.
 - `status`: one line per scene.
 - `build`: prints the output path. Missing scenes fail the build; stale scenes
   print `warning: ...` to stderr (or fail with `--strict`). `--max-size`
   (`500K`, `10M`, `1G`, or bytes) picks a video bitrate from the total duration.
 - A bad scenario or site file exits 2 with a message naming the scene, step and
-  key. Build errors exit 1.
+  key. Unknown keys (a typo like `blurr:`) are errors, in the scenario, its
+  scenes and steps, and the site file. Build errors exit 1.
 
 Relative paths in a scenario resolve against the scenario file's directory, so
 you can run annai from anywhere. `clips/` and `out/` are created next to it.
@@ -77,7 +84,7 @@ you can run annai from anywhere. `clips/` and `out/` are created next to it.
 ```yaml
 title: Getting started
 site: demo                    # loads sites/demo.yaml next to this file
-viewport: 1920x1080           # default
+viewport: 1920x1080           # default; width and height must be even
 blur: [".api-key"]            # CSS selectors blurred in every scene (optional)
 
 intro: { card: "Getting started", subtitle: "A two-minute tour" }
@@ -110,9 +117,11 @@ scenes:                       # order here is the build order
 ```
 
 Each scene is one clip recorded in a fresh browser context, so it must stand on
-its own. A scene has either `steps` or `still`, never both. `start:` is the
-first page loaded (relative to `base_url`); `setup:` runs before recording and
-is not filmed. `intro`/`outro` cards are recorded as scenes `_intro` and
+its own. Scene names use letters, digits, `_`, `.` and `-`, and must not start
+with `.` or `-`. A scene has either `steps` or `still`, never both. `start:` is
+the first page loaded (relative to `base_url`); `setup:` runs before it and is
+not filmed: pages the setup hook visits stay behind the black cover, any caption
+it sets is cleared, and the build trims the setup time off. `intro`/`outro` cards are recorded as scenes `_intro` and
 `_outro`; the build order is `_intro`, your scenes, `_outro`.
 
 Durations (`hold`) accept seconds as a number or strings like `3s`, `500ms`.
@@ -167,9 +176,9 @@ Hooks are Python files loaded by path.
 
 | Where | File defines | Runs |
 | --- | --- | --- |
-| scene `setup:` | `def setup(ctx)` | before recording, not filmed |
+| scene `setup:` | `def setup(ctx)` | before the scene starts, not filmed (trimmed off) |
 | step `run:` | `def step(page, ctx)` | during recording, as a step |
-| site `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene; the returned Playwright cookie dicts are added to the context. No hook, no cookies |
+| site `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene (not the `_intro`/`_outro` cards); the returned Playwright cookie dicts are added to the context. No hook, no cookies |
 
 `ctx` gives hooks the same helpers the verbs use:
 
@@ -182,6 +191,10 @@ Hooks are Python files loaded by path.
 
 Use `ctx.click` and `ctx.move` rather than raw `page.click` so the on-screen
 cursor moves.
+
+A hook may import sibling modules from its own directory, but only at module
+top level: that directory is on `sys.path` only while the hook file is being
+loaded, so an `import` inside `setup()`/`step()`/`cookies()` will fail.
 
 ## Clips, status and caching
 
@@ -210,3 +223,6 @@ visible frame and adds no transitions (scenes fade in and out themselves).
 - The overlay keeps caption state in `sessionStorage`, which is per origin; on
   navigating to a different origin annai restores the caption, but custom code
   that bypasses `ctx.go` will not.
+- The overlay adds 130px of bottom padding to `<body>` on every recorded page,
+  so content can scroll clear of the caption bar. Layouts that depend on exact
+  body height may look slightly different on camera.
