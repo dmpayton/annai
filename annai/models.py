@@ -27,14 +27,14 @@ SITE_KEYS = {
 }
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
                      "width", "height")
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
+HTML_CARD_REJECTS = ("accent", "background", "text_color", "font", "logo")
 # Colours and fonts go into CSS declarations. A colour is a hex value, a bare name, or one of
 # the CSS colour functions with plain arguments (no url(), var(), or nested functions).
 _SAFE_COLOR = re.compile(
     r"^\s*(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+"
     r"|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/+-]*\))\s*$")
 _SAFE_FONT = re.compile(r"^[\w\s\"',.-]+$")
-_PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")  # {{name}}, inner spaces allowed
 
 
 class ScenarioError(Exception):
@@ -63,8 +63,8 @@ def check_font(value: Any, key: str) -> str:
 
 
 def is_image_background(value: str) -> bool:
-    """A card ``background`` is an image path if it has an image suffix or contains '/'."""
-    return value.lower().endswith(IMAGE_SUFFIXES) or "/" in value
+    """Colour first: a card ``background`` that passes the colour check is a colour, else an image path."""
+    return not is_safe_color(value)
 
 
 class Locator(BaseModel):
@@ -344,7 +344,7 @@ def _card_template(value: Any, base: Path) -> Path | None:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ScenarioError(f"key 'card_template': cannot read {path}: {exc}") from None
-    for name in _PLACEHOLDER.findall(text):
+    for name in PLACEHOLDER.findall(text):
         if name not in CARD_PLACEHOLDERS:
             raise ScenarioError(f"key 'card_template': unknown placeholder '{{{{{name}}}}}'")
     return path
@@ -373,6 +373,11 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
     has_html = raw.get("html") is not None
     if has_html and (raw.get("card") is not None or raw.get("subtitle") is not None):
         raise ScenarioError(f"{which}: 'html' cannot be combined with 'card' or 'subtitle'")
+    if has_html:
+        for key in HTML_CARD_REJECTS:
+            if key in raw:
+                raise ScenarioError(f"{which}: key {key!r} cannot be combined with 'html' "
+                                    "(an html card is rendered as is)")
     if not has_html and raw.get("card") is None:
         raise ScenarioError(f"{which}: needs either 'card' or 'html'")
     fields: dict[str, Any] = {}
@@ -391,9 +396,14 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
         if background is not None:
             if not isinstance(background, str) or not background.strip():
                 raise ScenarioError("key 'background': must be a colour or an image path")
-            fields["background"] = (str(_existing(background, root, "background"))
-                                    if is_image_background(background.strip())
-                                    else check_color(background, "background"))
+            if is_image_background(background):
+                path = _resolve(background.strip(), root)
+                if not path.is_file():
+                    raise ScenarioError(
+                        f"key 'background': not a colour, and file not found: {path}")
+                fields["background"] = str(path)
+            else:
+                fields["background"] = background.strip()
         fields["logo"] = _logo(raw.get("logo"), root)
         if has_html:
             fields["html"] = _existing(raw["html"], root, "html")

@@ -421,3 +421,20 @@ def test_card_inputs_change_render_key_or_duration(tmp_path, fakes, stills, whic
     second = run(after or before)
     assert first[:2] != second[:2]
     assert first[2] != second[2]  # TODO(Task 9): compose fingerprint
+
+
+def test_build_scenario_style_logo_false_hides_site_logo(tmp_path, fakes, stills):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+
+    def card_html(**extra):
+        sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Hi"}, **extra)
+        (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\nstyle: {logo: logo.svg}\n")
+        sc = load_scenario(sc.path)
+        build(sc)
+        (job,) = [j for j in fakes["jobs"] if j.element is None]
+        return job.html
+
+    assert '<img class="logo"' in card_html()
+    assert '<img class="logo"' not in card_html(style={"logo": False})

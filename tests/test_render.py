@@ -83,6 +83,13 @@ def test_card_custom_template_fills_every_placeholder(tmp_path):
     assert "{{" not in html
 
 
+def test_card_custom_template_placeholders_with_spaces(tmp_path):
+    tpl = tmp_path / "t.html"
+    tpl.write_text("<h1>{{ title }}</h1><i>{{accent }}</i>")
+    html = render_card(Card(card="Hi"), look(accent="#e11d48", template=tpl), VIEWPORT)
+    assert html == "<h1>Hi</h1><i>#e11d48</i>"
+
+
 def test_card_custom_template_unknown_placeholder_is_render_error(tmp_path):
     tpl = tmp_path / "t.html"
     tpl.write_text("{{nope}}")  # edited after load

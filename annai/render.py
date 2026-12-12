@@ -5,7 +5,6 @@ import hashlib
 import html
 import mimetypes
 import os
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +13,8 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from annai.cache import clip_dir
-from annai.models import (  # noqa: F401  (_SAFE_COLOR, _SAFE_FONT, check_color re-exported)
-    _SAFE_COLOR, _SAFE_FONT, Card, Scenario, Style, check_color, effective_style, is_image_background,
-    is_safe_color, is_safe_font,
+from annai.models import (
+    PLACEHOLDER, Card, Scenario, Style, effective_style, is_image_background, is_safe_color, is_safe_font,
 )
 
 ASSETS = Path(__file__).parent / "assets"
@@ -41,7 +39,7 @@ def _asset(name: str) -> str:
 
 
 def _fill_text(text: str, values: dict[str, str]) -> str:
-    return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m.group(1)], text)
+    return PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
 
 
 def _fill(template: str, values: dict[str, str]) -> str:
@@ -79,10 +77,10 @@ def card_look(sc: Scenario, card: Card) -> CardLook:
     style = effective_style(sc)
     accent = _safe_color(card.accent or style.accent, DEFAULT_ACCENT)
     background = (card.background or "").strip()
-    if background and is_image_background(background):
-        background_css = f'url("{data_uri(Path(background))}") center/cover no-repeat'
-    elif is_safe_color(background):
+    if is_safe_color(background):  # colour first, as the loader decides
         background_css = background
+    elif background and is_image_background(background) and Path(background).is_file():
+        background_css = f'url("{data_uri(Path(background))}") center/cover no-repeat'
     else:
         background_css = f"{_SHEEN}, {accent}"
     logo = style.logo if card.logo is None else card.logo

@@ -355,9 +355,9 @@ def test_html_card_loads(tmp_path):
 
 
 @pytest.mark.parametrize("value,image", [
-    ("#112233", False), ("red", False), ("rgb(1, 2, 3)", False),
+    ("#112233", False), ("red", False), ("rgb(1, 2, 3)", False), ("rgb(1 2 3 / 50%)", False),
     ("bg.png", True), ("BG.JPG", True), ("x.webp", True), ("x.svg", True), ("x.gif", True),
-    ("x.jpeg", True), ("img/bg", True),
+    ("x.jpeg", True), ("img/bg", True), ("/abs/path/bg", True),
 ])
 def test_background_image_or_colour(value, image):
     from annai.models import is_image_background
@@ -373,11 +373,11 @@ def test_background_image_or_colour(value, image):
     ({"card": "T", "bogus": 1}, r"intro: unknown key 'bogus'"),
     ({"card": "T", "accent": "red;}"}, r"intro: key 'accent': invalid colour 'red;}'"),
     ({"card": "T", "text_color": "url(x)"}, r"intro: key 'text_color': invalid colour 'url\(x\)'"),
-    ({"card": "T", "background": "#12;}"}, r"intro: key 'background': invalid colour"),
+    ({"card": "T", "background": "#12;}"}, r"intro: key 'background': not a colour, and file not found"),
     ({"card": "T", "font": "a;}</style>"}, r"intro: key 'font': invalid font"),
     ({"card": "T", "logo": True}, r"intro: key 'logo': must be a path or false"),
     ({"card": "T", "logo": "nope.svg"}, r"intro: key 'logo': file not found: .*nope\.svg"),
-    ({"card": "T", "background": "nope.png"}, r"intro: key 'background': file not found: .*nope\.png"),
+    ({"card": "T", "background": "nope.png"}, r"intro: key 'background': not a colour, and file not found: .*nope\.png"),
     ({"html": "nope.html"}, r"intro: key 'html': file not found: .*nope\.html"),
     ("just text", r"intro: must be a mapping"),
 ])
@@ -423,3 +423,31 @@ def test_card_template_all_placeholders_accepted(tmp_path):
     names = "title subtitle accent background text_color font logo width height".split()
     (tmp_path / "t.html").write_text("".join(f"{{{{{n}}}}}" for n in names))
     assert load_scenario(styled(tmp_path, style={"card_template": "t.html"})).style.card_template
+
+
+def test_background_colour_first(tmp_path):
+    """A value that is a valid colour is a colour, even with '/'; else an image path, suffix or not."""
+    (tmp_path / "img").mkdir()
+    (tmp_path / "img" / "bg").write_bytes(b"x")
+    sc = load_scenario(styled(tmp_path, intro={"card": "T", "background": "rgb(1 2 3 / 50%)"},
+                              outro={"card": "U", "background": "img/bg"}))
+    assert sc.intro.background == "rgb(1 2 3 / 50%)"
+    assert sc.outro.background == str(tmp_path / "img" / "bg")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("accent", "#123456"), ("background", "#123456"), ("text_color", "#fff"),
+    ("font", "Georgia"), ("logo", False),
+])
+def test_html_card_rejects_styling_keys(tmp_path, key, value):
+    (tmp_path / "p.html").write_text("x")
+    with pytest.raises(ScenarioError, match=rf"intro: key '{key}' cannot be combined with 'html'"):
+        load_scenario(styled(tmp_path, intro={"html": "p.html", key: value}))
+
+
+def test_card_template_placeholders_allow_inner_spaces(tmp_path):
+    (tmp_path / "ok.html").write_text("{{ title }}{{subtitle }}")
+    assert load_scenario(styled(tmp_path, style={"card_template": "ok.html"})).style.card_template
+    (tmp_path / "bad.html").write_text("{{ title }}{{  nope }}")
+    with pytest.raises(ScenarioError, match=r"unknown placeholder '\{\{nope\}\}'"):
+        load_scenario(styled(tmp_path, style={"card_template": "bad.html"}))
