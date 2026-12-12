@@ -60,18 +60,15 @@ def record(
         raise _fail(
             f"unknown scene(s): {', '.join(unknown)}. Valid scenes: {', '.join(valid)}", 2)
     failed = False
-    try:
-        for name in wanted:
-            started = time.monotonic()
-            try:
-                record_scene(sc, name)
-            except RecordError as exc:
-                failed = True
-                typer.echo(f"✗ {name} {exc}")
-            else:
-                typer.echo(f"✓ {name} {time.monotonic() - started:.1f}s")
-    except ScenarioError as exc:
-        raise _fail(str(exc), 2) from None
+    for name in wanted:
+        started = time.monotonic()
+        try:
+            record_scene(sc, name)
+        except (RecordError, ScenarioError) as exc:
+            failed = True
+            typer.echo(f"✗ {name} {exc}")
+        else:
+            typer.echo(f"✓ {name} {time.monotonic() - started:.1f}s")
     if failed:
         raise typer.Exit(1)
 

@@ -119,3 +119,19 @@ def test_version():
     result = runner.invoke(cli.app, ["--version"])
     assert result.exit_code == 0
     assert result.output.strip().startswith("annai ")
+
+
+def test_scenario_error_during_record_is_per_scene(tmp_path, monkeypatch):
+    from annai.models import ScenarioError
+    called = []
+
+    def fake(sc, name):
+        called.append(name)
+        if name == "overview":
+            raise ScenarioError("hook file x.py not found")
+
+    monkeypatch.setattr(cli, "record_scene", fake)
+    result = runner.invoke(cli.app, ["record", str(scenario(tmp_path))])
+    assert result.exit_code == 1
+    assert "✗ overview hook file x.py not found" in result.output
+    assert called == ["_intro", "overview", "calendar", "email", "_outro"]
