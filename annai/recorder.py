@@ -406,7 +406,7 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
                 log.mark_start()  # no start page: film from whatever is showing
             ctx.run_step(step, index)
         _phase(scene, index, None, one)
-    ctx.hold(s.hold)  # scene-level pause after the last step
+    _phase(scene, 0, "hold", ctx.hold, s.hold)  # scene-level pause after the last step
 
     def finish():
         log.mark_start()  # no-op once started

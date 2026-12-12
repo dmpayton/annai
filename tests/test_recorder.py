@@ -352,3 +352,23 @@ def test_auth_hook_runs_as_setup_so_its_go_is_not_filmed(tmp_path):
     assert c.page.seen == (True, False)  # the login page is not the scene start
     assert not log.in_setup
     assert log.result().captions == []
+
+
+def test_error_in_scene_final_hold_is_a_record_error(tmp_path):
+    from annai import recorder
+    from annai.models import Scene, Step
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h"),
+                  scenes={"a": Scene(steps=[Step(verb="hold", arg=0.0)], hold=0.7)},
+                  viewport=(1280, 720))
+    log = TimelineLog(sc.viewport)
+    log.begin()
+    c = Ctx(_FakePage(), sc, "a", log)
+
+    def hold(seconds):
+        if seconds == 0.7:
+            raise RuntimeError("page crashed")
+    c.hold = hold
+    with pytest.raises(RecordError, match=r"^hold: page crashed") as info:
+        recorder._perform(sc, "a", c)
+    assert info.value.scene == "a" and info.value.step_index == 0
