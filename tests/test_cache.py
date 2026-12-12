@@ -159,3 +159,9 @@ def test_fingerprint_independent_of_project_location(tmp_path):
     b = build(second, scenes, site=site, intro={"card": "T"})
     for name in ("a", "_intro"):
         assert fingerprint(a, name) == fingerprint(b, name)
+
+
+def test_write_sidecar_uses_given_fingerprint(tmp_path):
+    sc = build(tmp_path)
+    write_sidecar(sc, "a", trim_start=0.5, duration=2.0, fingerprint="abc")
+    assert read_sidecar(sc, "a")["fingerprint"] == "abc"

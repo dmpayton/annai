@@ -89,9 +89,16 @@ def fingerprint(sc: Scenario, scene: str) -> str:
     return h.hexdigest()
 
 
-def write_sidecar(sc: Scenario, scene: str, *, trim_start: float, duration: float) -> None:
+_fingerprint = fingerprint
+
+
+def write_sidecar(
+    sc: Scenario, scene: str, *, trim_start: float, duration: float, fingerprint: str | None = None,
+) -> None:
+    """``fingerprint`` defaults to the current one; the recorder passes the value it
+    snapshotted at record start, so edits made mid-recording leave the clip stale."""
     data = {
-        "fingerprint": fingerprint(sc, scene),
+        "fingerprint": fingerprint if fingerprint is not None else _fingerprint(sc, scene),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "trim_start": trim_start,
         "duration": duration,

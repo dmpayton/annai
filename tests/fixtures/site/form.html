@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Form</title>
+<style>body{font:20px sans-serif;margin:40px} .box{width:120px;height:60px;border:2px solid #888;margin:20px;display:inline-block}
+#card{width:80px;height:40px;background:#fc0;cursor:grab}</style></head>
+<body>
+<h1>Form</h1>
+<form onsubmit="return false">
+  <label>Name <input id="name" name="name"></label>
+  <label>Colour <select id="colour"><option value="red">Red</option><option value="blue">Blue</option></select></label>
+</form>
+<div class="box" id="from"><div id="card" draggable="false"></div></div>
+<div class="box" id="to"></div>
+<script>
+  let drag = false;
+  const card = document.getElementById('card');
+  card.addEventListener('mousedown', () => { drag = true; });
+  document.addEventListener('mouseup', (e) => {
+    if (!drag) return; drag = false;
+    const to = document.getElementById('to').getBoundingClientRect();
+    if (e.clientX >= to.left && e.clientX <= to.right && e.clientY >= to.top && e.clientY <= to.bottom) {
+      document.getElementById('to').appendChild(card);
+    }
+  });
+</script>
+</body></html>
