@@ -462,6 +462,9 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         hold = None if raw.get("hold") is None else parse_duration(raw["hold"])
     except ValueError as exc:
         raise ScenarioError(f"scene {name!r}: key 'hold': {exc}") from None
+    if raw.get("still") and hold is not None and hold <= 0:
+        raise ScenarioError(
+            f"scene {name!r}: key 'hold': must be greater than 0 on a still, got {raw['hold']!r}")
     still = None
     if raw.get("still"):
         try:

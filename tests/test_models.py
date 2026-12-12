@@ -472,3 +472,16 @@ def test_missing_still_is_load_error_naming_key(tmp_path):
     (tmp_path / "nope.svg").unlink()
     with pytest.raises(ScenarioError, match=r"scene 'x': key 'still': file not found: .*nope\.svg"):
         load_scenario(path)
+
+
+@pytest.mark.parametrize("hold", [0, "0s"])
+def test_still_hold_must_be_positive(tmp_path, hold):
+    path = make_scenario(tmp_path, {"x": {"still": "a.png", "hold": hold}})
+    with pytest.raises(ScenarioError, match=r"scene 'x': key 'hold': must be greater than 0"):
+        load_scenario(path)
+
+
+def test_steps_scene_hold_zero_still_allowed(tmp_path):
+    scene = load_scenario(make_scenario(
+        tmp_path, {"x": {"steps": [{"hold": 1}], "hold": 0}})).scenes["x"]
+    assert scene.hold == 0
