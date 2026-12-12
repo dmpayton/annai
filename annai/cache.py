@@ -1,0 +1,105 @@
+"""Clip paths, content fingerprints, sidecars, and per-scene status."""
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from annai.models import Scenario
+
+Status = Literal["ok", "missing", "stale"]
+_MISSING = b"<annai:missing-file>"
+
+
+def clip_dir(sc: Scenario) -> Path:
+    return sc.root / "clips" / sc.name
+
+
+def clip_path(sc: Scenario, scene: str) -> Path:
+    return clip_dir(sc) / f"{scene}.webm"
+
+
+def sidecar_path(sc: Scenario, scene: str) -> Path:
+    return clip_dir(sc) / f"{scene}.json"
+
+
+def fail_path(sc: Scenario, scene: str) -> Path:
+    return clip_dir(sc) / f"{scene}.fail.png"
+
+
+def _json(value) -> bytes:
+    return json.dumps(value, sort_keys=True, default=str).encode()
+
+
+def _file_bytes(path: Path | None) -> bytes:
+    if path is None:
+        return b""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return _MISSING
+
+
+def _referenced_files(sc: Scenario, scene: str) -> list[Path | None]:
+    if scene in ("_intro", "_outro"):
+        return [sc.site.style.logo]
+    s = sc.scenes[scene]
+    runs = [step.arg for step in s.steps if step.verb == "run"]
+    return [s.setup, *runs, s.still, sc.site.auth_hook]
+
+
+def fingerprint(sc: Scenario, scene: str) -> str:
+    """sha256 over everything that affects a scene's recorded clip."""
+    if scene == "_intro":
+        body = sc.intro
+    elif scene == "_outro":
+        body = sc.outro
+    else:
+        body = sc.scenes[scene]
+    parts = [
+        _json(body.model_dump(mode="json") if body else None),
+        _json(list(sc.viewport)),
+        _json(sc.site.style.model_dump(mode="json")),
+    ]
+    if scene not in ("_intro", "_outro"):
+        parts += [_json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur)]
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(hashlib.sha256(part).digest())
+    for path in _referenced_files(sc, scene):
+        h.update(hashlib.sha256(_file_bytes(path)).digest())
+    return h.hexdigest()
+
+
+def write_sidecar(sc: Scenario, scene: str, *, trim_start: float, duration: float) -> None:
+    data = {
+        "fingerprint": fingerprint(sc, scene),
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "trim_start": trim_start,
+        "duration": duration,
+    }
+    path = sidecar_path(sc, scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def read_sidecar(sc: Scenario, scene: str) -> dict | None:
+    try:
+        data = json.loads(sidecar_path(sc, scene).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def status(sc: Scenario) -> dict[str, Status]:
+    result: dict[str, Status] = {}
+    for name in sc.ordered_scene_names():
+        side = read_sidecar(sc, name)
+        if side is None or not clip_path(sc, name).exists():
+            result[name] = "missing"
+        elif side.get("fingerprint") == fingerprint(sc, name):
+            result[name] = "ok"
+        else:
+            result[name] = "stale"
+    return result
