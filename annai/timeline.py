@@ -1,5 +1,6 @@
 """Per-scene timeline: what the build overlays on a clip, and when."""
 
+import math
 import os
 import time
 from collections.abc import Callable
@@ -32,8 +33,13 @@ class Timeline(BaseModel):
 def save_timeline(tl: Timeline, path: Path) -> None:
     path = Path(path)
     tmp = path.with_name(f".{path.name}.part")
-    tmp.write_text(tl.model_dump_json(indent=2))
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        tmp.write_text(tl.model_dump_json())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load_timeline(path: Path) -> Timeline | None:
@@ -42,6 +48,11 @@ def load_timeline(path: Path) -> Timeline | None:
     except (OSError, ValueError, ValidationError):
         return None
     return tl if tl.version == TIMELINE_VERSION else None
+
+
+def _finite(*values: float) -> None:
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError(f"non-finite value in timeline event: {values}")
 
 
 class TimelineLog:
@@ -57,6 +68,7 @@ class TimelineLog:
         self._clicks: list[tuple[float, float, float]] = []
         self._rings: list[dict] = []  # {"boxes": [...], "until": float | None}
         self.in_setup = False
+        self._frozen = False
 
     def begin(self) -> None:
         self._t0 = self._clock()
@@ -69,26 +81,39 @@ class TimelineLog:
         return self._start is not None
 
     def mark_start(self) -> None:
+        if self._frozen:
+            return
         if self._start is None:
             self._start = self.now()
 
     def mark_end(self) -> None:
+        if self._frozen:
+            return
+        self._frozen = True
         t = self.now()
         self._end = t
         self._close_ring(t)
 
     def step(self, index: int) -> None:
+        if self._frozen:
+            return
         self._steps.append((index, self.now()))
 
     def caption(self, text: str) -> None:
-        if self.in_setup:
+        if self.in_setup or self._frozen:
             return
         self._captions.append((self.now(), text))
 
     def pointer(self, x: float, y: float) -> None:
+        _finite(x, y)
+        if self._frozen:
+            return
         self._cursor.append((self.now(), x, y))
 
     def click(self, x: float, y: float) -> None:
+        _finite(x, y)
+        if self._frozen:
+            return
         self._clicks.append((self.now(), x, y))
 
     @property
@@ -100,18 +125,22 @@ class TimelineLog:
             self._rings[-1]["until"] = t
 
     def highlight_begin(self, box: Box) -> None:
-        if self.in_setup:
+        _finite(*box)
+        if self.in_setup or self._frozen:
             return
         t = self.now()
         self._close_ring(t)
         self._rings.append({"boxes": [(t, *box)], "until": None})
 
     def highlight_sample(self, box: Box) -> None:
-        if self.in_setup or not self.highlight_open:
+        _finite(*box)
+        if self.in_setup or self._frozen or not self.highlight_open:
             return
         self._rings[-1]["boxes"].append((self.now(), *box))
 
     def highlight_end(self) -> None:
+        if self._frozen:
+            return
         self._close_ring(self.now())
 
     def result(self) -> Timeline:

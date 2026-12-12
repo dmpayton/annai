@@ -103,3 +103,71 @@ def test_load_invalid(tmp_path):
     data["version"] = 2
     v2.write_text(json.dumps(data))
     assert load_timeline(v2) is None
+
+
+def test_highlight_sample_noop_without_open_ring():
+    log = make(0.0, 1.0, 2.0)
+    log.begin()
+    log.highlight_sample((1, 2, 3, 4))
+    assert log.result().highlights == []
+
+
+def test_rounding_clicks_and_boxes():
+    log = make(0.0, 1.00049, 2.00051, 3.0)
+    log.begin()
+    log.click(1.23456, 2.34567)
+    log.highlight_begin((1.11111, 2.22222, 3.33333, 4.44444))
+    tl = log.result()
+    assert tl.clicks == [(1.0, 1.235, 2.346)]
+    assert tl.highlights[0].boxes == [(2.001, 1.111, 2.222, 3.333, 4.444)]
+
+
+def test_frozen_after_mark_end():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0)
+    log.begin()
+    log.highlight_begin((1, 1, 1, 1))
+    log.mark_end()
+    log.step(1)
+    log.caption("x")
+    log.pointer(1, 1)
+    log.click(1, 1)
+    log.highlight_begin((2, 2, 2, 2))
+    log.highlight_sample((3, 3, 3, 3))
+    log.mark_end()
+    tl = log.result()
+    assert tl.end == 2.0
+    assert tl.steps == tl.captions == tl.cursor == tl.clicks == []
+    assert len(tl.highlights) == 1 and tl.highlights[0].until == 2.0
+
+
+def test_non_finite_rejected():
+    import pytest
+
+    log = make(0.0, 1.0)
+    log.begin()
+    with pytest.raises(ValueError):
+        log.pointer(float("nan"), 1)
+    with pytest.raises(ValueError):
+        log.click(1, float("inf"))
+    with pytest.raises(ValueError):
+        log.highlight_begin((1, 2, float("inf"), 4))
+    log.highlight_begin((1, 2, 3, 4))
+    with pytest.raises(ValueError):
+        log.highlight_sample((1, float("nan"), 3, 4))
+
+
+def test_save_creates_parent_compact_and_cleans_part(tmp_path, monkeypatch):
+    import os
+
+    tl = Timeline(viewport=(1, 1), start=0, end=1, steps=[], captions=[], cursor=[], clicks=[], highlights=[])
+    p = tmp_path / "a" / "b" / "s.timeline.json"
+    save_timeline(tl, p)
+    assert "\n" not in p.read_text()
+    def boom(*a):
+        raise OSError("x")
+    monkeypatch.setattr(os, "replace", boom)
+    import pytest
+
+    with pytest.raises(OSError):
+        save_timeline(tl, p)
+    assert not (p.parent / ".s.timeline.json.part").exists()
