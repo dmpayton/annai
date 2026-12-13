@@ -1,0 +1,126 @@
+"""Build-time gates (run with ``-m perf`` on the dev machine; excluded by default).
+
+``perf_fixture`` makes a 10 s recorded-style clip with a timeline, and pre-seeds the render
+cache, so ``build()`` runs no browser: it measures MoviePy compositing and the encode."""
+
+import statistics
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from moviepy import VideoClip
+from PIL import Image, ImageDraw
+
+from annai import builder
+from annai.builder import build
+from annai.cache import clip_path, record_fingerprint, timeline_path, write_sidecar
+from annai.models import Scenario, load_scenario
+from annai.timeline import Highlight, Timeline, save_timeline
+
+pytestmark = pytest.mark.perf
+
+DURATION = 10.0
+CAPTIONS = [(0.5, "Open the inbox"), (3.0, "Find the unread mail"),
+            (5.5, "Write a reply"), (8.0, "Send it")]
+
+# Median of 3 build() runs of perf_fixture(tmp_path) on the unmodified code (Task 1),
+# measured on BASELINE_MACHINE.
+BASELINE_MACHINE = "derek's workstation: Linux (CachyOS), 24 threads, Python 3.13"
+BASELINE_SECONDS = 3.9  # medians of 3 on three sessions: 4.37, 3.89, 3.89 s
+
+
+def _write_clip(path: Path, size: tuple[int, int]) -> None:
+    """A VP9 webm (like a recording) of a gradient that moves, so every frame differs."""
+    w, h = size
+    base = (np.arange(w * 2)[None, :, None] * 255 // (w * 2) * np.ones((h, 1, 3))).astype(np.uint8)
+    base[:, :, 1] = (np.arange(h)[:, None] * 255 // h)
+
+    def frame(t: float) -> np.ndarray:
+        shift = int(t * w / DURATION)
+        return base[:, shift:shift + w]
+
+    clip = VideoClip(frame_function=frame, duration=DURATION)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_videofile(str(path), fps=25, codec="libvpx-vp9", audio=False, logger=None,
+                         ffmpeg_params=["-deadline", "realtime", "-cpu-used", "8", "-b:v", "3M"])
+    clip.close()
+
+
+def _timeline(viewport: tuple[int, int]) -> Timeline:
+    w, h = viewport
+    stops = [(0.5, 0.2, 0.3), (2.5, 0.6, 0.4), (5.0, 0.5, 0.7), (7.5, 0.8, 0.6), (9.5, 0.3, 0.5)]
+    cursor = []
+    for (t0, x0, y0), (t1, x1, y1) in zip(stops, stops[1:]):
+        for i in range(int((t1 - t0) / 0.04)):
+            f = i / int((t1 - t0) / 0.04)
+            cursor.append((round(t0 + i * 0.04, 3), (x0 + (x1 - x0) * f) * w, (y0 + (y1 - y0) * f) * h))
+    clicks = [(2.5, 0.6 * w, 0.4 * h), (5.0, 0.5 * w, 0.7 * h), (7.5, 0.8 * w, 0.6 * h)]
+    ring = Highlight(boxes=[(3.0, 0.4 * w, 0.35 * h, 0.2 * w, 0.1 * h)], until=6.0)
+    return Timeline(viewport=viewport, start=0.0, end=DURATION, steps=[], captions=CAPTIONS,
+                    cursor=cursor, clicks=clicks, highlights=[ring])
+
+
+def perf_fixture(tmp_path: Path, scale: int = 1) -> Scenario:
+    """A scenario of one recorded scene (10 s at 1280x720 * scale) between an intro and outro card.
+
+    The timeline has glides, three clicks, a ring and four captions. Run ``seed_renders`` (an
+    autouse fixture here) before the first build so the caption and card PNGs exist."""
+    viewport = (1280 * scale, 720 * scale)
+    (tmp_path / "sites").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    (tmp_path / "perf.yaml").write_text(yaml.safe_dump({
+        "site": "demo", "viewport": f"{viewport[0]}x{viewport[1]}",
+        "intro": {"card": "Perf", "subtitle": "A recorded scene", "hold": 2},
+        "outro": {"card": "Done", "hold": 2},
+        "scenes": {"main": {"steps": [{"go": "/"}]}},
+    }))
+    sc = load_scenario(tmp_path / "perf.yaml")
+    _write_clip(clip_path(sc, "main"), viewport)
+    save_timeline(_timeline(viewport), timeline_path(sc, "main"))
+    write_sidecar(sc, "main", fingerprint=record_fingerprint(sc, "main"))
+    return sc
+
+
+@pytest.fixture(autouse=True)
+def seed_renders(monkeypatch):
+    """Stand in for Chromium: write a PNG at each job's cache path, then run the real
+    ``render_all``, which finds every PNG present and starts no browser."""
+    real = builder.render_all
+
+    def seeded(jobs, cache, executable):
+        jobs = list(jobs)
+        cache.mkdir(parents=True, exist_ok=True)
+        for job in jobs:
+            path = cache / f"{job.key}.png"
+            if path.exists():
+                continue
+            w, h = job.viewport
+            if job.transparent:  # a caption box
+                img = Image.new("RGBA", (w // 2, h // 10), (0, 0, 0, 0))
+                ImageDraw.Draw(img).rounded_rectangle(
+                    (0, 0, w // 2 - 1, h // 10 - 1), radius=h // 40, fill=(20, 20, 20, 210))
+            else:  # a card
+                img = Image.new("RGB", (w, h), (11, 114, 133))
+            img.save(path)
+        return real(jobs, cache, executable)
+
+    monkeypatch.setattr(builder, "render_all", seeded)
+
+
+def time_builds(sc: Scenario, runs: int = 3) -> list[float]:
+    """Seconds per ``build(sc)``; one untimed build first seeds the render cache and warms ffmpeg."""
+    build(sc)
+    times = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        build(sc)
+        times.append(time.perf_counter() - start)
+    return times
+
+
+def test_default_build_gate(tmp_path):
+    times = time_builds(perf_fixture(tmp_path))
+    median = statistics.median(times)
+    assert median <= 1.2 * BASELINE_SECONDS, f"median {median:.2f}s of {times}, baseline {BASELINE_SECONDS}s"

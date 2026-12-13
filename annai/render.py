@@ -19,6 +19,8 @@ from annai.models import (
 from annai.sprites import DEFAULT_ACCENT
 
 ASSETS = Path(__file__).parent / "assets"
+# The page templates RenderJob.key hashes: listed, not globbed, so a new asset file leaves keys alone.
+RENDER_ASSETS = ("caption.html", "card.html")
 DEFAULT_FONT = '"Inter", "Helvetica Neue", Arial, sans-serif'
 CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
@@ -200,9 +202,9 @@ class RenderJob:
             part(f"blur:{BLUR_PX}".encode())
         for sel in self.blur:
             part(sel.encode())
-        for asset in sorted(ASSETS.glob("*.html")):
-            part(asset.name.encode())
-            part(asset.read_bytes())
+        for name in RENDER_ASSETS:
+            part(name.encode())
+            part((ASSETS / name).read_bytes())
         return h.hexdigest()
 
 

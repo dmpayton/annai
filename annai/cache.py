@@ -22,6 +22,9 @@ Status = Literal["ok", "rebuild", "stale", "missing"]
 RECORD_FORMAT = 2
 COMPOSE_FORMAT = 1
 _ASSETS = Path(__file__).parent / "assets"
+# The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
+# asset file must not change any existing fingerprint.
+COMPOSE_ASSETS = ("caption.html", "card.html")
 _MISSING = b"<annai:missing-file>"
 
 
@@ -160,8 +163,8 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             blur = [list(sc.site.blur), list(sc.blur)] if vector else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
             files = [s.still]
-    assets = sorted(_ASSETS.glob("*.html"))
-    parts.append(_json([p.name for p in assets]))
+    assets = [_ASSETS / name for name in COMPOSE_ASSETS]
+    parts.append(_json(list(COMPOSE_ASSETS)))
     return _digest(parts, [*files, *assets])
 
 

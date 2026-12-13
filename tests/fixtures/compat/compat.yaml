@@ -1,0 +1,46 @@
+title: Compat
+site: demo
+viewport: 64x48
+blur: [".secret"]
+style:
+  caption_font: Georgia
+  accent: "#e8590c"
+intro:
+  card: Welcome
+  subtitle: Pinned behaviour
+  accent: "#0b7285"
+  background: "#12263a"
+  text_color: "#f1f3f5"
+  font: Georgia
+  logo: ./logo.svg
+  hold: 2s
+outro:
+  card: Thanks
+  background: "#222222"
+  text_color: white
+scenes:
+  inbox:
+    start: /inbox
+    setup: ./steps/hook.py
+    caption: Your inbox
+    steps:
+      - go: /inbox
+      - highlight: ".unread"
+        caption: Unread mail
+        hold: 1s
+      - click: ".message"
+      - caption: Reading it
+        hold: 500ms
+      - hold: 1s
+  compose:
+    start: /compose
+    steps:
+      - click: ".compose"
+        caption: Write a reply
+      - run: ./steps/hook.py
+      - fill: { css: "#body", value: "Thanks" }
+      - hold: 2s
+  email:
+    still: email.html
+    caption: An email
+    hold: 4s

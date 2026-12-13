@@ -28,5 +28,8 @@ packages = ["annai"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["browser: needs Chromium and ffmpeg (run with -m browser)"]
-addopts = "-m 'not browser'"
+markers = [
+    "browser: needs Chromium and ffmpeg (run with -m browser)",
+    "perf: timing gates for the build (run with -m perf)",
+]
+addopts = "-m 'not browser and not perf'"
