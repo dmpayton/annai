@@ -1,6 +1,6 @@
 # Task board tour
 
-The full demo: a one-minute tour of the Taskboard app. It uses every step
+The full demo: a 50-second tour of the Taskboard app. It uses every step
 verb, a `setup` hook that resets the board before two scenes, a `run` hook that
 reads the board and captions it, an HTML email as a still, and styled intro
 and outro cards.

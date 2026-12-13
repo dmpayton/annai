@@ -71,8 +71,8 @@ annai build  SCENARIO [--strict] [--max-size 10M]
 annai --version
 ```
 
-A bad scenario or site file exits 2 with a message naming the scene, step and
-key; a failed scene or build exits 1. See the [CLI reference](docs/reference/cli.md).
+A bad scenario or site file exits 2 with a message saying where the problem
+is; a failed scene or build exits 1. See the [CLI reference](docs/reference/cli.md).
 
 ## Learn more
 

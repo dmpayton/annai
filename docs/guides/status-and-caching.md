@@ -33,7 +33,7 @@ Cards and stills are never `missing` or `stale`: they are not recorded.
 Anything that changes what the browser does or shows while filming:
 
 - the scene's steps: verbs, locators, values, step `hold`s, and the scene
-  `hold`;
+  `hold`; adding or removing a step, including a `caption:` step;
 - `start` and `setup`;
 - the contents of the `setup`, `run` and auth hook files;
 - `blur` (site or scenario);
@@ -47,7 +47,8 @@ or `3s` and `3`, fingerprint the same.
 
 Anything that only changes what the build draws:
 
-- caption text: a scene `caption`, a `caption:` step or modifier;
+- caption *text*: of a scene `caption`, a `caption:` step or a `caption:`
+  modifier;
 - the style: `caption_font`, `accent`, `logo`, `card_template`;
 - a card's text, styling or files (logo, background image, `html:` file,
   template);
@@ -126,10 +127,11 @@ out/
   the previous good clip, timeline and sidecar are kept. Deleted after the
   scene next records successfully.
 
-Screenshots from `screenshot` steps are never deleted by annai. Every file is
-written to a temporary `.part` file and moved into place, so an interrupted
-record or build never leaves a half-written file, and a failed build leaves
-the previous mp4 untouched.
+Screenshots from `screenshot` steps are never deleted by annai. Clips,
+timelines, sidecars, rendered PNGs, the mp4 and the manifest are written to a
+temporary `.part` file and moved into place, so an interrupted record or
+build never leaves one half-written, and a failed build leaves the previous
+mp4 untouched. (`screenshot` and `.fail.png` images are written directly.)
 
 Add `clips/` and `out/` to your `.gitignore`.
 

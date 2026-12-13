@@ -113,9 +113,11 @@ An `html:` card is rendered as is. It cannot be combined with `card`,
 
 !!! note "Assets are not tracked"
     annai notices when the HTML file itself changes, but not the images or
-    stylesheets it loads. After changing one of those, also touch the HTML
-    file, or delete `clips/<scenario>/render/`, so the build re-renders it.
-    The same goes for HTML stills and card templates.
+    stylesheets it loads. After changing one of those, also edit the HTML
+    file (the render cache keys on its bytes, so any change will do, such as
+    a comment), or delete `clips/<scenario>/render/`, so the build re-renders
+    it. Touching the file is not enough. The same goes for HTML stills and
+    card templates.
 
 ## Style
 
@@ -147,14 +149,16 @@ So a site can set a house accent and logo, a scenario can change just the
 accent, and one card can change just its font. `logo: false` at any level
 hides a logo set at the levels below it.
 
-<!-- fragment -->
 ```yaml
 # sites/demo.yaml
 base_url: http://localhost:8765
 style:
   accent: "#0f9d76"
   logo: ./logo.svg
+```
 
+<!-- fragment -->
+```yaml
 # tour.yaml: the accent stays #0f9d76; the logo is hidden on the outro only
 style:
   caption_font: "Georgia, serif"

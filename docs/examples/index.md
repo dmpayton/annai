@@ -27,7 +27,7 @@ kill %1                                              # stop the server
 | [Task board tour](task-board.md) | every step verb, a setup hook, a run hook, an HTML still, styled cards | 50 s |
 | [Styled cards](cards.md) | a styled built-in intro, a still, an `html:` outro; nothing recorded | 9 s |
 | [Blurred fields](blur.md) | site and scenario `blur:` lists | 7.5 s |
-| [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.5 s |
+| [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.4 s |
 
 <div class="grid cards" markdown>
 
@@ -37,7 +37,7 @@ kill %1                                              # stop the server
 
     <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/task-board.mp4"></video>
 
-    The full one-minute demo.
+    The full 50-second demo.
 
 -   **[Styled cards](cards.md)**
 
