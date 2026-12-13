@@ -1,8 +1,8 @@
 site_name: annai
-# EDIT ME: placeholder. Replace OWNER with the GitHub user or org (or the Read the Docs URL).
-site_url: https://OWNER.github.io/annai/
+# Read the Docs sets READTHEDOCS_CANONICAL_URL; the GitHub Pages workflow sets SITE_URL from
+# actions/configure-pages. Local builds leave it empty (no canonical URL or sitemap host).
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, SITE_URL, ""]
 site_description: Record scripted browser scenes from a YAML scenario and build them into an mp4.
-repo_name: annai
 docs_dir: docs
 strict: true
 

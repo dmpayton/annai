@@ -1,0 +1,24 @@
+# Unit tests (the browser-marked tests are deselected by default; see pyproject.toml).
+# The docs group is included so tests/test_docs.py also runs the strict mkdocs build.
+# Actions are pinned to full commit SHAs; the comment names the tag each SHA was resolved from.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Run the unit tests
+        run: uv run --locked --group docs pytest -q
