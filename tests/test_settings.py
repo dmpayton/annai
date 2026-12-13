@@ -13,7 +13,7 @@ from annai.settings import (
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
-from test_compat import GOLDEN_COMPOSE, GOLDEN_RECORD, NAMES, project
+from compat_fixture import GOLDEN_COMPOSE, GOLDEN_RECORD, NAMES, project
 
 BASE = Path("/nonexistent-base")
 
@@ -347,6 +347,7 @@ def at(tree: dict, block: str) -> dict:
 def test_tables_cover_the_schema():
     assert {b: sorted(at(DEFAULTS_YAML, b)) for b in SCHEMA} == {b: sorted(SCHEMA[b]) for b in SCHEMA}
     assert sorted(SAMPLES) == sorted(all_keys())
+    assert set(EXCEPTIONS) <= set(all_keys())
 
 
 @pytest.mark.parametrize("where", ["scenario", "site"])

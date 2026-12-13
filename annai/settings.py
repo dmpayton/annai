@@ -16,13 +16,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
 from annai.durations import parse_duration
-from annai.models import ScenarioError, _existing, _resolve, check_color, is_safe_color
+from annai.models import ScenarioError, _existing, check_color, is_safe_color
 
 if TYPE_CHECKING:
     from annai.models import Scenario
 
 Side = Literal["record", "compose"]
 Tree = dict[str, dict[str, Any]]
+# Every parser takes (raw value, dotted key, base dir) so the schema can call them alike; only
+# the file-naming parsers use ``base``.
 Parser = Callable[[Any, str, Path], Any]
 
 
@@ -46,6 +48,11 @@ def _real(value: Any) -> bool:
     """A finite int or float; booleans are never numbers."""
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
             and math.isfinite(value))
+
+
+def _resolve_str(value: str, base: Path) -> Path:
+    """``models._resolve`` for a value known to be a string (never ``None``)."""
+    return (base / Path(value).expanduser()).resolve()
 
 
 def _range_check(v: float, raw: Any, dotted: str, lo: float, hi: float, above: bool,
@@ -128,7 +135,7 @@ def color_or_image() -> Parser:
             raise _fail(dotted, "must be a colour or an image path")
         if is_safe_color(value):
             return value.strip()
-        path = _resolve(value.strip(), base)
+        path = _resolve_str(value.strip(), base)
         if not path.is_file():
             raise _fail(dotted, f"not a colour, and file not found: {path}")
         return path
@@ -325,6 +332,8 @@ class Settings:
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
 SECTIONS: dict[str, type] = {"timing": Timing}
+assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
+    "every SCHEMA block with keys needs a SECTIONS entry"
 
 
 def _where(block: str, key: str) -> str:
