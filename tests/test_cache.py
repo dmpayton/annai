@@ -448,3 +448,43 @@ def test_sidecar_and_manifest_writes_are_atomic(tmp_path, monkeypatch):
     leftovers = [p.name for d in (clip_dir(sc), manifest_path(sc).parent) for p in d.iterdir()
                  if p.name.endswith(".part")]
     assert leftovers == []
+
+
+# --- settings fingerprint sides (customization Task 2) ------------------------------------
+
+def test_record_side_timing_changes_record_only(tmp_path):
+    base = build(tmp_path)
+    other = build(tmp_path, timing={"click_pause": "0.6s"})
+    assert record_fingerprint(other, "a") != record_fingerprint(base, "a")
+    assert compose_fingerprint(other, "a") == compose_fingerprint(base, "a")
+
+
+def test_compose_side_timing_changes_compose_only(tmp_path):
+    base = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+                 intro={"card": "T"})
+    other = build(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "x.png"}},
+                  intro={"card": "T"}, timing={"fade": "0.6s"})
+    assert record_fingerprint(other, "a") == record_fingerprint(base, "a")
+    for scene in ("a", "s", "_intro"):  # video-wide: every scene, cards and stills too
+        assert compose_fingerprint(other, scene) != compose_fingerprint(base, scene)
+
+
+def test_explicit_default_timing_changes_nothing(tmp_path):
+    base = build(tmp_path)
+    same = build(tmp_path, timing={"click_pause": "400ms", "fade": 0.4})
+    assert record_fingerprint(same, "a") == record_fingerprint(base, "a")
+    assert compose_fingerprint(same, "a") == compose_fingerprint(base, "a")
+
+
+def test_site_timing_counts_like_scenario_timing(tmp_path):
+    from_site = build(tmp_path, site="base_url: http://x\ntiming: {settle: 1s}\n")
+    from_scenario = build(tmp_path, timing={"settle": "1s"})
+    assert record_fingerprint(from_site, "a") == record_fingerprint(from_scenario, "a")
+
+
+def test_new_scene_style_field_not_in_record_dump(tmp_path):
+    base = build(tmp_path)
+    styled = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello"}],
+                                            "style": {"cursor": {}}}))
+    assert record_fingerprint(styled, "a") == record_fingerprint(base, "a")
+    assert compose_fingerprint(styled, "a") == compose_fingerprint(base, "a")

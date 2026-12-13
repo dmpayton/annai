@@ -1,0 +1,408 @@
+"""The settings schema: leaf parsers, block parsing, precedence, resolve and fingerprint sides."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from annai.cache import compose_fingerprint, record_fingerprint
+from annai.models import ScenarioError, load_scenario
+from annai.settings import (
+    DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
+    int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
+)
+from test_compat import GOLDEN_COMPOSE, GOLDEN_RECORD, NAMES, project
+
+BASE = Path("/nonexistent-base")
+
+
+def run(parser, value, base=BASE):
+    return parser(value, "blk.k", base)
+
+
+def fails(parser, value, message, base=BASE):
+    with pytest.raises(ScenarioError) as info:
+        parser(value, "blk.k", base)
+    assert str(info.value) == f"key 'blk.k': {message}"
+
+
+# --- leaf parsers ----------------------------------------------------------------------------
+
+def test_duration_range_and_grammar():
+    p = duration(0, 10)
+    assert run(p, "0.6s") == 0.6
+    assert run(p, "500ms") == 0.5
+    assert run(p, 2) == 2.0
+    assert run(p, 0) == 0.0
+    assert run(p, "10s") == 10.0
+    fails(p, "11s", "must be a number from 0 to 10, got '11s'")
+    fails(p, -1, "must be a number from 0 to 10, got -1")
+    fails(p, float("nan"), "must be a number from 0 to 10, got nan")
+    fails(p, True, "must be a number from 0 to 10, got True")
+    fails(p, "soon", "must be a number from 0 to 10, got 'soon'")
+    fails(p, [1], "must be a number from 0 to 10, got [1]")
+
+
+def test_duration_above():
+    p = duration(0, 600, above=True)
+    assert run(p, "4s") == 4.0
+    fails(p, 0, "must be greater than 0, got 0")
+    fails(p, "0s", "must be greater than 0, got '0s'")
+    fails(p, "601s", "must be a number from 0 to 600, got '601s'")
+    q = duration(0.1, 2)
+    fails(q, "50ms", "must be a number from 0.1 to 2, got '50ms'")
+
+
+def test_number():
+    p = number(0.5, 3)
+    assert run(p, 1) == 1.0 and isinstance(run(p, 1), float)
+    assert run(p, 2.5) == 2.5
+    fails(p, 7, "must be a number from 0.5 to 3, got 7")
+    fails(p, "2", "must be a number from 0.5 to 3, got '2'")
+    fails(p, True, "must be a number from 0.5 to 3, got True")
+    fails(p, float("inf"), "must be a number from 0.5 to 3, got inf")
+    above = number(0, 20000, above=True)
+    assert run(above, 1200) == 1200.0
+    fails(above, 0, "must be greater than 0, got 0")
+    fails(above, -5, "must be greater than 0, got -5")
+    fails(above, 20001, "must be a number from 0 to 20000, got 20001")
+    whole = number(12, 96, integer=True)
+    assert run(whole, 28) == 28 and isinstance(run(whole, 28), int)
+    assert run(whole, 28.0) == 28 and isinstance(run(whole, 28.0), int)
+    fails(whole, 28.5, "must be a whole number from 12 to 96, got 28.5")
+    fails(whole, 100, "must be a whole number from 12 to 96, got 100")
+    fails(whole, False, "must be a whole number from 12 to 96, got False")
+
+
+def test_int_choice():
+    p = int_choice(1, 2)
+    assert run(p, 2) == 2
+    fails(p, 3, "must be one of 1, 2, got 3")
+    fails(p, True, "must be one of 1, 2, got True")  # True is not 1
+    fails(p, 1.0, "must be one of 1, 2, got 1.0")
+    fails(p, "2", "must be one of 1, 2, got '2'")
+
+
+def test_choice():
+    p = choice("top", "bottom")
+    assert run(p, "top") == "top"
+    fails(p, "left", "must be one of top, bottom, got 'left'")
+    fails(p, 1, "must be one of top, bottom, got 1")
+    fails(p, True, "must be one of top, bottom, got True")
+
+
+def test_boolean():
+    p = boolean()
+    assert run(p, True) is True and run(p, False) is False
+    for bad in (1, 0, "yes", "true", None):
+        fails(p, bad, "must be true or false")
+
+
+def test_color():
+    p = color()
+    assert run(p, " #f43f5e ") == "#f43f5e"
+    assert run(p, "rgba(255,255,255,.92)") == "rgba(255,255,255,.92)"
+    fails(p, "red;}", "invalid colour 'red;}'")
+    fails(p, 5, "invalid colour 5")
+
+
+def test_color_or_image(tmp_path):
+    (tmp_path / "bg.png").write_bytes(b"x")
+    p = color_or_image()
+    assert run(p, "white", tmp_path) == "white"
+    assert run(p, "bg.png", tmp_path) == (tmp_path / "bg.png").resolve()
+    fails(p, "nope.png", f"not a colour, and file not found: {(tmp_path / 'nope.png').resolve()}",
+          tmp_path)
+    fails(p, 3, "must be a colour or an image path", tmp_path)
+    fails(p, "  ", "must be a colour or an image path", tmp_path)
+
+
+def test_existing_file(tmp_path):
+    (tmp_path / "m.mp3").write_bytes(b"x")
+    p = existing_file()
+    assert run(p, "m.mp3", tmp_path) == (tmp_path / "m.mp3").resolve()
+    fails(p, "gone.mp3", f"file not found: {(tmp_path / 'gone.mp3').resolve()}", tmp_path)
+    fails(p, 3, "must be a file path", tmp_path)
+
+
+def test_text():
+    p = text()
+    assert run(p, "Taskboard") == "Taskboard"
+    assert run(p, 42) == "42"
+    fails(p, True, "must be a string")
+    fails(p, ["a"], "must be a string")
+
+
+def test_items():
+    p = items(choice("mp4", "webm", "gif"))
+    assert run(p, ["mp4", "gif"]) == ("mp4", "gif")
+    fails(p, "mp4", "must be a list")
+    fails(p, [], "must not be empty")
+    fails(p, ["mp4", "mp4"], "duplicate 'mp4'")
+    fails(p, ["mp4", "avi"], "must be one of mp4, webm, gif, got 'avi'")
+    loose = items(choice("a", "b"), unique=False, nonempty=False)
+    assert run(loose, []) == ()
+    assert run(loose, ["a", "a"]) == ("a", "a")
+
+
+def test_argv():
+    p = argv(("out", "text"), ("out",))
+    assert run(p, ["piper", "--output_file", "{out}"]) == ("piper", "--output_file", "{out}")
+    assert run(p, ["say", "--", "{text}", "-o", "{out}", 1.5]) == (
+        "say", "--", "{text}", "-o", "{out}", "1.5")
+    fails(p, "piper {out}", "must be a list")
+    fails(p, [], "must not be empty")
+    fails(p, ["piper"], "needs the placeholder '{out}'")
+    fails(p, ["piper", "{out}", "{voice}"], "unknown placeholder '{voice}'")
+    fails(p, ["piper", "{out}", True], "must be a list of strings")
+
+
+def test_length_px_or_percent():
+    p = length_px_or_percent(200, 4000)
+    assert run(p, 900) == 900
+    assert run(p, "70%") == "70%"
+    assert run(p, " 100% ") == "100%"
+    msg = "must be a whole number of px from 200 to 4000 or 'NN%' from 10% to 100%, got {}"
+    for bad in (100, 4001, "5%", "101%", "70", True, 900.5, "70 %x"):
+        fails(p, bad, msg.format(repr(bad)))
+
+
+# --- schema, parse_blocks, merge, resolve --------------------------------------------------
+
+TIMING_TABLE = {  # spec §4.2: key -> (default, side)
+    "glide_speed": (1600.0, "record"), "glide_min": (0.2, "record"), "glide_max": (0.7, "record"),
+    "click_pause": (0.4, "record"), "scroll_pause": (1.2, "record"), "settle": (0.5, "record"),
+    "drag_pause": (0.2, "record"), "step_hold": (0.0, "record"),
+    "fade": (0.4, "compose"), "caption_fade": (0.15, "compose"), "ripple": (0.35, "compose"),
+    "still_hold": (3.0, "compose"), "card_hold": (3.0, "compose"),
+}
+
+
+def test_schema_blocks_and_timing_table():
+    assert set(SCHEMA) == {"timing", "output", "audio", "style.caption", "style.cursor",
+                           "style.highlight", "style.zoom", "style.frame"}
+    assert SCENE_STYLE_BLOCKS == ("caption", "cursor", "highlight", "zoom")
+    assert {k: (key.default, key.side) for k, key in SCHEMA["timing"].items()} == TIMING_TABLE
+
+
+def test_defaults_equal_todays_constants():
+    assert DEFAULT_SETTINGS == Settings(timing=Timing())
+    assert DEFAULT_SETTINGS == resolve({})
+    assert Timing() == Timing(glide_speed=1600.0, glide_min=0.2, glide_max=0.7, click_pause=0.4,
+                              scroll_pause=1.2, settle=0.5, drag_pause=0.2, step_hold=0.0, fade=0.4,
+                              caption_fade=0.15, ripple=0.35, still_hold=3.0, card_hold=3.0)
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"glide_speed": 0}, "timing: key 'glide_speed': must be greater than 0, got 0"),
+    ({"glide_speed": 30000}, "timing: key 'glide_speed': must be a number from 0 to 20000"),
+    ({"click_pause": "11s"}, "timing: key 'click_pause': must be a number from 0 to 10"),
+    ({"step_hold": "61s"}, "timing: key 'step_hold': must be a number from 0 to 60"),
+    ({"fade": "3s"}, "timing: key 'fade': must be a number from 0 to 2"),
+    ({"caption_fade": "2s"}, "timing: key 'caption_fade': must be a number from 0 to 1"),
+    ({"ripple": 0}, "timing: key 'ripple': must be a number from 0.1 to 2"),
+    ({"still_hold": 0}, "timing: key 'still_hold': must be greater than 0"),
+    ({"card_hold": "601s"}, "timing: key 'card_hold': must be a number from 0 to 600"),
+    ({"glide_min": "6s"}, "timing: key 'glide_min': must be a number from 0 to 5"),
+    ({"bogus": 1}, "timing: unknown key 'bogus'"),
+])
+def test_parse_timing_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks(raw, BASE, "timing", ["timing"])
+    assert str(info.value).startswith(match)
+
+
+def test_parse_blocks_values_and_nulls():
+    tree = parse_blocks({"fade": "0.6s", "settle": None, "glide_speed": 1200}, BASE, "timing",
+                        ["timing"])
+    assert tree == {"timing": {"fade": 0.6, "glide_speed": 1200.0}}
+    assert parse_blocks({}, BASE, "timing", ["timing"]) == {}
+
+
+def test_parse_blocks_nested_style():
+    """Nested blocks: raw is the style mapping, keys are named block.key."""
+    with pytest.raises(ScenarioError, match=r"^style: unknown key 'cursor\.colour'$"):
+        parse_blocks({"cursor": {"colour": "red"}}, BASE, "style", ["style.cursor"])
+    with pytest.raises(ScenarioError, match=r"^style: key 'cursor': must be a mapping$"):
+        parse_blocks({"cursor": 3}, BASE, "style", ["style.cursor"])
+    with pytest.raises(ScenarioError, match=r"^style: unknown key 'bogus'$"):
+        parse_blocks({"bogus": {}}, BASE, "style", ["style.cursor"])
+    assert parse_blocks({"cursor": None, "zoom": {}}, BASE, "style",
+                        ["style.cursor", "style.zoom"]) == {}
+
+
+def test_merge_last_layer_wins_per_key():
+    a = {"timing": {"fade": 0.6, "settle": 1.0}}
+    b = {"timing": {"fade": 0.8}, "output": {"x": 1}}
+    assert merge(a, b) == {"timing": {"fade": 0.8, "settle": 1.0}, "output": {"x": 1}}
+    assert merge() == {}
+    assert a == {"timing": {"fade": 0.6, "settle": 1.0}}  # inputs untouched
+
+
+def test_resolve_applies_values_and_cross_key_rule():
+    got = resolve({"timing": {"fade": 0.6, "glide_min": 0.3}})
+    assert got.timing.fade == 0.6 and got.timing.glide_min == 0.3 and got.timing.settle == 0.5
+    with pytest.raises(ScenarioError, match=r"^timing: key 'glide_max': must be at least "
+                                            r"glide_min \(0\.8\), got 0\.7$"):
+        resolve({"timing": {"glide_min": 0.8}})
+
+
+# --- precedence through the loader ---------------------------------------------------------
+
+def write(tmp_path, site_extra=None, scenes=None, **extra):
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", **(site_extra or {})}))
+    scenes = scenes or {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]}}
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    return path
+
+
+def test_precedence_site_then_scenario_per_key_null_does_not_override(tmp_path):
+    sc = load_scenario(write(tmp_path, {"timing": {"fade": "0.6s", "settle": "1s"}},
+                             timing={"fade": "0.8s", "settle": None, "click_pause": "0.5s"}))
+    assert sc.site.settings == {"timing": {"fade": 0.6, "settle": 1.0}}
+    assert sc.settings == {"timing": {"fade": 0.8, "click_pause": 0.5}}
+    assert effective_tree(sc) == {"timing": {"fade": 0.8, "settle": 1.0, "click_pause": 0.5}}
+    t = effective_settings(sc, "a").timing
+    assert (t.fade, t.settle, t.click_pause, t.ripple) == (0.8, 1.0, 0.5, 0.35)
+
+
+def test_glide_max_below_glide_min_after_merge_is_error(tmp_path):
+    with pytest.raises(ScenarioError, match=r"timing: key 'glide_max': must be at least glide_min"):
+        load_scenario(write(tmp_path, {"timing": {"glide_min": "0.5s"}},
+                            timing={"glide_max": "0.3s"}))
+
+
+def test_effective_tree_scene_layer(tmp_path):
+    sc = load_scenario(write(tmp_path, timing={"fade": "0.8s"}))
+    sc.scenes["a"].style = {"style.cursor": {"size": 2.0}}  # what Task 5 will parse
+    sc.site.settings = {"style.cursor": {"size": 1.5, "style": "dot"}}
+    assert effective_tree(sc, "a")["style.cursor"] == {"size": 2.0, "style": "dot"}
+    assert effective_tree(sc, None)["style.cursor"] == {"size": 1.5, "style": "dot"}
+    assert effective_tree(sc, "_intro")["style.cursor"] == {"size": 1.5, "style": "dot"}
+
+
+# --- fingerprints --------------------------------------------------------------------------
+
+def test_fingerprint_inputs_only_non_defaults(tmp_path):
+    sc = load_scenario(write(tmp_path, timing={"fade": "0.4s", "click_pause": "0.6s",
+                                               "ripple": "0.5s"}))
+    assert fingerprint_inputs(sc, "a", "record") == ({"timing.click_pause": 0.6}, [])
+    assert fingerprint_inputs(sc, "a", "compose") == ({"timing.ripple": 0.5}, [])
+
+
+# Every schema key written out with its default value (contextual defaults included, once later
+# tasks add them). Writing these must leave the golden fingerprints alone.
+DEFAULTS_YAML: dict = {
+    "timing": {
+        "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
+        "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
+        "fade": "0.4s", "caption_fade": "150ms", "ripple": "0.35s", "still_hold": "3s",
+        "card_hold": 3,
+    },
+}
+
+# A non-default value for every schema key ("block.key").
+SAMPLES: dict = {
+    "timing.glide_speed": 1200, "timing.glide_min": "0.3s", "timing.glide_max": "1s",
+    "timing.click_pause": "0.6s", "timing.scroll_pause": "1.5s", "timing.settle": "0.8s",
+    "timing.drag_pause": "0.3s", "timing.step_hold": "0.5s", "timing.fade": "0.6s",
+    "timing.caption_fade": "0.25s", "timing.ripple": "0.5s", "timing.still_hold": "4s",
+    "timing.card_hold": "3.5s",
+}
+
+# "block.key" -> why it does not move exactly its own side's fingerprint.
+EXCEPTIONS: dict[str, str] = {}
+
+
+def all_keys() -> list[str]:
+    return [f"{block}.{key}" for block, keys in SCHEMA.items() for key in keys]
+
+
+def nest(block: str, key: str, value) -> dict:
+    """The YAML that sets ``block.key``: ``timing: {key: v}`` or ``style: {cursor: {key: v}}``."""
+    inner = {key: value}
+    for part in reversed(block.split(".")):
+        inner = {part: inner}
+    return inner
+
+
+def deep_merge(base: dict, more: dict) -> dict:
+    out = dict(base)
+    for k, v in more.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def at(tree: dict, block: str) -> dict:
+    for part in block.split("."):
+        tree = tree.get(part) or {}
+    return tree
+
+
+def test_tables_cover_the_schema():
+    assert {b: sorted(at(DEFAULTS_YAML, b)) for b in SCHEMA} == {b: sorted(SCHEMA[b]) for b in SCHEMA}
+    assert sorted(SAMPLES) == sorted(all_keys())
+
+
+@pytest.mark.parametrize("where", ["scenario", "site"])
+def test_explicit_defaults(tmp_path, where):
+    path = project(tmp_path)
+    target = path if where == "scenario" else path.parent / "sites" / "demo.yaml"
+    target.write_text(yaml.safe_dump(deep_merge(yaml.safe_load(target.read_text()), DEFAULTS_YAML)))
+    sc = load_scenario(path)
+    assert effective_settings(sc) == DEFAULT_SETTINGS
+    assert {n: record_fingerprint(sc, n) for n in NAMES} == GOLDEN_RECORD
+    assert {n: compose_fingerprint(sc, n) for n in NAMES} == GOLDEN_COMPOSE
+
+
+@pytest.mark.parametrize("dotted", sorted(SAMPLES))
+def test_schema_sides(tmp_path, dotted):
+    block, key = dotted.rsplit(".", 1)
+    base_dir, other_dir = tmp_path / "base", tmp_path / "other"
+    base_dir.mkdir()
+    other_dir.mkdir()
+    before = load_scenario(write(base_dir))
+    after = load_scenario(write(other_dir, **nest(block, key, SAMPLES[dotted])))
+    moved = {side for side, fp in (("record", record_fingerprint), ("compose", compose_fingerprint))
+             if fp(before, "a") != fp(after, "a")}
+    if dotted in EXCEPTIONS:
+        pytest.skip(EXCEPTIONS[dotted])
+    assert moved == {SCHEMA[block][key].side}
+
+
+def test_fingerprint_inputs_paths_are_files(tmp_path, monkeypatch):
+    """An is_file key that differs from the default lands in the file list."""
+    from annai import settings
+    from annai.settings import Key
+    (tmp_path / "m.mp3").write_bytes(b"x")
+    monkeypatch.setitem(settings.SCHEMA, "audio",
+                        {"music": Key(existing_file(), None, "compose", is_file=True)})
+    monkeypatch.setitem(settings.SECTIONS, "audio", _Audio)
+    monkeypatch.setattr(settings, "Settings", _Settings)
+    monkeypatch.setattr(settings, "DEFAULT_SETTINGS", settings.resolve({}))
+    sc = load_scenario(write(tmp_path, audio={"music": "m.mp3"}))
+    music = (tmp_path / "m.mp3").resolve()
+    assert fingerprint_inputs(sc, "a", "compose") == ({"audio.music": music}, [music])
+    assert fingerprint_inputs(sc, "a", "record") == ({}, [])
+    (tmp_path / "plain").mkdir()
+    plain = load_scenario(write(tmp_path / "plain"))
+    assert compose_fingerprint(sc, "a") != compose_fingerprint(plain, "a")
+
+
+from dataclasses import dataclass  # noqa: E402
+
+
+@dataclass(frozen=True)
+class _Audio:
+    music: Path | None = None
+
+
+@dataclass(frozen=True)
+class _Settings:
+    timing: Timing = Timing()
+    audio: _Audio = _Audio()

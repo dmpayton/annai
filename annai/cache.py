@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from annai.models import Scenario, effective_style, is_image_background
+from annai.settings import Side, fingerprint_inputs
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -26,6 +27,14 @@ _ASSETS = Path(__file__).parent / "assets"
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
 _MISSING = b"<annai:missing-file>"
+# Model fields added by the customization work, left out of the existing dumps so that old
+# fingerprints stay byte-identical. Their values reach the fingerprints through
+# settings.fingerprint_inputs, and only when they differ from the defaults.
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style",)
+NEW_STEP_FIELDS: tuple[str, ...] = ()
+NEW_CARD_FIELDS: tuple[str, ...] = ()
+# The Style keys the card dump has always hashed; new flat style keys are settings inputs.
+_CARD_STYLE_KEYS = {"caption_font", "accent", "logo", "card_template"}
 
 
 def clip_dir(sc: Scenario) -> Path:
@@ -92,6 +101,16 @@ def _digest(parts: list[bytes], files: list[Path | None]) -> str:
     return h.hexdigest()
 
 
+def _settings_inputs(sc: Scenario, scene: str, side: Side,
+                     parts: list[bytes], files: list[Path | None]) -> None:
+    """Append ``["settings", {non-default keys of side}]`` and their files, only when some
+    key of that side differs from the default (so default scenarios hash as before)."""
+    inputs, more = fingerprint_inputs(sc, scene, side)
+    if inputs:
+        parts.append(_json(["settings", _portable(inputs, sc.root)]))
+        files.extend(more)
+
+
 def recorded(sc: Scenario, scene: str) -> bool:
     """True for scenes that are filmed (they have steps); cards and stills are rendered at build."""
     return scene not in ("_intro", "_outro") and bool(sc.scenes[scene].steps)
@@ -105,7 +124,8 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
-    dump = s.model_dump()
+    dump = s.model_dump(exclude=set(NEW_SCENE_FIELDS))
+    dump["steps"] = [step.model_dump(exclude=set(NEW_STEP_FIELDS)) for step in s.steps]
     dump["caption"] = None
     for step in dump["steps"]:
         step["caption"] = None
@@ -119,19 +139,22 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
     runs = [step.arg for step in s.steps if step.verb == "run"]
-    return _digest(parts, [s.setup, *runs, sc.site.auth_hook])
+    files: list[Path | None] = [s.setup, *runs, sc.site.auth_hook]
+    _settings_inputs(sc, scene, "record", parts, files)
+    return _digest(parts, files)
 
 
 def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | None]]:
     card = sc.intro if scene == "_intro" else sc.outro
     style = effective_style(sc)
-    dump = card.model_dump() if card else None
+    dump = card.model_dump(exclude=set(NEW_CARD_FIELDS)) if card else None
     image = None
     if card and card.background and is_image_background(card.background):
         image = Path(card.background)
         dump["background"] = image  # an absolute image path: make it portable
     logo = style.logo if card is None or card.logo is None else card.logo
-    parts = [_json(_portable(dump, sc.root)), _json(_portable(style.model_dump(), sc.root))]
+    parts = [_json(_portable(dump, sc.root)),
+             _json(_portable(style.model_dump(include=_CARD_STYLE_KEYS), sc.root))]
     return parts, [logo or None, image, card.html if card else None, style.card_template]
 
 
@@ -165,7 +188,9 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             files = [s.still]
     assets = [_ASSETS / name for name in COMPOSE_ASSETS]
     parts.append(_json(list(COMPOSE_ASSETS)))
-    return _digest(parts, [*files, *assets])
+    files = [*files, *assets]
+    _settings_inputs(sc, scene, "compose", parts, files)
+    return _digest(parts, files)
 
 
 def write_sidecar(sc: Scenario, scene: str, *, fingerprint: str) -> None:

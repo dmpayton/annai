@@ -1,0 +1,389 @@
+"""The settings schema: every customization key, how it parses, its default and its side.
+
+Blocks (``timing``, ``output``, ``audio``, ``style.caption|cursor|highlight|zoom|frame``) are
+parsed at load into a ``Tree`` (block -> key -> validated value, only keys that were set and
+not null). Precedence is per key: scene ``style`` > scenario > site > default. ``resolve``
+turns a tree into frozen dataclasses with defaults filled in.
+
+Each key is ``record``-side (the browser waits or moves differently: a change re-records) or
+``compose``-side (only the drawing changes: a change rebuilds). Fingerprints hash a key only
+when its resolved value differs from ``resolve({})``, so writing a default changes nothing."""
+
+import math
+import re
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
+
+from annai.durations import parse_duration
+from annai.models import ScenarioError, _existing, _resolve, check_color, is_safe_color
+
+if TYPE_CHECKING:
+    from annai.models import Scenario
+
+Side = Literal["record", "compose"]
+Tree = dict[str, dict[str, Any]]
+Parser = Callable[[Any, str, Path], Any]
+
+
+@dataclass(frozen=True)
+class Key:
+    parse: Parser  # (raw value, dotted key, base dir) -> value; raises ScenarioError naming the key
+    default: Any
+    side: Side
+    is_file: bool = False
+
+
+def _fail(dotted: str, message: str) -> ScenarioError:
+    return ScenarioError(f"key {dotted!r}: {message}")
+
+
+def _g(x: float) -> str:
+    return f"{x:g}"
+
+
+def _real(value: Any) -> bool:
+    """A finite int or float; booleans are never numbers."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _range_check(v: float, raw: Any, dotted: str, lo: float, hi: float, above: bool,
+                 what: str = "a number") -> None:
+    if above and v <= lo:
+        raise _fail(dotted, f"must be greater than {_g(lo)}, got {raw!r}")
+    if v < lo or v > hi:
+        raise _fail(dotted, f"must be {what} from {_g(lo)} to {_g(hi)}, got {raw!r}")
+
+
+# --- leaf parser factories ------------------------------------------------------------------
+
+def duration(lo: float, hi: float, *, above: bool = False) -> Parser:
+    """Seconds in the duration grammar (``0.5s``, ``500ms``, ``1.5``), lo..hi (> lo if above)."""
+    def parse(value: Any, dotted: str, base: Path) -> float:
+        bad = f"must be a number from {_g(lo)} to {_g(hi)}, got {value!r}"
+        if isinstance(value, bool) or not (isinstance(value, str) or _real(value)):
+            raise _fail(dotted, bad)
+        if _real(value):
+            seconds = float(value)
+        else:
+            try:
+                seconds = parse_duration(value)
+            except ValueError:
+                raise _fail(dotted, bad) from None
+        _range_check(seconds, value, dotted, lo, hi, above)
+        return seconds
+    return parse
+
+
+def number(lo: float, hi: float, *, integer: bool = False, above: bool = False) -> Parser:
+    what = "a whole number" if integer else "a number"
+
+    def parse(value: Any, dotted: str, base: Path) -> float | int:
+        if not _real(value) or (integer and not float(value).is_integer()):
+            raise _fail(dotted, f"must be {what} from {_g(lo)} to {_g(hi)}, got {value!r}")
+        _range_check(float(value), value, dotted, lo, hi, above, what)
+        return int(value) if integer else float(value)
+    return parse
+
+
+def int_choice(*values: int) -> Parser:
+    listed = ", ".join(str(v) for v in values)
+
+    def parse(value: Any, dotted: str, base: Path) -> int:
+        if type(value) is not int or value not in values:
+            raise _fail(dotted, f"must be one of {listed}, got {value!r}")
+        return value
+    return parse
+
+
+def choice(*values: str) -> Parser:
+    listed = ", ".join(values)
+
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        if not isinstance(value, str) or value not in values:
+            raise _fail(dotted, f"must be one of {listed}, got {value!r}")
+        return value
+    return parse
+
+
+def boolean() -> Parser:
+    def parse(value: Any, dotted: str, base: Path) -> bool:
+        if not isinstance(value, bool):
+            raise _fail(dotted, "must be true or false")
+        return value
+    return parse
+
+
+def color() -> Parser:
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        return check_color(value, dotted)
+    return parse
+
+
+def color_or_image() -> Parser:
+    """Colour first (like card backgrounds): a safe colour is a colour, else an image path."""
+    def parse(value: Any, dotted: str, base: Path) -> str | Path:
+        if not isinstance(value, str) or not value.strip():
+            raise _fail(dotted, "must be a colour or an image path")
+        if is_safe_color(value):
+            return value.strip()
+        path = _resolve(value.strip(), base)
+        if not path.is_file():
+            raise _fail(dotted, f"not a colour, and file not found: {path}")
+        return path
+    return parse
+
+
+def existing_file() -> Parser:
+    def parse(value: Any, dotted: str, base: Path) -> Path:
+        return _existing(value, base, dotted)
+    return parse
+
+
+def text() -> Parser:
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise _fail(dotted, "must be a string")
+        return str(value)
+    return parse
+
+
+def items(parse_one: Parser, *, unique: bool = True, nonempty: bool = True) -> Parser:
+    """A list of ``parse_one`` values, returned as a tuple."""
+    def parse(value: Any, dotted: str, base: Path) -> tuple:
+        if not isinstance(value, list):
+            raise _fail(dotted, "must be a list")
+        if nonempty and not value:
+            raise _fail(dotted, "must not be empty")
+        out = []
+        for item in value:
+            parsed = parse_one(item, dotted, base)
+            if unique and parsed in out:
+                raise _fail(dotted, f"duplicate {item!r}")
+            out.append(parsed)
+        return tuple(out)
+    return parse
+
+
+_PLACEHOLDER = re.compile(r"\{(\w*)\}")
+
+
+def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
+    """A command as an argv list (never run through a shell), with ``{name}`` placeholders."""
+    def parse(value: Any, dotted: str, base: Path) -> tuple[str, ...]:
+        if not isinstance(value, list):
+            raise _fail(dotted, "must be a list")
+        if not value:
+            raise _fail(dotted, "must not be empty")
+        if any(isinstance(a, bool) or not isinstance(a, (str, int, float)) for a in value):
+            raise _fail(dotted, "must be a list of strings")
+        args = tuple(str(a) for a in value)
+        found = [name for a in args for name in _PLACEHOLDER.findall(a)]
+        for name in found:
+            if name not in placeholders:
+                raise _fail(dotted, f"unknown placeholder '{{{name}}}'")
+        for name in required:
+            if name not in found:
+                raise _fail(dotted, f"needs the placeholder '{{{name}}}'")
+        return args
+    return parse
+
+
+_PERCENT = re.compile(r"^\s*(\d+)%\s*$")
+
+
+def length_px_or_percent(lo_px: int, hi_px: int) -> Parser:
+    """A whole number of px (returned as int) or ``"NN%"`` with NN 10..100 (returned as str)."""
+    def parse(value: Any, dotted: str, base: Path) -> int | str:
+        if type(value) is int and lo_px <= value <= hi_px:
+            return value
+        match = _PERCENT.match(value) if isinstance(value, str) else None
+        if match and 10 <= int(match.group(1)) <= 100:
+            return f"{int(match.group(1))}%"
+        raise _fail(dotted, f"must be a whole number of px from {lo_px} to {hi_px} "
+                            f"or 'NN%' from 10% to 100%, got {value!r}")
+    return parse
+
+
+# --- the schema -----------------------------------------------------------------------------
+
+SCHEMA: dict[str, dict[str, Key]] = {
+    "timing": {
+        "glide_speed": Key(number(0, 20000, above=True), 1600.0, "record"),
+        "glide_min": Key(duration(0, 5), 0.2, "record"),
+        "glide_max": Key(duration(0, 5), 0.7, "record"),
+        "click_pause": Key(duration(0, 10), 0.4, "record"),
+        "scroll_pause": Key(duration(0, 10), 1.2, "record"),
+        "settle": Key(duration(0, 10), 0.5, "record"),
+        "drag_pause": Key(duration(0, 10), 0.2, "record"),
+        "step_hold": Key(duration(0, 60), 0.0, "record"),
+        "fade": Key(duration(0, 2), 0.4, "compose"),
+        "caption_fade": Key(duration(0, 1), 0.15, "compose"),
+        "ripple": Key(duration(0.1, 2), 0.35, "compose"),
+        "still_hold": Key(duration(0, 600, above=True), 3.0, "compose"),
+        "card_hold": Key(duration(0, 600, above=True), 3.0, "compose"),
+    },
+    "output": {},
+    "audio": {},
+    "style.caption": {},
+    "style.cursor": {},
+    "style.highlight": {},
+    "style.zoom": {},
+    "style.frame": {},
+}
+TOP_BLOCKS = tuple(b for b in SCHEMA if "." not in b)  # timing, output, audio
+STYLE_BLOCKS = tuple(b.split(".", 1)[1] for b in SCHEMA if b.startswith("style."))
+SCENE_STYLE_BLOCKS = ("caption", "cursor", "highlight", "zoom")
+
+
+def parse_blocks(raw: dict, base: Path, where: str, blocks: Iterable[str]) -> Tree:
+    """Validate the mapping ``raw`` found at ``where``.
+
+    With one top-level block (``["timing"]``), ``raw`` is that block's mapping and keys are
+    named as is (``timing: key 'fade'``). With nested blocks (``["style.cursor", ...]``),
+    ``raw`` is the parent mapping (``style``) and keys are named ``cursor.size``. Unknown keys
+    are errors; null values and null blocks are "not set"."""
+    blocks = list(blocks)
+    tree: Tree = {}
+    if len(blocks) == 1 and "." not in blocks[0]:
+        sections = {"": (blocks[0], raw)}
+    else:
+        parents = {b.rsplit(".", 1)[0] for b in blocks}
+        if len(parents) != 1 or any("." not in b for b in blocks):
+            raise ValueError(f"parse_blocks: blocks must share one parent, got {blocks}")
+        names = {b.rsplit(".", 1)[1]: b for b in blocks}
+        for name in raw:
+            if name not in names:
+                raise ScenarioError(f"{where}: unknown key {str(name)!r}")
+        sections = {}
+        for name, value in raw.items():
+            if value is None:
+                continue
+            if not isinstance(value, dict):
+                raise ScenarioError(f"{where}: key {name!r}: must be a mapping")
+            sections[f"{name}."] = (names[name], value)
+    for prefix, (block, mapping) in sections.items():
+        schema = SCHEMA[block]
+        for key in mapping:
+            if key not in schema:
+                raise ScenarioError(f"{where}: unknown key {prefix + str(key)!r}")
+        values = {}
+        for key, value in mapping.items():
+            if value is None:
+                continue
+            try:
+                values[key] = schema[key].parse(value, prefix + key, base)
+            except ScenarioError as exc:
+                raise ScenarioError(f"{where}: {exc}") from None
+        if values:
+            tree[block] = values
+    return tree
+
+
+def merge(*layers: Tree) -> Tree:
+    """Per key, the last layer that sets it wins. Inputs are not modified."""
+    out: Tree = {}
+    for layer in layers:
+        for block, values in layer.items():
+            out.setdefault(block, {}).update(values)
+    return out
+
+
+def effective_tree(sc: "Scenario", scene: str | None = None) -> Tree:
+    """Site, then scenario, then the scene's ``style`` (none for cards or ``scene=None``)."""
+    layers = [sc.site.settings, sc.settings]
+    if scene is not None and scene in sc.scenes:
+        layers.append(sc.scenes[scene].style)
+    return merge(*layers)
+
+
+# --- resolved settings ----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Timing:
+    glide_speed: float = 1600.0
+    glide_min: float = 0.2
+    glide_max: float = 0.7
+    click_pause: float = 0.4
+    scroll_pause: float = 1.2
+    settle: float = 0.5
+    drag_pause: float = 0.2
+    step_hold: float = 0.0
+    fade: float = 0.4
+    caption_fade: float = 0.15
+    ripple: float = 0.35
+    still_hold: float = 3.0
+    card_hold: float = 3.0
+
+
+@dataclass(frozen=True)
+class Settings:
+    timing: Timing = Timing()
+
+
+# Block -> the dataclass its keys resolve into; the Settings field is the block's last name
+# segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
+SECTIONS: dict[str, type] = {"timing": Timing}
+
+
+def _where(block: str, key: str) -> str:
+    """How errors name a key: ``timing: key 'glide_max'`` or ``style: key 'zoom.scale'``."""
+    if "." in block:
+        parent, name = block.rsplit(".", 1)
+        return f"{parent}: key {f'{name}.{key}'!r}"
+    return f"{block}: key {key!r}"
+
+
+def resolve(tree: Tree) -> Settings:
+    """Fill defaults (contextual ones included) and check cross-key rules."""
+    sections = {}
+    for block, cls in SECTIONS.items():
+        given = tree.get(block, {})
+        values = {k: given.get(k, key.default) for k, key in SCHEMA[block].items()}
+        sections[block.rsplit(".", 1)[-1]] = cls(**values)
+    settings = Settings(**sections)
+    t = settings.timing
+    if t.glide_max < t.glide_min:
+        raise ScenarioError(f"{_where('timing', 'glide_max')}: must be at least glide_min "
+                            f"({_g(t.glide_min)}), got {_g(t.glide_max)}")
+    return settings
+
+
+DEFAULT_SETTINGS = resolve({})
+
+
+def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
+    """Resolved settings for a scene (or video-wide with ``None``). Not cached: tests mutate
+    scenarios."""
+    return resolve(effective_tree(sc, scene))
+
+
+def _record_extras(sc: "Scenario", scene: str, settings: Settings) -> dict[str, Any]:
+    """Record-side inputs derived from compose-looking settings (Task 4: caption clearance)."""
+    return {}
+
+
+def fingerprint_inputs(sc: "Scenario", scene: str, side: Side) -> tuple[dict[str, Any], list[Path]]:
+    """The ``side`` keys whose resolved value differs from ``DEFAULT_SETTINGS``, keyed
+    ``block.key``, plus the files named by such ``is_file`` keys. Paths are left as Paths
+    for the caller to make portable."""
+    settings = effective_settings(sc, scene)
+    inputs: dict[str, Any] = {}
+    files: list[Path] = []
+    for block in SECTIONS:
+        name = block.rsplit(".", 1)[-1]
+        mine, default = getattr(settings, name), getattr(DEFAULT_SETTINGS, name)
+        for field in fields(mine):
+            key = SCHEMA[block].get(field.name)
+            if key is None or key.side != side:
+                continue
+            value = getattr(mine, field.name)
+            if value == getattr(default, field.name):
+                continue
+            inputs[f"{block}.{field.name}"] = value
+            if key.is_file and isinstance(value, Path):
+                files.append(value)
+    if side == "record":
+        inputs.update(_record_extras(sc, scene, settings))
+    return inputs, files

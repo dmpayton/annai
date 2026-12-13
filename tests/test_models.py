@@ -485,3 +485,71 @@ def test_steps_scene_hold_zero_still_allowed(tmp_path):
     scene = load_scenario(make_scenario(
         tmp_path, {"x": {"steps": [{"hold": 1}], "hold": 0}})).scenes["x"]
     assert scene.hold == 0
+
+
+# --- settings blocks (customization Task 2) -----------------------------------------------
+
+def test_timing_block_parsed_into_settings(tmp_path):
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}},
+                                     timing={"fade": "0.6s", "glide_speed": 1200}))
+    assert sc.settings == {"timing": {"fade": 0.6, "glide_speed": 1200.0}}
+    assert sc.site.settings == {}
+    assert sc.scenes["a"].style == {}
+
+
+def test_site_timing_block_parsed(tmp_path):
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}})
+    (tmp_path / "sites" / "demo.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", "timing": {"settle": "1s"}}))
+    assert load_scenario(path).site.settings == {"timing": {"settle": 1.0}}
+
+
+@pytest.mark.parametrize("extra,match", [
+    ({"timing": {"glide_speed": 0}}, r"^timing: key 'glide_speed': must be greater than 0, got 0$"),
+    ({"timing": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'timing\.bogus'$"),
+    ({"output": {"size": "1080p"}}, r"^scenario .*t\.yaml: unknown key 'output\.size'$"),
+    ({"audio": {"music": "a.mp3"}}, r"^scenario .*t\.yaml: unknown key 'audio\.music'$"),
+    ({"timing": 5}, r"^scenario .*t\.yaml: 'timing' must be a mapping$"),
+    ({"style": {"cursor": {"colour": "red"}}}, r"^style: unknown key 'cursor\.colour'$"),
+    ({"style": {"cursor": "big"}}, r"^style: key 'cursor': must be a mapping$"),
+])
+def test_bad_settings_blocks_rejected(tmp_path, extra, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, **extra))
+
+
+@pytest.mark.parametrize("site,match", [
+    ({"timing": {"fade": "5s"}}, r"demo\.yaml: timing: key 'fade': must be a number from 0 to 2"),
+    ({"timing": {"bogus": 1}}, r"demo\.yaml: unknown key 'timing\.bogus'$"),
+    ({"output": {"size": "4k"}}, r"demo\.yaml: unknown key 'output\.size'$"),
+    ({"style": {"zoom": {"scale": 2}}}, r"demo\.yaml: style: unknown key 'zoom\.scale'$"),
+])
+def test_bad_site_settings_blocks_rejected(tmp_path, site, match):
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}})
+    (tmp_path / "sites" / "demo.yaml").write_text(yaml.safe_dump({"base_url": "http://x", **site}))
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(path)
+
+
+def test_null_blocks_are_unset(tmp_path):
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png", "style": None}},
+                                     timing=None, output=None, audio={}))
+    assert sc.settings == {} and sc.scenes["a"].style == {}
+
+
+@pytest.mark.parametrize("style,match", [
+    ({"frame": {}}, r"^scene 'a': style: key 'frame' is not allowed in a scene$"),
+    ({"accent": "red"}, r"^scene 'a': style: key 'accent' is not allowed in a scene$"),
+    ({"bogus": {}}, r"^scene 'a': style: unknown key 'bogus'$"),
+    ({"cursor": {"size": 2}}, r"^scene 'a': style: unknown key 'cursor\.size'$"),
+    ("dot", r"^scene 'a': 'style' must be a mapping$"),
+])
+def test_scene_style_restricted(tmp_path, style, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png", "style": style}}))
+
+
+def test_scene_style_allowed_blocks_accepted(tmp_path):
+    sc = load_scenario(make_scenario(
+        tmp_path, {"a": {"steps": [{"go": "/"}], "style": {"cursor": {}, "zoom": None}}}))
+    assert sc.scenes["a"].style == {}

@@ -18,12 +18,18 @@ RESERVED_SCENES = ("_intro", "_outro")
 DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
 _SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur", "style")
+SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur", "style",
+                 "timing", "output", "audio")
+# The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
+# annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template")
+SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style")
 CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html")
 SITE_KEYS = {
     "base_url": None, "blur": None,
     "auth": ("hook",), "browser": ("executable",), "style": STYLE_KEYS,
+    # validated against annai.settings.SCHEMA
+    "timing": None, "output": None, "audio": None,
 }
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
                      "width", "height")
@@ -208,6 +214,7 @@ class Scene(BaseModel):
     still: Path | None = None
     caption: str | None = None
     hold: float | None = None
+    style: dict = {}  # a settings Tree restricted to settings.SCENE_STYLE_BLOCKS
 
 
 class Card(BaseModel):
@@ -242,6 +249,7 @@ class Site(BaseModel):
     browser_executable: Path | None = None
     style: Style = Style()
     blur: list[str] = []
+    settings: dict = {}  # a settings Tree: timing, output, audio and the style blocks
 
 
 class Scenario(BaseModel):
@@ -256,6 +264,7 @@ class Scenario(BaseModel):
     scenes: dict[str, Scene]
     blur: list[str] = []
     style: Style = Style()
+    settings: dict = {}  # a settings Tree: timing, output, audio and the style blocks
 
     def ordered_scene_names(self) -> list[str]:
         names = list(self.scenes)
@@ -305,8 +314,10 @@ def load_site(path: Path) -> Site:
         sections[key] = data.get(key) or {}
         if not isinstance(sections[key], dict):
             raise ScenarioError(f"site file {path}: {key!r} must be a mapping")
-        _reject_unknown(sections[key], SITE_KEYS[key], f"site file {path}", f"{key}.")
+        if key != "style":
+            _reject_unknown(sections[key], SITE_KEYS[key], f"site file {path}", f"{key}.")
     auth, browser, style = sections["auth"], sections["browser"], sections["style"]
+    settings = _parse_settings(data, style, base, f"site file {path}", f"site file {path}: ")
     try:
         return Site(
             base_url=data.get("base_url"),
@@ -314,6 +325,7 @@ def load_site(path: Path) -> Site:
             browser_executable=_resolve(browser.get("executable"), base),
             style=_parse_style(style, base, f"site file {path}: style"),
             blur=data.get("blur") or [],
+            settings=settings,
         )
     except ValidationError as exc:
         raise ScenarioError(f"site file {path}: {_fmt_validation(exc)}") from None
@@ -362,6 +374,43 @@ def _parse_style(raw: dict, base: Path, where: str) -> Style:
         )
     except ScenarioError as exc:
         raise ScenarioError(f"{where}: {exc}") from None
+
+
+def _parse_settings(data: dict, style: dict, base: Path, file_where: str, prefix: str) -> dict:
+    """The settings Tree of a site or scenario file: its ``timing``, ``output`` and ``audio``
+    blocks and the nested blocks of its ``style`` mapping. ``file_where`` names the file in
+    unknown-key errors (``scenario x.yaml: unknown key 'output.size'``); ``prefix`` goes
+    before block-relative errors (``timing: key 'fade': ...``)."""
+    from annai import settings  # annai.settings imports this module
+
+    _reject_unknown(style, (*STYLE_KEYS, *settings.STYLE_BLOCKS), file_where, "style.")
+    tree = settings.parse_blocks({k: v for k, v in style.items() if k not in STYLE_KEYS}, base,
+                                 f"{prefix}style",
+                                 [f"style.{b}" for b in settings.STYLE_BLOCKS])
+    for block in settings.TOP_BLOCKS:
+        raw = data.get(block)
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            raise ScenarioError(f"{file_where}: {block!r} must be a mapping")
+        _reject_unknown(raw, settings.SCHEMA[block], file_where, f"{block}.")
+        tree.update(settings.parse_blocks(raw, base, f"{prefix}{block}", [block]))
+    return tree
+
+
+def _parse_scene_style(name: str, raw: Any, root: Path) -> dict:
+    from annai import settings  # annai.settings imports this module
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ScenarioError(f"scene {name!r}: 'style' must be a mapping")
+    for key in raw:
+        if key in STYLE_KEYS or (key in settings.STYLE_BLOCKS
+                                 and key not in settings.SCENE_STYLE_BLOCKS):
+            raise ScenarioError(f"scene {name!r}: style: key {key!r} is not allowed in a scene")
+    return settings.parse_blocks(raw, root, f"scene {name!r}: style",
+                                 [f"style.{b}" for b in settings.SCENE_STYLE_BLOCKS])
 
 
 def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
@@ -442,7 +491,7 @@ def _parse_viewport(value: Any) -> tuple[int, int]:
 def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     if not isinstance(raw, dict):
         raise ScenarioError(f"scene {name!r}: must be a mapping")
-    unknown = set(raw) - {"start", "setup", "steps", "still", "caption", "hold"}
+    unknown = set(raw) - set(SCENE_KEYS)
     if unknown:
         raise ScenarioError(f"scene {name!r}: unknown key {sorted(unknown)[0]!r}")
     if raw.get("still") and raw.get("steps"):
@@ -471,6 +520,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             still = _existing(raw["still"], root, "still")
         except ScenarioError as exc:
             raise ScenarioError(f"scene {name!r}: {exc}") from None
+    style = _parse_scene_style(name, raw.get("style"), root)
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -485,6 +535,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             still=still,
             caption=caption,
             hold=hold,
+            style=style,
         )
     except (ValueError, ValidationError) as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
@@ -502,7 +553,7 @@ def load_scenario(path: Path) -> Scenario:
     raw_style = data.get("style") or {}
     if not isinstance(raw_style, dict):
         raise ScenarioError(f"scenario {path}: 'style' must be a mapping")
-    _reject_unknown(raw_style, STYLE_KEYS, f"scenario {path}", "style.")
+    settings = _parse_settings(data, raw_style, root, f"scenario {path}", "")
     style = _parse_style(raw_style, root, "style")
     intro = _parse_card("intro", data.get("intro"), root)
     outro = _parse_card("outro", data.get("outro"), root)
@@ -520,7 +571,7 @@ def load_scenario(path: Path) -> Scenario:
             raise ScenarioError(f"scene {name!r}: name is reserved")
         scenes[name] = _parse_scene(name, raw, root)
     try:
-        return Scenario(
+        sc = Scenario(
             name=path.stem,
             path=path,
             root=root,
@@ -532,6 +583,23 @@ def load_scenario(path: Path) -> Scenario:
             scenes=scenes,
             blur=data.get("blur") or [],
             style=style,
+            settings=settings,
         )
     except ValidationError as exc:
         raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None
+    _check_settings(sc)
+    return sc
+
+
+def _check_settings(sc: Scenario) -> None:
+    """Cross-key rules only hold after the merge: check video-wide, then each scene that
+    adds its own style layer."""
+    from annai.settings import effective_settings  # annai.settings imports this module
+
+    effective_settings(sc)
+    for name, scene in sc.scenes.items():
+        if scene.style:
+            try:
+                effective_settings(sc, name)
+            except ScenarioError as exc:
+                raise ScenarioError(f"scene {name!r}: {exc}") from None
