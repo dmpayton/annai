@@ -15,6 +15,18 @@ brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
 ```
 
+Three shorter scenarios share the same app and site file; each is a page in
+the docs' examples gallery (`docs/examples/`):
+
+```
+cards.yaml             a styled intro card, a still and an html: outro (nothing recorded)
+blur.yaml              site and scenario blur: lists together
+follow.yaml            a highlight ring that follows its element through a scroll
+brand/outro.html       the html: outro card used by cards.yaml
+```
+
+Record and build them the same way, e.g. `annai build examples/demo/cards.yaml`.
+
 ## Run it
 
 Install first (see the main README):

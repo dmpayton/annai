@@ -1,0 +1,25 @@
+# Cards only: nothing is recorded, so `annai build` alone makes the video.
+# A styled built-in intro, a still, and an outro that is a hand-written HTML page.
+title: Card styles
+site: demo
+viewport: 1280x720
+
+intro:
+  card: "Release notes"
+  subtitle: "Taskboard 2.4 · December"
+  background: "#1b1f3b"         # a colour, so no image is needed
+  accent: "#f59f00"             # the bar under the title
+  text_color: "#fdf6e3"
+  font: "Georgia, serif"
+  logo: brand/logo.svg
+  hold: 3s
+
+outro:
+  html: brand/outro.html        # rendered as is; only `hold` may go with it
+  hold: 3s
+
+scenes:
+  email:
+    still: emails/reminder.html
+    caption: "New: a morning email for overdue tasks."
+    hold: 3s

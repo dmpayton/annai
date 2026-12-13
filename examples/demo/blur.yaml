@@ -1,0 +1,16 @@
+# Blur: the site file blurs ".api-key"; this scenario adds the assignee names.
+title: Blurred fields
+site: demo                      # sites/demo.yaml sets blur: [".api-key"]
+viewport: 1280x720
+blur: [".task-list .who"]       # added to the site's list
+
+scenes:
+  secrets:
+    start: /index.html
+    steps:
+      - highlight: ".api-key"
+        caption: "The sync key is blurred in the page, before a frame is filmed."
+        hold: 3s
+      - highlight: { css: ".task-list li .who", nth: 0 }
+        caption: "This scenario also blurs who each task is assigned to."
+        hold: 3s
