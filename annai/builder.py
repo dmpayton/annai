@@ -9,13 +9,12 @@ from annai.browser import executable
 from annai.cache import (
     clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
 )
-from annai.compose import (
-    CARD_HOLD, DEFAULT_HOLD, caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video,
-)
+from annai.compose import caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video
 from annai.models import Card, Scenario, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
 )
+from annai.settings import effective_settings
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -112,11 +111,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         # changed since load, so it sits inside the try: any failure is a BuildError.
         plans = []  # (name, kind, data)
         resized = []  # recorded scenes whose timeline viewport is not the scenario's
+        looks = {name: effective_settings(sc, name) for name in states}
         for name in states:
+            timing = looks[name].timing
             if name in ("_intro", "_outro"):
                 card = sc.intro if name == "_intro" else sc.outro
                 job = jobs[("card", name)] = card_job(card)
-                plans.append((name, "card", (job, card.hold or CARD_HOLD)))
+                plans.append((name, "card", (job, card.hold or timing.card_hold)))
             elif recorded(sc, name):
                 tl = load_timeline(timeline_path(sc, name))
                 if tl is None:  # status() checked this; the file changed since
@@ -129,7 +130,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 plans.append((name, "video", (tl, spans)))
             else:
                 scene = sc.scenes[name]
-                hold = scene.hold if scene.hold is not None else DEFAULT_HOLD
+                hold = scene.hold if scene.hold is not None else timing.still_hold
                 job = still_job(scene.still)
                 if job is not None:
                     jobs[("still", name)] = job
@@ -149,11 +150,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for name, kind, data in plans:
             if kind == "card":
                 job, hold = data
-                clips.append(image_clip(pngs[job], hold, [], viewport))
+                clips.append(image_clip(pngs[job], hold, [], viewport, looks[name]))
             elif kind == "video":
                 tl, spans = data
                 captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
-                clip = scene_clip(clip_path(sc, name), tl, captions, style)
+                clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name])
                 clips.append(clip)
                 if tuple(clip.size) != tuple(viewport):
                     raise BuildError(
@@ -163,7 +164,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 scene, hold, job = data
                 captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []
                 image = pngs[job] if job is not None else fit_image(scene.still, viewport)
-                clips.append(image_clip(image, hold, captions, viewport))
+                clips.append(image_clip(image, hold, captions, viewport, looks[name]))
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")

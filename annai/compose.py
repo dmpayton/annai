@@ -4,6 +4,7 @@ import bisect
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from moviepy import (
@@ -18,6 +19,7 @@ from PIL import Image, ImageOps
 
 from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
+from annai.settings import DEFAULT_SETTINGS, Settings
 from annai.sprites import (
     CURSOR_HOTSPOT,
     RING_MARGIN,
@@ -29,16 +31,40 @@ from annai.sprites import (
 )
 from annai.timeline import Highlight, Timeline
 
+if TYPE_CHECKING:  # declared by later tasks; StageInputs names them now
+    from annai.overlay import OverlayPlan
+    from annai.stage import Geometry
+
 FPS = 25
 TICK = 0.04  # one frame; pointer samples are this far apart during a glide
-FADE = 0.4
-CAPTION_FADE = 0.15
-RIPPLE = 0.35
-DEFAULT_HOLD = 3.0  # a still with no `hold`
-CARD_HOLD = 3.0
+# The defaults of the ``timing`` block (annai/settings.py); clips read theirs from ``look``.
+FADE = DEFAULT_SETTINGS.timing.fade
+CAPTION_FADE = DEFAULT_SETTINGS.timing.caption_fade
+RIPPLE = DEFAULT_SETTINGS.timing.ripple
+DEFAULT_HOLD = DEFAULT_SETTINGS.timing.still_hold  # a still with no `hold`
+CARD_HOLD = DEFAULT_SETTINGS.timing.card_hold
 
 Sample = tuple[float, float, float]  # (t, x, y)
 Span = tuple[float, float, Path]  # (start, end, caption PNG)
+
+
+@dataclass(frozen=True)
+class StageInputs:
+    """What only the builder knows about a clip's stage. ``None`` in place of a StageInputs
+    means the pass-through path (the recording at its own size, as before customization).
+
+    - ``geo``: the canvas geometry, video-wide.
+    - ``backgrounds``: window chrome images, ``(start time, RGB array)`` per URL segment.
+    - ``force_staged``: the build decided every clip goes through the stage.
+    - ``plan``, ``rects``: the scene's overlay plan and camera rects, when the builder already
+      computed them, so they are not computed twice.
+
+    Accepted and not read yet: the fields are declared now so the signatures stay put."""
+    geo: "Geometry | None" = None
+    backgrounds: "tuple[tuple[float, np.ndarray], ...]" = ()
+    force_staged: bool = False
+    plan: "OverlayPlan | None" = None
+    rects: "np.ndarray | None" = None
 
 
 # --- timing ------------------------------------------------------------------
@@ -140,19 +166,20 @@ def _moving(sprite: np.ndarray, points: list[Sample], start: float, end: float,
     return ImageClip(sprite).with_start(start).with_duration(end - start).with_position(pos)
 
 
-def _caption_layers(captions: list[Span], viewport: tuple[int, int], length: float) -> list[VideoClip]:
+def _caption_layers(captions: list[Span], viewport: tuple[int, int], length: float,
+                    caption_fade: float) -> list[VideoClip]:
     layers = []
     for start, end, png in captions:
         start, end = max(start, 0.0), min(end, length)
         if end <= start:
             continue
         clip = ImageClip(str(png))
-        fade = min(CAPTION_FADE, (end - start) / 2)
-        layers.append(
-            clip.with_start(start).with_duration(end - start)
-            .with_position(caption_position(clip.size, viewport))
-            .with_effects([vfx.CrossFadeIn(fade), vfx.CrossFadeOut(fade)])
-        )
+        clip = (clip.with_start(start).with_duration(end - start)
+                .with_position(caption_position(clip.size, viewport)))
+        fade = min(caption_fade, (end - start) / 2)
+        if fade > 0:
+            clip = clip.with_effects([vfx.CrossFadeIn(fade), vfx.CrossFadeOut(fade)])
+        layers.append(clip)
     return layers
 
 
@@ -163,27 +190,33 @@ def _relative_cursor(tl: Timeline) -> list[Sample]:
     return points
 
 
-def _faded(layers: list[VideoClip], size: tuple[int, int], duration: float) -> CompositeVideoClip:
+def _faded(layers: list[VideoClip], size: tuple[int, int], duration: float,
+           fade: float) -> CompositeVideoClip:
+    """Composite ``layers`` over black, faded in and out over ``fade`` s (0: hard cuts)."""
     # An opaque background colour: the composite gets no mask to compute per frame.
     comp = CompositeVideoClip(layers, size=size, bg_color=(0, 0, 0)).with_duration(duration)
-    return comp.with_effects([vfx.FadeIn(FADE), vfx.FadeOut(FADE)])
+    if fade <= 0:
+        return comp
+    return comp.with_effects([vfx.FadeIn(fade), vfx.FadeOut(fade)])
 
 
-def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style) -> CompositeVideoClip:
+def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style,
+               look: Settings = DEFAULT_SETTINGS, stage: StageInputs | None = None) -> VideoClip:
     """The recording cut to ``[tl.start, tl.end]`` with ring, captions, ripples, cursor and fades.
 
     ``captions`` holds caption PNG spans relative to ``tl.start`` (see ``caption_spans``).
+    ``look`` is the scene's resolved settings; ``stage`` is not read yet (pass-through).
     """
     source = VideoFileClip(str(video), audio=False)
     try:
-        return _scene_clip(source, video, tl, captions, style)
+        return _scene_clip(source, video, tl, captions, style, look)
     except BaseException:
         source.close()
         raise
 
 
 def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
-                style: Style) -> CompositeVideoClip:
+                style: Style, look: Settings) -> CompositeVideoClip:
     end = min(tl.end, source.duration)
     if end <= tl.start:
         raise ValueError(f"{video}: timeline start {tl.start} is past the clip end {end}")
@@ -197,10 +230,11 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
             layers.append(_moving(ring_sprite(run.w, run.h, accent), run.points,
                                   run.start, run.end, RING_MARGIN, RING_MARGIN))
 
-    layers += _caption_layers(captions, tl.viewport, length)
+    timing = look.timing
+    layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade)
 
     frames = ripple_sprites(accent)
-    step = RIPPLE / RIPPLE_FRAMES
+    step = timing.ripple / RIPPLE_FRAMES
     for t, x, y in tl.clicks:
         t -= tl.start
         if t < 0:
@@ -219,7 +253,7 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
         layers.append(_moving(cursor_sprite(), points, points[0][0], length, hx, hy,
                               hold_gap=2 * TICK))
 
-    return _faded(layers, base.size, length)
+    return _faded(layers, base.size, length, timing.fade)
 
 
 def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
@@ -233,8 +267,11 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
 
 
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
-               viewport: tuple[int, int]) -> CompositeVideoClip:
-    """A still (card render or image) shown for ``duration`` with its captions and fades."""
+               viewport: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
+               stage: StageInputs | None = None) -> VideoClip:
+    """A still (card render or image) shown for ``duration`` with its captions and fades.
+
+    ``look`` is the resolved settings; ``stage`` is not read yet (pass-through)."""
     if not isinstance(image, np.ndarray):
         arr = fit_image(Path(image), viewport)
     elif image.ndim == 2:
@@ -242,7 +279,9 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
     else:
         arr = image[:, :, :3]
     base = ImageClip(arr).with_duration(duration)
-    return _faded([base, *_caption_layers(captions, viewport, duration)], viewport, duration)
+    t = look.timing
+    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade)],
+                  viewport, duration, t.fade)
 
 
 # --- output ------------------------------------------------------------------

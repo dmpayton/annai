@@ -18,6 +18,7 @@ from annai.cache import (
     status, timeline_path, write_sidecar,
 )
 from annai.models import load_scenario
+from annai.settings import DEFAULT_SETTINGS
 from annai.render import RenderJob, caption_html, caption_position, render_dir
 from annai.timeline import Timeline, save_timeline
 
@@ -103,14 +104,15 @@ class FakeClip:
 @pytest.fixture
 def fakes(monkeypatch):
     """Stub the renderer, scene_clip and write_video; record what they were given."""
-    calls = {"jobs": [], "write": [], "render": 0}
+    calls = {"jobs": [], "write": [], "render": 0, "looks": {}}
 
     def fake_render(jobs, cache, executable):
         calls["render"] += 1
         calls["jobs"] = list(jobs)
         return {j: cache / "x.png" for j in jobs}
 
-    def fake_scene_clip(video, tl, captions, style):
+    def fake_scene_clip(video, tl, captions, style, look=DEFAULT_SETTINGS, stage=None):
+        calls["looks"][video.stem] = look
         return FakeClip(tl.end - tl.start, tl.viewport)
 
     def fake_write(clips, out, *, bitrate):
@@ -368,10 +370,11 @@ def test_parse_size_rejects_overflow_and_non_ascii_digits(value):
 @pytest.fixture
 def stills(monkeypatch, fakes):
     """Record image_clip / fit_image calls; return a FakeClip with the requested duration."""
-    calls = {"image": [], "fit": []}
+    calls = {"image": [], "fit": [], "looks": []}
 
-    def fake_image_clip(image, duration, captions, viewport):
+    def fake_image_clip(image, duration, captions, viewport, look=DEFAULT_SETTINGS, stage=None):
         calls["image"].append((image, duration, captions, viewport))
+        calls["looks"].append(look)
         return FakeClip(duration)
 
     def fake_fit(path, viewport):
@@ -392,8 +395,8 @@ def test_build_card_is_an_opaque_render_job(tmp_path, fakes, stills):
     assert not job.transparent and job.viewport == sc.viewport and job.blur == ()
     image, duration, captions, viewport = stills["image"][0]
     assert image == tmp_path / "clips" / "t" / "render" / "x.png"
-    assert duration == builder.CARD_HOLD and captions == [] and viewport == sc.viewport
-    assert [c.duration for c in fakes["write"][0][0]] == [builder.CARD_HOLD, 2.0]
+    assert duration == DEFAULT_SETTINGS.timing.card_hold and captions == [] and viewport == sc.viewport
+    assert [c.duration for c in fakes["write"][0][0]] == [DEFAULT_SETTINGS.timing.card_hold, 2.0]
 
 
 def test_build_html_still_is_a_file_job_with_blur(tmp_path, fakes, stills):
@@ -417,7 +420,7 @@ def test_build_svg_still_goes_through_still_html(tmp_path, fakes, stills):
     build(sc)
     (job,) = fakes["jobs"]
     assert job.html is not None and "data:image/svg+xml" in job.html and job.blur == (".b",)
-    assert stills["image"][0][1] == builder.DEFAULT_HOLD
+    assert stills["image"][0][1] == DEFAULT_SETTINGS.timing.still_hold
 
 
 def test_build_png_still_uses_fit_image(tmp_path, fakes, stills):
@@ -427,7 +430,7 @@ def test_build_png_still_uses_fit_image(tmp_path, fakes, stills):
     assert fakes["jobs"] == []
     assert stills["fit"] == [(tmp_path / "pic.png", sc.viewport)]
     image, duration, _, _ = stills["image"][0]
-    assert isinstance(image, np.ndarray) and duration == builder.DEFAULT_HOLD
+    assert isinstance(image, np.ndarray) and duration == DEFAULT_SETTINGS.timing.still_hold
 
 
 def test_build_unexpected_error_becomes_build_error(tmp_path, monkeypatch, fakes):
@@ -464,7 +467,7 @@ def test_build_card_hold_overrides_card_hold(tmp_path, fakes, stills):
               intro={"card": "Hi", "hold": "1.5s"}, outro={"card": "Bye"})
     record(sc, "a")
     build(sc)
-    assert [d for _, d, _, _ in stills["image"]] == [1.5, builder.CARD_HOLD]
+    assert [d for _, d, _, _ in stills["image"]] == [1.5, DEFAULT_SETTINGS.timing.card_hold]
 
 
 def test_build_html_card_is_a_file_job(tmp_path, fakes, stills):
@@ -589,7 +592,7 @@ def test_build_clip_frame_size_differs_from_viewport_fails(tmp_path, monkeypatch
     record(sc, "a")
     record(sc, "b")
     monkeypatch.setattr(builder, "scene_clip",
-                        lambda video, tl, captions, style: FakeClip(1.0, (32, 24)))
+                        lambda video, tl, captions, style, look=None, stage=None: FakeClip(1.0, (32, 24)))
     with pytest.raises(BuildError, match=r"scene a: clip frames are 32x24, scenario viewport is "
                                          r"64x48\. Re-record it: annai record t\.yaml a$"):
         build(sc)
@@ -620,3 +623,18 @@ def test_build_failure_prunes_nothing(tmp_path, monkeypatch, fakes):
     with pytest.raises(BuildError):
         build(sc)
     assert (cache / "old.png").exists()
+
+
+# --- the timing block ----------------------------------------------------------
+
+def test_build_still_and_card_holds_from_timing(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "pic.png"},
+                         "h": {"still": "pic.png", "hold": "1s"}},
+              intro={"card": "Hi"}, outro={"card": "Bye", "hold": "2s"},
+              timing={"still_hold": "4s", "card_hold": "3.5s", "fade": "0.6s"})
+    record(sc, "a")
+    build(sc)
+    assert [d for _, d, _, _ in stills["image"]] == [3.5, 1.0, 4.0, 2.0]  # _intro, h, s, _outro
+    assert all(look.timing.fade == 0.6 for look in stills["looks"])
+    assert fakes["looks"]["a"].timing.fade == 0.6 and fakes["looks"]["a"].timing.still_hold == 4.0

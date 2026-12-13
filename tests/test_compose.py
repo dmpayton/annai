@@ -357,3 +357,75 @@ def test_write_video_rejects_mixed_frame_sizes(tmp_path):
     with pytest.raises(ValueError, match=r"frame sizes differ: 64x48 and 32x24"):
         write_video([big, small], out, bitrate=None)
     assert list(tmp_path.iterdir()) == []
+
+
+# --- the timing block -----------------------------------------------------------
+
+def look(**timing):
+    from annai.settings import Settings, Timing
+    return Settings(timing=Timing(**timing))
+
+
+def test_constants_alias_the_defaults():
+    from annai.settings import DEFAULT_SETTINGS
+    t = DEFAULT_SETTINGS.timing
+    assert (FADE, CAPTION_FADE, RIPPLE) == (t.fade, t.caption_fade, t.ripple)
+    assert (compose.DEFAULT_HOLD, compose.CARD_HOLD) == (t.still_hold, t.card_hold)
+
+
+def test_stage_inputs_defaults():
+    s = compose.StageInputs()
+    assert (s.geo, s.backgrounds, s.force_staged, s.plan, s.rects) == (None, (), False, None, None)
+
+
+def test_fade_zero_is_a_hard_cut(grey_mp4):
+    from moviepy import VideoFileClip
+    source = VideoFileClip(str(grey_mp4), audio=False)
+    clip = scene_clip(grey_mp4, tl(), [], Style(), look(fade=0), compose.StageInputs())
+    try:
+        assert np.array_equal(clip.get_frame(0), source.get_frame(0))
+        assert np.array_equal(clip.get_frame(1.96), source.get_frame(1.96))
+    finally:
+        compose.close_clip(clip)
+        source.close()
+
+
+def test_fade_length_from_timing(grey_mp4):
+    clip = scene_clip(grey_mp4, tl(), [], Style(), look(fade=1.0))
+    try:
+        assert abs(float(clip.get_frame(0.5)[24, 32].mean()) - GREY / 2) < 12
+        assert is_grey(clip.get_frame(1.0)[24, 32])
+    finally:
+        compose.close_clip(clip)
+
+
+def test_image_clip_fade_and_caption_fade_from_timing(red_png):
+    still = np.full((48, 64, 3), 200, np.uint8)
+    x, y = caption_position((40, 40), VP)
+    clip = image_clip(still, 2.0, [(0.5, 2.0, red_png)], VP, look(fade=0, caption_fade=0))
+    try:
+        assert tuple(int(v) for v in clip.get_frame(0)[2, 2]) == (200, 200, 200)
+        assert tuple(int(v) for v in clip.get_frame(0.5)[y + 5, x + 20]) == (255, 0, 0)  # no fade-in
+    finally:
+        compose.close_clip(clip)
+    clip = image_clip(still, 2.0, [(0.5, 2.0, red_png)], VP, look(fade=0, caption_fade=0.5))
+    try:
+        assert 70 < clip.get_frame(0.75)[y + 5, x + 20][1] < 130  # half way through its fade-in
+    finally:
+        compose.close_clip(clip)
+
+
+def test_ripple_frames_span_timing_ripple(grey_mp4, monkeypatch):
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+    sprites = tuple(np.dstack([np.full((5, 5, 3), c, np.uint8), np.full((5, 5), 255, np.uint8)])
+                    for c in colours)
+    monkeypatch.setattr(compose, "ripple_sprites", lambda accent: sprites)
+    t = tl(clicks=[(0.2, 32.0, 24.0)])
+    clip = scene_clip(grey_mp4, t, [], Style(), look(fade=0, ripple=1.2))
+    try:
+        for i, colour in enumerate(colours):  # each frame lasts 1.2 / 4 = 0.3 s
+            px = clip.get_frame(0.2 + 0.3 * i + 0.15)[24, 32]
+            assert tuple(int(v) for v in px) == colour, i
+        assert is_grey(clip.get_frame(0.2 + 1.2 + 0.05)[24, 32])
+    finally:
+        compose.close_clip(clip)

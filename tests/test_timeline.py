@@ -1,7 +1,9 @@
 import json
 from itertools import chain, repeat
 
-from annai.timeline import Timeline, TimelineLog, load_timeline, save_timeline
+from annai.timeline import (
+    TIMELINE_VERSION, Timeline, TimelineLog, load_timeline, save_timeline, shift_timeline, timeline_tail,
+)
 
 
 def make(*times):
@@ -194,3 +196,29 @@ def test_shift_timeline_keeps_start_in_the_clip():
     out = shift_timeline(tl, 0.4)
     assert out.start == 0.0 and out.end == 1.6
     assert out.cursor == [(-0.35, 1, 2)]  # before the clip: the build holds it at the cut
+
+
+# --- the recorded tail --------------------------------------------------------
+
+def test_mark_end_stores_the_tail():
+    log = make(0.0, 1.0, 2.0)
+    log.begin()
+    log.mark_end(tail=1.2)
+    tl = log.result()
+    assert tl.tail == 1.2 and timeline_tail(tl) == 1.2
+    assert shift_timeline(tl, 0.5).tail == 1.2  # a duration, not a time
+    assert TIMELINE_VERSION == 1
+
+
+def test_mark_end_without_tail_and_old_files(tmp_path):
+    log = make(0.0, 1.0)
+    log.begin()
+    log.mark_end()
+    assert log.result().tail is None
+    old = {"version": 1, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old))
+    tl = load_timeline(path)
+    assert tl is not None and tl.tail is None
+    assert timeline_tail(tl) == 0.9  # the only tail annai recorded before

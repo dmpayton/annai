@@ -373,3 +373,15 @@ def test_scene_hold_pauses_after_last_step(tmp_path, base_url):
         record_scene(sc, name)
     plain, held = (tl.end - tl.start for tl in (load_timeline(timeline_path(sc, n)) for n in ("plain", "held")))
     assert held - plain >= 0.8, (plain, held)
+
+
+def test_timing_click_pause_and_recorded_tail(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"home": {"start": "/index.html", "steps": [{"click": ".button"}]}},
+              timing={"click_pause": "1s"})
+    record_scene(sc, "home")
+    tl = load_timeline(timeline_path(sc, "home"))
+    (click_t, x, y), = tl.clicks
+    glide_end = max(t for t, *_ in tl.cursor if t <= click_t)
+    assert click_t - glide_end >= 1.0, (glide_end, click_t)
+    assert tl.tail == 0.9
+    assert tl.end - click_t >= 0.9

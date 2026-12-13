@@ -49,6 +49,12 @@ class _FakeMouse:
     def move(self, x, y, **kw):
         self.moves.append((x, y))
 
+    def down(self, **kw):
+        pass
+
+    def up(self, **kw):
+        pass
+
 
 class _FakePage:
     def __init__(self):
@@ -372,3 +378,97 @@ def test_error_in_scene_final_hold_is_a_record_error(tmp_path):
     with pytest.raises(RecordError, match=r"^hold: page crashed") as info:
         recorder._perform(sc, "a", c)
     assert info.value.scene == "a" and info.value.step_index == 0
+
+
+# --- the timing block -----------------------------------------------------------
+
+def _timed(tmp_path, scenes=None, **timing):
+    from annai.settings import Timing
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h"), scenes=scenes or {}, viewport=(1280, 720))
+    log = TimelineLog(sc.viewport)
+    log.begin()
+    c = Ctx(_FakePage(), sc, "a", log, timing=Timing(**timing))
+    c.page.goto = lambda url, **kw: setattr(c.page, "url", url)
+    waits = []  # (ticks, clicks logged so far)
+    real = c._ticks
+
+    def spy(n, each=None):
+        waits.append((n, len(c.log.result().clicks)))
+        real(n, each)
+    c._ticks = spy
+    return c, waits
+
+
+class _Target:
+    def scroll_into_view_if_needed(self):
+        pass
+
+    def bounding_box(self):
+        return {"x": 630, "y": 350, "width": 20, "height": 20}  # centred: no glide
+
+    def click(self):
+        pass
+
+
+def test_glide_duration_reads_timing():
+    from annai.recorder import glide_duration
+    from annai.settings import Timing
+    assert glide_duration(800, Timing(glide_speed=800, glide_min=0.2, glide_max=2)) == 1.0
+    assert glide_duration(10, Timing(glide_speed=800, glide_min=0.3, glide_max=2)) == 0.3
+
+
+def test_module_constants_alias_the_defaults():
+    from annai import recorder
+    from annai.settings import DEFAULT_SETTINGS
+    t = DEFAULT_SETTINGS.timing
+    assert (recorder.CLICK_PAUSE, recorder.SCROLL_PAUSE, recorder.SETTLE) == (
+        t.click_pause, t.scroll_pause, t.settle)
+    assert (recorder.GLIDE_SPEED, recorder.GLIDE_MIN, recorder.GLIDE_MAX) == (
+        t.glide_speed, t.glide_min, t.glide_max)
+    assert recorder.END_TAIL == 0.4
+    assert _live(Path("/x")).timing == t
+
+
+def test_click_pause_from_timing(tmp_path):
+    c, waits = _timed(tmp_path, click_pause=0.8)
+    c.click(_Target())
+    assert waits == [(20, 0)]  # 0.8 s before the click is logged
+    assert len(c.log.result().clicks) == 1
+
+
+def test_glide_scroll_settle_and_drag_pause_from_timing(tmp_path):
+    c, waits = _timed(tmp_path, glide_speed=800, glide_min=0.2, glide_max=2, scroll_pause=0.6,
+                      settle=0.2, drag_pause=0.4)
+    c.glide(640 + 800, 360)
+    c.scroll(100)
+    c.go("/x")
+    assert [n for n, _ in waits] == [25, 15, 5]
+    waits.clear()
+    c.drag(_Target(), _Target(), None)
+    assert [n for n, _ in waits][-1] == 10
+
+
+def test_step_hold_applies_to_steps_without_their_own_hold(tmp_path):
+    from annai.models import Step
+    c, waits = _timed(tmp_path, step_hold=0.5)
+    c.run_step(Step(verb="caption", arg="x"), 1)
+    assert [n for n, _ in waits] == [13]
+    waits.clear()
+    c.run_step(Step(verb="caption", arg="x", hold=0.2), 2)
+    assert [n for n, _ in waits] == [5]
+    waits.clear()
+    c.run_step(Step(verb="caption", arg="x", hold=0.0), 3)
+    assert waits == []
+    c.run_step(Step(verb="hold", arg=0.3), 4)  # the hold verb's own arg is unaffected
+    assert [n for n, _ in waits] == [8]
+
+
+def test_finish_waits_settle_plus_end_tail_and_logs_the_tail(tmp_path):
+    from annai import recorder
+    from annai.models import Scene, Step
+    scenes = {"a": Scene(steps=[Step(verb="hold", arg=0.0)])}
+    c, waits = _timed(tmp_path, scenes, settle=1.0)
+    recorder._perform(c.scenario, "a", c)
+    assert [n for n, _ in waits][-1] == math.ceil((1.0 + recorder.END_TAIL) / TICK - 1e-9)
+    assert c.log.result().tail == 1.4

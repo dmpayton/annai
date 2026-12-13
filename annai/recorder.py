@@ -24,21 +24,24 @@ from annai.browser import executable
 from annai.cache import (
     clip_dir, clip_path, fail_path, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
-from annai.compose import FADE, TICK
+from annai.compose import TICK
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
+from annai.settings import DEFAULT_SETTINGS, Timing, effective_settings
 from annai.timeline import TimelineLog, save_timeline, shift_timeline
 
 # Read at record time (tests shorten it).
 STEP_TIMEOUT_MS = 10_000
 NAV_TIMEOUT_MS = 30_000
-CLICK_PAUSE = 0.4
-SCROLL_PAUSE = 1.2
-SETTLE = 0.5          # pause after the page appears and before the end
-GLIDE_SPEED = 1600    # px/s
-GLIDE_MIN = 0.2       # s
-GLIDE_MAX = 0.7       # s
+# The defaults of the scenario's ``timing`` block (annai/settings.py); a Ctx reads its own.
+CLICK_PAUSE = DEFAULT_SETTINGS.timing.click_pause
+SCROLL_PAUSE = DEFAULT_SETTINGS.timing.scroll_pause
+SETTLE = DEFAULT_SETTINGS.timing.settle            # pause after the page appears and before the end
+GLIDE_SPEED = DEFAULT_SETTINGS.timing.glide_speed  # px/s
+GLIDE_MIN = DEFAULT_SETTINGS.timing.glide_min      # s
+GLIDE_MAX = DEFAULT_SETTINGS.timing.glide_max      # s
+END_TAIL = 0.4  # s after ``settle`` at the end of every scene: room for the build's fade-out
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 CAPTION_CLEARANCE = 140  # px at the bottom of the viewport the caption bar may cover
 _CENTRE_IF_HIDDEN = """(el, clear) => {
@@ -61,8 +64,8 @@ class RecordError(Exception):
         super().__init__(f"{label or f'step {step_index}'}: {text}")
 
 
-def glide_duration(dist: float) -> float:
-    return min(max(dist / GLIDE_SPEED, GLIDE_MIN), GLIDE_MAX)
+def glide_duration(dist: float, timing: Timing = DEFAULT_SETTINGS.timing) -> float:
+    return min(max(dist / timing.glide_speed, timing.glide_min), timing.glide_max)
 
 
 def _ease(f: float) -> float:
@@ -154,11 +157,15 @@ class LoggedMouse:
 
 
 class Ctx:
-    """Helpers shared by the step verbs and the ``setup``/``run``/auth hooks."""
+    """Helpers shared by the step verbs and the ``setup``/``run``/auth hooks.
+
+    ``timing`` is the scene's resolved ``timing`` block; hooks may read it."""
 
     def __init__(self, page: Page, scenario: Scenario, scene: str, log: TimelineLog,
-                 video_origin: _VideoOrigin | None = None):
+                 video_origin: _VideoOrigin | None = None,
+                 timing: Timing = DEFAULT_SETTINGS.timing):
         self.page = page
+        self.timing = timing
         self._video_origin = video_origin
         self.scenario = scenario
         self.scene = scene
@@ -217,7 +224,7 @@ class Ctx:
         dist = math.hypot(x - x0, y - y0)
         if dist < 0.5:
             return
-        n = max(1, math.ceil(glide_duration(dist) / TICK - 1e-9))
+        n = max(1, math.ceil(glide_duration(dist, self.timing) / TICK - 1e-9))
 
         def step(i: int) -> None:
             f = _ease(i / n)
@@ -233,7 +240,7 @@ class Ctx:
         if self.log.in_setup or self.log.started:
             return
         self.log.mark_start()
-        self.hold(SETTLE)
+        self.hold(self.timing.settle)
 
     def move(self, locator: Locator | PwLocator | str) -> PwLocator:
         """Glide the pointer to the element's centre; returns the element."""
@@ -244,7 +251,7 @@ class Ctx:
 
     def click(self, locator: Locator | PwLocator | str) -> None:
         target = self.move(locator)
-        self.hold(CLICK_PAUSE)
+        self.hold(self.timing.click_pause)
         self.log.click(*self._position())
         target.click()
 
@@ -281,7 +288,7 @@ class Ctx:
         # Centre the target unless it is already fully above the caption bar
         # (scroll_into_view_if_needed counts "under the caption" as visible).
         if target.evaluate(_CENTRE_IF_HIDDEN, CAPTION_CLEARANCE):
-            self.hold(SCROLL_PAUSE)
+            self.hold(self.timing.scroll_pause)
         handle = target.element_handle()
         box = handle.evaluate(_BOX)
         if box is None:
@@ -311,7 +318,7 @@ class Ctx:
         self.log.click(x0, y0)
         self.page.mouse.down()
         self.glide(x1, y1)
-        self.hold(0.2)
+        self.hold(self.timing.drag_pause)
         self.page.mouse.up()
 
     def scroll(self, px: Any) -> None:
@@ -319,7 +326,7 @@ class Ctx:
         if isinstance(px, bool) or not isinstance(px, (int, float)):
             raise ValueError(f"scroll needs a number of pixels, got {px!r}")
         self.page.evaluate("y => window.scrollTo({top: y, behavior: 'smooth'})", px)
-        self.hold(SCROLL_PAUSE)
+        self.hold(self.timing.scroll_pause)
 
     def run_step(self, step, index: int) -> None:
         """Run one scenario step. Step captions are not logged: the build reads
@@ -354,7 +361,10 @@ class Ctx:
             load_hook(arg, "step")(self.page, self)
         else:  # pragma: no cover - models.py rejects unknown verbs
             raise ValueError(f"unknown verb {verb!r}")
-        self.hold(arg if verb == "hold" else step.hold)
+        if verb == "hold":
+            self.hold(arg)  # its own pause: no step_hold on top
+        else:
+            self.hold(step.hold if step.hold is not None else self.timing.step_hold)
 
 
 def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:
@@ -410,8 +420,9 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
 
     def finish():
         log.mark_start()  # no-op once started
-        ctx.hold(SETTLE + FADE)  # the build fades out over the last FADE seconds
-        log.mark_end()
+        tail = ctx.timing.settle + END_TAIL  # the build fades out over the end
+        ctx.hold(tail)
+        log.mark_end(tail=tail)
     _phase(scene, 0, "finish", finish)
 
 
@@ -441,6 +452,7 @@ def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str) -
 
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
     width, height = sc.viewport
+    timing = effective_settings(sc, scene).timing  # validated at load
     context = page = None
     log = TimelineLog(sc.viewport)
     try:
@@ -459,7 +471,7 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
         log.begin()  # the page is open; its video starts at its first frame
         origin = _VideoOrigin(page)
         phase("browser", origin.wait)
-        ctx = Ctx(page, sc, scene, log, origin)
+        ctx = Ctx(page, sc, scene, log, origin, timing=timing)
         _perform(sc, scene, ctx)
     except RecordError:
         _save_failure(page, fail_path(sc, scene))

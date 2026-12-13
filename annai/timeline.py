@@ -16,6 +16,8 @@ TIMELINE_VERSION = 1
 # a logged click shows in the video 0.000 to +0.025 s after the logged time, mean
 # +0.014 s -- under half a frame and within the frame quantisation, so no offset.
 VIDEO_OFFSET = 0.0
+# The tail every scene recorded before timelines logged it: settle 0.5 s + END_TAIL 0.4 s.
+OLD_TAIL = 0.9
 
 Box = tuple[float, float, float, float]
 
@@ -35,6 +37,13 @@ class Timeline(BaseModel):
     cursor: list[tuple[float, float, float]]
     clicks: list[tuple[float, float, float]]
     highlights: list[Highlight]
+    # Seconds the recorder waited after the last step (settle + END_TAIL); None in old files.
+    tail: float | None = None
+
+
+def timeline_tail(tl: Timeline) -> float:
+    """The recorded end tail; 0.9 s for timelines written before it was logged."""
+    return OLD_TAIL if tl.tail is None else tl.tail
 
 
 def save_timeline(tl: Timeline, path: Path) -> None:
@@ -88,6 +97,7 @@ class TimelineLog:
         self._t0 = 0.0
         self._start: float | None = None
         self._end: float | None = None
+        self._tail: float | None = None
         self._steps: list[tuple[int, float]] = []
         self._captions: list[tuple[float, str]] = []
         self._cursor: list[tuple[float, float, float]] = []
@@ -112,10 +122,14 @@ class TimelineLog:
         if self._start is None:
             self._start = self.now()
 
-    def mark_end(self) -> None:
+    def mark_end(self, tail: float | None = None) -> None:
+        """Freeze the log; ``tail`` is how long the recorder waited before ending."""
         if self._frozen:
             return
         self._frozen = True
+        if tail is not None:
+            _finite(tail)
+            self._tail = round(tail, 3)
         t = self.now()
         self._end = t
         self._close_ring(t)
@@ -188,4 +202,5 @@ class TimelineLog:
                 )
                 for ring in self._rings
             ],
+            tail=self._tail,
         )
