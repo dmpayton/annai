@@ -1,6 +1,8 @@
 import json
 from itertools import chain, repeat
 
+import pytest
+
 from annai.timeline import (
     TIMELINE_VERSION, Timeline, TimelineLog, load_timeline, save_timeline, shift_timeline, timeline_tail,
 )
@@ -222,3 +224,12 @@ def test_mark_end_without_tail_and_old_files(tmp_path):
     tl = load_timeline(path)
     assert tl is not None and tl.tail is None
     assert timeline_tail(tl) == 0.9  # the only tail annai recorded before
+
+
+def test_mark_end_with_non_finite_tail_leaves_the_log_unfrozen():
+    log = make(0.0, 1.0)
+    log.begin()
+    with pytest.raises(ValueError):
+        log.mark_end(tail=float("nan"))
+    log.mark_end(tail=0.4)  # still open: this one takes effect
+    assert log.result().tail == 0.4

@@ -126,10 +126,10 @@ class TimelineLog:
         """Freeze the log; ``tail`` is how long the recorder waited before ending."""
         if self._frozen:
             return
-        self._frozen = True
         if tail is not None:
-            _finite(tail)
+            _finite(tail)  # before freezing: a bad tail must not leave the log half-ended
             self._tail = round(tail, 3)
+        self._frozen = True
         t = self.now()
         self._end = t
         self._close_ring(t)
