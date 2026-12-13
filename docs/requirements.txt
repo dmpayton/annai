@@ -1,0 +1,6 @@
+# Pinned dependencies for building the documentation (Read the Docs installs these).
+# Keep in step with the `docs` dependency group in pyproject.toml.
+mkdocs==1.6.1
+mkdocs-material==9.8.2
+pymdown-extensions==14.0
+pygments==2.21.0

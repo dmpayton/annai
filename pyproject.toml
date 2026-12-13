@@ -18,6 +18,9 @@ annai = "annai.cli:app"
 
 [dependency-groups]
 dev = ["pytest"]
+docs = [
+    "mkdocs-material>=9.8.2",
+]
 
 [build-system]
 requires = ["hatchling"]
