@@ -688,7 +688,7 @@ As a regex, the text form is `^\s*(\d+(?:\.\d+)?|\.\d+)\s*(ms|s)?\s*$`.
 
 - No unit means seconds. `ms` divides by 1000.
 - These are rejected: negative numbers, `inf` or `nan`, booleans, `null`,
-  `5.`, `3S`, `1m`, and `1e3` (which PyYAML reads as a string).
+  `"5."` (quoted; unquoted `5.` is the YAML float 5.0 and is accepted), `3S`, `1m`, and `1e3` (which PyYAML reads as a string).
 
 ### 6.2 Sizes (`build --max-size`)
 
@@ -771,8 +771,7 @@ The same `style` keys are allowed in the site file and in the scenario
 (§2.1); paths resolve against the file that holds them. Values are checked
 at load, and an invalid one is an error at load naming the key, for example
 `site file <path>: style: key 'accent': invalid colour '<v>'` or
-`style: key 'caption_font': invalid font '<v>'`. (Before the compositing
-rework, a bad font or colour silently fell back to the default.)
+`style: key 'caption_font': invalid font '<v>'`.
 
 **Fonts** (`caption_font`, and a card's `font`):
 
@@ -1245,9 +1244,9 @@ this schema, or of another `version` counts as absent, which makes the scene
 | `recorded_at` | string | When recording finished, as ISO 8601 UTC with `+00:00` (Python `datetime.isoformat()`). |
 
 If the sidecar cannot be read, is not valid JSON, is not an object, or has
-no `"format": 2`, it is treated as absent. Sidecars from before the
-compositing rework (`fingerprint`, `trim_start`, `duration`) are therefore
-absent, and their scenes are `missing` until re-recorded.
+no `"format": 2`, it is treated as absent. Sidecars written by older
+versions of annai therefore count as absent, and their scenes are `missing`
+until re-recorded.
 
 **Algorithm.** Both fingerprints are a SHA-256 over a series of hashes, in
 order:
@@ -1345,8 +1344,8 @@ scene `rebuild` (§11.5).
 - `max_size` is the `--max-size` byte cap, or null.
 
 A manifest that cannot be read, is not an object, or has no `scenes` object
-counts as absent. Manifests written before takes existed have no `take`, so
-every scene shows `rebuild` once.
+counts as absent. A manifest entry with no `take` (written by an older
+annai) does not match, so that scene shows `rebuild` until the next build.
 
 ### 11.5 Status
 
@@ -1427,17 +1426,8 @@ is pruned (§10.3).
 
 ## 12. Overlay limitations
 
-Until the compositing rework, the cursor, captions, ring and fades were drawn
-inside the page. That gave a list of side effects: extra `padding-bottom:
-130px` on every `<body>`; an overlay hidden under modal `<dialog>`s and
-popovers; a black flash and re-fade on every cross-origin navigation; per
-origin caption and cursor state (with a setup-caption leak); a
-`data-annai-hl` attribute on highlighted elements; overlay nodes that
-`{text: …}` locators could match; a black fade cover; and screenshots that
-included the overlay. **All of these are gone.** The page is now recorded
-clean and the overlay is composited at build, so none of them apply.
-
-What remains:
+The page is recorded clean and the overlay is composited at build. These
+limits remain:
 
 - **Blur is in the page.** It is the one thing annai adds to a recorded page
   (§7.4). It stays there on purpose: it must hide data before it reaches a
@@ -1467,137 +1457,37 @@ What remains:
 
 ---
 
-## 13. Open questions / discrepancies
+## 13. Known limitations
 
-!!! note
-    This section is the project's log of gaps between the code, the README
-    and the internal design notes, kept with the specification. "README"
-    and "design doc" below refer to those files in the repository.
+Behaviour that may surprise you. These are how annai works today; some may
+change.
 
-Items marked **[code]** are possible defects or gaps in the code. Items
-marked **[doc]** are places where the README or design doc disagree with the
-code. Items marked **[decide]** need a design decision.
-
-Each item is marked **Resolved** (with how, and where) or **Open**. Items
-1–20 were raised against the in-page overlay (branch `build`, 60c3f7c) and
-re-checked against `overlay` at ffaeab2; items 21 and later are new.
-
-1. **[code] Scene-level `caption` and `hold` on step scenes are accepted but
-   ignored.** They are also included in the fingerprint, so editing them
-   marks the scene stale for no visible change.
-   **Resolved:** defined. A steps scene's `caption` is the opening caption
-   (shown from the scene start, §4.2; a compose input, so editing it gives
-   `rebuild`) and its `hold` is a pause after the last step (§3.5; a record
-   input, so editing it gives `stale`).
-2. **[decide] A highlight can never be cleared from a scenario.**
-   **Resolved:** `highlight: ""` or `highlight: null` (and
-   `ctx.highlight(None)`, `ctx.clear_highlight()`) end the ring (§4.3.9). A
-   ring also ends on `go`, and when its element is removed or hidden.
-3. **[code] `scroll`, `go` and `screenshot` values are not checked at load.**
-   **Resolved:** all three are checked at load (§4.3): `go` and
-   `screenshot` MUST be non-empty strings, `scroll` a finite number.
-4. **[code] `--max-size` parsing is looser than documented.**
-   **Resolved:** the parser now takes ASCII digits with an optional
-   fraction and unit only (§6.2). `infM`, `1e3K`, `1_000` and `+5` exit 2
-   with the usual message. `--max-size` stays a single-pass bitrate target
-   (95% of the budget), not a guaranteed limit; this is documented, not a
-   defect.
-5. **[doc] Not every load error names the key,** although the README says
-   they name the scene, step and key.
-   **Open (partly resolved).** Now named: scene `caption`, `hold` and
-   `still` (`scene '<n>': key '<k>': …`), and every style, card, `go`,
-   `scroll` and `screenshot` error. Still not:
-   - a non-string scene `start` gives pydantic's raw multi-line message;
-   - an extra locator key gives `Extra inputs are not permitted` without
-     naming the key;
-   - an unknown step key is reported as `unknown verb`;
-   - `missing key 'site'` and `missing key 'scenes'` have no file prefix, and
-     card errors (`intro: …`) have none either;
-   - only the first unknown key (in sorted order) is reported.
-6. **[doc] The design doc says timing defaults are tunable in site
-   settings.**
-   **Resolved:** the design doc now says timing is module constants, not
-   settings (§3.7).
-7. **[doc] The design doc says a failed scene "leaves no clip".**
-   **Resolved:** the design doc now says a failed scene keeps its previous
-   good clip, timeline and sidecar (§10.2).
-8. **[doc] The design doc's list of fingerprint inputs is incomplete.**
-   **Resolved:** the design doc now describes the record and compose
-   fingerprints (§11.3).
-   - **[decide]** Should the fingerprint also cover the annai version and
-     overlay or timing constants, the browser executable, files loaded by
-     HTML stills, and sibling modules imported by hooks?
-     **Open (partly resolved).** Recorder timing changes are meant to bump
-     `RECORD_FORMAT`, compose changes `COMPOSE_FORMAT`, and the built-in
-     templates are hashed. The browser executable, files loaded by HTML
-     stills, `html` cards and card templates, and hook sibling modules are
-     still not covered (the README says so and tells users to re-record or
-     edit the HTML file).
-9. **[decide] Should screenshots include the overlay?**
-   **Resolved:** the page is clean, so `screenshot` and `.fail.png` show the
-   raw page (blurred, no cursor, caption or ring) (§4.3.12).
-10. **[decide] Where should blur happen?**
-    **Resolved:** it stays in the page, as one `<style id="annai-blur">`
-    added by an init script, and is applied to HTML and SVG stills at build
-    (§7.4). It is the only thing annai adds to a recorded page.
-11. **[doc] `caption: null` means different things in different places.**
-    As a verb it clears the caption; as a modifier it changes nothing.
-    **Open:** the behaviour is unchanged and the README still documents only
-    `caption: ""`.
-12. **[code] `start` is silently ignored on still scenes, while `setup` runs
-    on them.**
-    **Resolved:** `start` and `setup` on a still scene are errors at load
-    (§3.1). Stills are rendered at build and never open a page.
-13. **[code] `title` is validated but never used.** It is not on cards, not
-    in video metadata, and not in any fingerprint.
-    **Open.**
-14. **[code] `site` is not validated.** Any value is converted with `str()`
-    and joined into `sites/<value>.yaml`, so `../x` or `a/b` reach outside
-    `sites/` or into subfolders, and numbers are accepted.
-    **Open.**
-15. **[code] `browser.executable` does not search `PATH`.** A bare name is
-    resolved against the site directory. The design doc's `~/.cache/...`
-    example works because of `~` expansion.
-    **Open.**
-16. **[code] Locator edge cases.**
-    - An out-of-range integer `nth` waits the full 10 s timeout, while
-      `"NN%"` fails at once.
-    - `nth: true` is turned into 1.
-    - `css: ""` and `text: ""` in mapping form pass load.
-    - `fill` and `select` convert `value` with `str()`, so `null` becomes
-      `"None"`.
-    **Open:** unchanged.
-17. **[doc] The README's limitation on cross-origin captions is stricter
-    than the code.**
-    **Resolved:** obsolete. Overlay state is no longer per origin, so
-    cross-origin navigation needs no special handling (§12), and the README
-    limitation is gone.
-18. **[doc] The README says the build trims "to its first visible frame".**
-    **Resolved:** the README now says the build trims off setup and the page
-    load before each scene starts, which matches §3.3.
-19. **[code] Duplicate YAML keys are silently accepted, with the last one
-    winning.** For example, two scenes with the same name. This goes against
-    the "unknown keys are errors" strictness.
-    **Open.**
-20. **[doc] Small README gaps.**
-    - The `viewport` separator must be a lowercase `x`.
-    - Hex `accent` values must be quoted (the README's examples quote them
-      but do not say why).
-    - `nth` accepts negative integers (the demo uses `nth: -1`, but the
-      README only says "an integer index").
-    **Open.**
-21. **[code] The scene-level `hold` runs outside any phase.** The pause
-    after the last step (§3.5) is not wrapped like the steps and `finish`, so
-    an exception during it (for example a hook closed the page) is reported
-    as `<ExceptionType>: <msg>` rather than a `RecordError`, and no
-    `.fail.png` is saved.
-    **Resolved:** the hold now runs via `_phase` as phase `hold` (`hold: <msg>`, step index 0), so it is wrapped and screenshotted like `finish`.
-22. **[doc] The README describes the timeline as holding "caption changes".**
-    Only captions set by hooks (`ctx.caption`) are in the timeline; scenario
-    captions are read from the scenario at build (§11.2).
-    **Resolved:** README now says the timeline holds hook captions from `ctx.caption` only.
-23. **[doc] "Blurred in every scene".** The README's site and scenario
-    `blur:` comments say selectors are blurred in every scene. Cards and
-    raster stills are never blurred; only recorded pages and HTML/SVG stills
-    are (§7.4).
-    **Resolved:** README now says `blur:` covers recorded pages and HTML/SVG stills, not cards or raster stills.
+1. **Not every load error names the key.** A non-string scene `start` gives
+   pydantic's raw multi-line message prefixed with `scene '<n>':`. An extra
+   locator key gives `Extra inputs are not permitted` without naming the key.
+   An unknown step key is reported as `unknown verb '<k>'`. `missing key
+   'site'`, `missing key 'scenes'` and card errors (`intro: …`) have no file
+   prefix. When there are several unknown keys, only the first in sorted
+   order is reported.
+2. **`caption: null` depends on where it is.** As a verb it clears the
+   caption; as a modifier on another verb it leaves the caption unchanged
+   (§4.1). Use `""` to clear.
+3. **`title` is not used.** It is validated as a string, but it is not shown
+   on cards, written to video metadata or fingerprinted.
+4. **`site` is not validated.** Any value is converted with `str()` and
+   joined into `sites/<value>.yaml`, so `../x` or `a/b` reach outside
+   `sites/` or into subfolders, and numbers are accepted.
+5. **`browser.executable` does not search `PATH`.** A bare name such as
+   `chromium` is resolved against the site directory. Give an absolute path,
+   or a `~` path.
+6. **Locator edge cases.** An out-of-range integer `nth` waits the full 10 s
+   timeout, while `"NN%"` fails at once. `nth: true` is read as 1. `css: ""`
+   and `text: ""` in mapping form pass load. `fill` and `select` convert
+   `value` with `str()`, so `null` becomes `"None"`.
+7. **Duplicate YAML keys are accepted.** The YAML parser keeps the last
+   value with no error, so two scenes with the same name silently become
+   one.
+8. **Some inputs are not fingerprinted.** The browser executable, files
+   loaded by HTML stills, `html` cards and card templates, and modules that
+   hooks import do not affect status (§11.3). Re-record, or edit the HTML
+   file, after changing them.
