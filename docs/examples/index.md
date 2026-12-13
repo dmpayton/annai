@@ -1,0 +1,66 @@
+# Examples
+
+Short videos made with annai, each with the scenario that produced it. All of
+them record the small "Taskboard" demo app that ships in the repository
+(`examples/demo/site/`), and share its site file:
+
+```yaml
+# examples/demo/sites/demo.yaml
+base_url: http://localhost:8765
+style:
+  accent: "#0f9d76"
+blur: [".api-key"]
+```
+
+To run any of them, serve the app and point annai at the scenario, from the
+repository root:
+
+```sh
+python -m http.server 8765 -d examples/demo/site &   # serve the app
+annai record examples/demo/follow.yaml
+annai build  examples/demo/follow.yaml
+kill %1                                              # stop the server
+```
+
+| Example | Shows | Length |
+| --- | --- | --- |
+| [Task board tour](task-board.md) | every step verb, a setup hook, a run hook, an HTML still, styled cards | 50 s |
+| [Styled cards](cards.md) | a styled built-in intro, a still, an `html:` outro; nothing recorded | 9 s |
+| [Blurred fields](blur.md) | site and scenario `blur:` lists | 7.5 s |
+| [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.5 s |
+
+<div class="grid cards" markdown>
+
+-   **[Task board tour](task-board.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/task-board.mp4"></video>
+
+    The full one-minute demo.
+
+-   **[Styled cards](cards.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/cards.mp4"></video>
+
+    Built-in, styled and HTML cards; nothing recorded.
+
+-   **[Blurred fields](blur.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/blur.mp4"></video>
+
+    Secrets blurred in the page before filming.
+
+-   **[A ring that follows](follow.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/follow.mp4"></video>
+
+    The highlight ring tracks its element through a scroll.
+
+</div>
