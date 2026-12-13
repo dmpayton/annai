@@ -1,7 +1,12 @@
 """Compatibility guards: today's fingerprints, render keys, frames, write kwargs and status.
 
 The GOLDEN_* values were computed on the code before any customization work. A task that
-changes one of them is wrong: new features must leave the default path byte for byte alone."""
+changes one of them is wrong: new features must leave the default path byte for byte alone.
+
+The frame goldens are exact hashes. A mismatch reports whether every pixel is still within
+1 LSB of the reference frames in fixtures/compat/frames.npz (a rounding change in a dependency).
+To regenerate deliberately (a dependency bump, never a feature task): run frame_arrays(),
+np.savez_compressed the result to frames.npz, and paste frame_hashes() over GOLDEN_FRAMES."""
 
 import hashlib
 import json
@@ -24,6 +29,7 @@ from annai.models import effective_style, load_scenario
 from annai.render import RenderJob, caption_html, card_look, render_card
 from annai.timeline import Highlight, Timeline
 
+# The state/ files are force-added (git add -f): clips/ and out/ are git-ignored.
 FIXTURE = Path(__file__).parent / "fixtures" / "compat"
 VP = (64, 48)
 NAMES = ["_intro", "inbox", "compose", "email", "_outro"]
@@ -132,19 +138,23 @@ def timeline() -> Timeline:
 
 
 def frame_hashes() -> dict[str, list[str]]:
+    return {k: [sha(f) for f in v] for k, v in frame_arrays().items()}
+
+
+def frame_arrays() -> dict[str, list[np.ndarray]]:
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         cap = caption_png(tmp / "cap.png")
         out = {}
         clip = scene_clip(FIXTURE / "clip.mp4", timeline(), [(0.2, 1.4, cap)], effective_style_default())
-        out["scene"] = [sha(clip.get_frame(t)) for t in TIMES]
+        out["scene"] = [np.array(clip.get_frame(t)) for t in TIMES]
         clip.close()
         clip = image_clip(card_png(tmp / "card.png"), 2.0, [], VP)
-        out["card"] = [sha(clip.get_frame(t)) for t in TIMES]
+        out["card"] = [np.array(clip.get_frame(t)) for t in TIMES]
         clip.close()
         clip = image_clip(still_png(tmp / "still.png"), 2.0, [(0.0, 2.0, cap)], VP)
-        out["still"] = [sha(clip.get_frame(t)) for t in TIMES]
+        out["still"] = [np.array(clip.get_frame(t)) for t in TIMES]
         clip.close()
         return out
 
@@ -183,7 +193,16 @@ def test_render_keys_pinned(tmp_path):
 
 
 def test_default_frames_pinned():
-    assert frame_hashes() == GOLDEN_FRAMES
+    frames = frame_arrays()
+    got = {k: [sha(f) for f in v] for k, v in frames.items()}
+    if got != GOLDEN_FRAMES:
+        ref = np.load(FIXTURE / "frames.npz")
+        worst = max(
+            float(np.abs(f.astype(np.float64) - ref[f"{k}{i}"].astype(np.float64)).max())
+            for k, v in frames.items() for i, f in enumerate(v))
+        verdict = ("every pixel is within 1 LSB (a rounding change)" if worst <= 1
+                   else f"pixels differ by up to {worst:g}")
+        pytest.fail(f"default frames changed: {verdict}\n{got}")
 
 
 def test_write_video_kwargs_pinned(monkeypatch, tmp_path):
@@ -205,6 +224,20 @@ def test_upgrade_status_ok(tmp_path):
         assert json.loads((sc.root / "out" / "compat.json").read_text())["scenes"][n] == manifest_entry(sc, n)
 
 
+def test_extra_asset_changes_nothing(monkeypatch, tmp_path):
+    """A new built-in page template (annai/assets/zz.html) must not perturb any existing key."""
+    from annai import cache, render
+    assets = tmp_path / "assets"
+    shutil.copytree(Path(render.__file__).parent / "assets", assets)
+    (assets / "zz.html").write_text("<p>new</p>")
+    monkeypatch.setattr(cache, "_ASSETS", assets)
+    monkeypatch.setattr(render, "ASSETS", assets)
+    sc = load_scenario(project(tmp_path))
+    assert {n: record_fingerprint(sc, n) for n in NAMES} == GOLDEN_RECORD
+    assert {n: compose_fingerprint(sc, n) for n in NAMES} == GOLDEN_COMPOSE
+    assert {k: job.key for k, job in render_jobs(sc).items()} == GOLDEN_RENDER
+
+
 V1 = re.compile(
     r"\.(set_(duration|start|end|position|audio|mask|fps|opacity|layer|make_frame|pos|memoize)"
     r"|subclip|fl|fl_image|fl_time|volumex)\(|make_frame=")
@@ -220,7 +253,7 @@ def test_v1_pattern_self_test():
 
 
 def test_no_moviepy_v1_api():
-    hits = [f"{p.name}:{n}: {line.strip()}"
-            for p in sorted(Path(compose.__file__).parent.glob("*.py"))
+    hits = [f"{p.relative_to(Path(compose.__file__).parent)}:{n}: {line.strip()}"
+            for p in sorted(Path(compose.__file__).parent.rglob("*.py"))
             for n, line in enumerate(p.read_text().splitlines(), 1) if V1.search(line)]
     assert hits == []

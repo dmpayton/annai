@@ -3,7 +3,6 @@
 ``perf_fixture`` makes a 10 s recorded-style clip with a timeline, and pre-seeds the render
 cache, so ``build()`` runs no browser: it measures MoviePy compositing and the encode."""
 
-import statistics
 import time
 from pathlib import Path
 
@@ -25,10 +24,10 @@ DURATION = 10.0
 CAPTIONS = [(0.5, "Open the inbox"), (3.0, "Find the unread mail"),
             (5.5, "Write a reply"), (8.0, "Send it")]
 
-# Median of 3 build() runs of perf_fixture(tmp_path) on the unmodified code (Task 1),
-# measured on BASELINE_MACHINE.
-BASELINE_MACHINE = "derek's workstation: Linux (CachyOS), 24 threads, Python 3.13"
-BASELINE_SECONDS = 3.9  # medians of 3 on three sessions: 4.37, 3.89, 3.89 s
+# Fastest of 5 build() runs of perf_fixture(tmp_path) on the unmodified code (Task 1), measured
+# on BASELINE_MACHINE. The minimum, not the median: load only ever makes a run slower.
+BASELINE_MACHINE = "AMD Ryzen AI 9 HX 370, 24 threads, Linux, Python 3.13"
+BASELINE_SECONDS = 3.8  # fastest of 5 runs, in each of three sessions: 3.80, 3.85, 3.84 s
 
 
 def _write_clip(path: Path, size: tuple[int, int]) -> None:
@@ -109,7 +108,7 @@ def seed_renders(monkeypatch):
     monkeypatch.setattr(builder, "render_all", seeded)
 
 
-def time_builds(sc: Scenario, runs: int = 3) -> list[float]:
+def time_builds(sc: Scenario, runs: int = 5) -> list[float]:
     """Seconds per ``build(sc)``; one untimed build first seeds the render cache and warms ffmpeg."""
     build(sc)
     times = []
@@ -122,5 +121,5 @@ def time_builds(sc: Scenario, runs: int = 3) -> list[float]:
 
 def test_default_build_gate(tmp_path):
     times = time_builds(perf_fixture(tmp_path))
-    median = statistics.median(times)
-    assert median <= 1.2 * BASELINE_SECONDS, f"median {median:.2f}s of {times}, baseline {BASELINE_SECONDS}s"
+    best = min(times)
+    assert best <= 1.2 * BASELINE_SECONDS, f"best {best:.2f}s of {times}, baseline {BASELINE_SECONDS}s"
