@@ -115,7 +115,7 @@ def test_scene_caption_changes_compose_not_record(tmp_path):
     assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
 
 
-def test_caption_position_matters_to_cfp(tmp_path):
+def test_caption_position_matters_to_compose(tmp_path):
     first = build(tmp_path, {"a": {"steps": [{"caption": "X"}, {"go": "/a"}, {"caption": None}]}})
     moved = build(tmp_path, {"a": {"steps": [{"caption": None}, {"go": "/a"}, {"caption": "X"}]}})
     assert compose_fingerprint(first, "a") != compose_fingerprint(moved, "a")
@@ -720,3 +720,11 @@ def test_gif_width_hashes_by_resolved_value(tmp_path):
 def test_gif_keys_ignored_without_gif(tmp_path):
     base = _cfp(tmp_path, formats=["mp4", "webm"])
     assert _cfp(tmp_path, formats=["mp4", "webm"], gif_width=640, gif_fps=20) == base
+
+
+def test_gif_keys_never_enter_the_record_fingerprint(tmp_path):
+    base = build(tmp_path, output={"formats": ["mp4", "gif"]})
+    other = build(tmp_path, output={"formats": ["mp4", "gif"], "gif_width": 640, "gif_fps": 20})
+    assert compose_fingerprint(other, "a") != compose_fingerprint(base, "a")
+    assert record_fingerprint(other, "a") == record_fingerprint(base, "a")
+    assert record_fingerprint(other, "a") == record_fingerprint(build(tmp_path), "a")
