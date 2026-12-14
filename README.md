@@ -89,8 +89,9 @@ annai --version
   here, not recorded, so `build` needs Chromium only when a caption, card or
   HTML still has changed since the last render; otherwise it just composites.
   A failed build leaves no partial mp4.
-- `voices`: see [Text to speech](#text-to-speech). With `--get`, the only
-  command that uses the network.
+- `voices`: see [Text to speech](#text-to-speech). `--get` downloads voices;
+  with `build`, the only commands that use the network (and only to download a
+  voice; `ANNAI_OFFLINE=1` turns that off).
 - A bad scenario or site file exits 2 with a message naming the scene, step and
   key. Unknown keys (a typo like `blurr:`) are errors, in the scenario, its
   scenes and steps, and the site file. Invalid values are errors too: a bad
@@ -575,6 +576,8 @@ annai runs nothing unless you configure `audio.tts`, and it ships no engine.
 audio:
   voice: captions
   tts: piper:en_US-amy-medium        # a piper voice, found by name (below)
+  # tts: piper:en_US-arctic-medium@slt   # one speaker of a multi-speaker voice
+  # tts: hub:glados-english-us-high-quality   # a community voice from piperhub.org
   # tts: piper:voices/amy.onnx       # or a .onnx path, relative to this file
   # tts: espeak-ng:en-us             # an espeak-ng voice (espeak-ng alone: its default)
 ```
@@ -593,10 +596,14 @@ and finds a piper voice by name: the first `<voice>.onnx` with its
    and the like) install them, nested as `en/en_US/<voice>/<quality>/`; they
    work as is.
 
-An unknown voice is a load error that lists the directories searched.
-`annai voices` shows which engines are installed, every piper voice it finds
-(name, language, quality, size and directory, by search directory), where
-downloads go, and espeak-ng's voices when espeak-ng is installed.
+A voice that is not installed is downloaded the first time a build needs it
+(below). `annai voices` shows which engines are installed, every piper voice it
+finds (name, language, quality, speaker count, size and directory, by search
+directory), the PiperHub voices with their licences, where downloads go, and
+espeak-ng's voices when espeak-ng is installed. `annai voices NAME` (`NAME`,
+`piper:NAME` or `hub:SLUG`) shows one installed voice: its path, language,
+quality, size, licence for a hub voice, and its speakers as `id name` (the
+first 50, with the total).
 
 ```sh
 uv tool install piper-tts                 # the engine
@@ -610,9 +617,60 @@ Face into the first search directory: `ANNAI_VOICES`' first entry if set, else
 `~/.local/share/piper-voices`. It reads the repository's `voices.json`, follows
 redirects only to https, checks each file's length and md5 and moves it into
 place only once complete; voices already
-there are skipped, and a misspelt name lists close matches. This is the only
-network access in annai, and it happens only when you run this command:
-recording and building stay offline.
+there are skipped, and a misspelt name lists close matches. `NAME` may also be
+`piper:NAME` or `hub:SLUG` (below); an `@speaker` is ignored.
+
+**Downloads on first use.** When a build speaks captions with a `piper:` or
+`hub:` voice that is not installed, `annai build` downloads it at load, the same
+way, into the same directory, printing one line per file with its progress.
+`annai status` and `annai record` never download: status prints
+`missing voice piper:NAME (downloads on build)` above the scenes (which show
+`rebuild` until the build has spoken them). A download that fails (unknown
+voice, no network, bad checksum) is a load error that says why. Network access
+is download-on-demand only: `annai voices --get`, and a build whose voice is
+missing. Set `ANNAI_OFFLINE=1` to turn it off: a missing voice is then a load
+error that lists the directories searched and says
+`run: annai voices --get NAME`, and `--get` refuses.
+
+**PiperHub voices: `hub:<slug>`.** [PiperHub](https://piperhub.org) indexes
+several hundred community piper voices (characters, other languages). The slug
+is the last part of a voice's page URL, `https://piperhub.org/model/<slug>/`:
+lowercase letters, digits and hyphens. annai reads PiperHub's own catalog,
+`models.json` in its GitHub repository `fox3000foxy/piper-bank` (no HTML is
+scraped), cached as `<voices dir>/hub/models.json` for a day. The files come
+from the voice's Hugging Face repository only (https, huggingface.co). PiperHub
+publishes no checksums, so annai asks Hugging Face for each file's checksum
+first (the sha256 of a large file, the git sha1 of a small one, and its size)
+and checks the download against it; a file with no checksum is refused, and
+so is a voice PiperHub flags unusable. A hub voice is stored as
+`<voices dir>/hub/<slug>.onnx` and `<slug>.onnx.json` (whatever the source
+file was called), plus `<slug>.source.json` recording the page, the file URLs,
+their sha256s, the licence and the date; `hub:<slug>` is looked up only in the
+`hub/` folder of each search directory, and `piper:<name>` never looks there.
+
+Each hub voice keeps its own licence. `--get` and the first-use download print
+it, and warn (without failing) when PiperHub lists none or it is
+non-commercial (`NC`): check it before you publish a video made with that
+voice. Text that comes from a catalog or a voice file is shown with control
+characters removed.
+
+**Speakers: `@<speaker>`.** A multi-speaker voice takes a speaker after `@`:
+`piper:en_US-arctic-medium@slt` or `hub:<slug>@3`. A name is looked up in the
+voice's `speaker_id_map` (a name wins over a number that looks the same); a
+number is a speaker id below its `num_speakers`. annai passes it to piper as
+`--speaker <id>`; without `@`, a multi-speaker voice speaks as speaker 0. An
+unknown name or an id out of range is a load error listing the voice's
+speakers (up to 20, with the total). `annai voices NAME` lists them. The
+speaker is part of the preset string, so changing it means `rebuild`, never
+re-record, and the captions are spoken again.
+
+Some community voices claim several speakers in their `.onnx.json` although the
+model has only one; piper then fails with `Invalid input name: sid`. annai
+catches this at load: it reads the model's input names straight from the
+`.onnx` file (a few KB of its protobuf header, no onnxruntime needed) and, when
+the json says `num_speakers` is above 1 but the model has no `sid` input, the
+load error names the json and tells you to set `"num_speakers": 1` in it. A
+model it cannot read this way is not judged.
 
 To download a whole language at once, piper's own downloader prints the full
 voice list when run without a name; feed it back to fetch, say, every US
