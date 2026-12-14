@@ -1,7 +1,10 @@
 """RGBA overlay sprites (cursor, highlight ring, click ripple) for compositing."""
 
 import math
+import re
+import xml.etree.ElementTree as ET
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw, ImageFilter
@@ -45,18 +48,85 @@ _ARROW_SIZE = (22, 32)
 _DOT_SIZE = 24  # side of the dot's canvas at size 1: a radius-10 disc plus its outline margin
 _DOT_RADIUS = 10
 _DOT_FILL = (17, 24, 39, 140)
-# The pointing hand, in px at size 1 inside a canvas of _HAND_SIZE, back to front. Each shape is
-# a rounded rectangle (x0, y0, x1, y1, radius) or an ellipse, filled white with an ink outline.
-_HAND_SIZE = (28, 34)
-_HAND_SHAPES = [
-    ("ellipse", (2.5, 17.0, 14.0, 26.5, 0.0)),  # thumb, mostly behind the palm
-    ("rrect", (8.0, 16.0, 26.0, 31.0, 6.0)),  # palm
-    ("rrect", (20.0, 14.5, 25.5, 22.0, 2.7)),  # folded little finger
-    ("rrect", (16.0, 13.5, 21.5, 22.0, 2.7)),  # folded ring finger
-    ("rrect", (12.0, 13.0, 17.5, 22.0, 2.7)),  # folded middle finger
-    ("rrect", (8.5, 3.0, 14.5, 22.0, 3.0)),  # raised index finger
-]
-_HAND_TIP = (11.5, 3.0)  # top centre of the index finger
+# The pointing hand: the outline of Hackneyed's ``pointer`` cursor (MIT; see
+# annai/assets/cursors/LICENSE), drawn like the arrow. _HAND_UNIT is px per SVG unit at size 1:
+# it makes the hand about as tall as the arrow.
+_HAND_SVG = Path(__file__).parent / "assets" / "cursors" / "pointer.svg"
+_HAND_PATH_ID = "rect1151"  # the white, outlined shape (its twin, "path1", is the flat shadow)
+_HAND_UNIT = 1.6
+_HAND_PAD = _CURSOR_PAD
+
+
+def _svg_path_points(d: str, steps: int = 12) -> list[tuple[float, float]]:
+    """The points of a single closed SVG path made of M/L/H/V/C/Z commands (absolute or
+    relative), its cubic curves flattened into ``steps`` segments each."""
+    tokens = re.findall(r"[MmLlHhVvCcZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", d)
+    pts: list[tuple[float, float]] = []
+    x = y = 0.0
+    cmd = ""
+    i = 0
+
+    def num() -> float:
+        nonlocal i
+        i += 1
+        return float(tokens[i - 1])
+
+    while i < len(tokens):
+        if tokens[i].isalpha():
+            cmd = tokens[i]
+            i += 1
+            if cmd in "Zz":
+                break
+            continue
+        rel = cmd.islower()
+        c = cmd.upper()
+        if c in "ML":
+            dx, dy = num(), num()
+            x, y = (x + dx, y + dy) if rel else (dx, dy)
+            pts.append((x, y))
+            if cmd in "Mm":
+                cmd = "l" if rel else "L"  # coordinates after a moveto are linetos
+        elif c == "H":
+            v = num()
+            x = x + v if rel else v
+            pts.append((x, y))
+        elif c == "V":
+            v = num()
+            y = y + v if rel else v
+            pts.append((x, y))
+        elif c == "C":
+            vals = [num() for _ in range(6)]
+            if rel:
+                vals = [v + (x if j % 2 == 0 else y) for j, v in enumerate(vals)]
+            (x1, y1, x2, y2, x3, y3) = vals
+            for n in range(1, steps + 1):
+                t = n / steps
+                u = 1 - t
+                pts.append((u**3 * x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t**3 * x3,
+                            u**3 * y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t**3 * y3))
+            x, y = x3, y3
+        else:
+            raise ValueError(f"unsupported SVG path command {cmd!r}")
+    return pts
+
+
+@cache
+def _hand_outline() -> tuple[tuple[float, float], ...]:
+    """The hand's outline in SVG units, shifted so its bounding box starts at (0, 0)."""
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    el = ET.parse(_HAND_SVG).getroot().find(f".//svg:path[@id='{_HAND_PATH_ID}']", ns)
+    if el is None:
+        raise RuntimeError(f"{_HAND_SVG} has no path {_HAND_PATH_ID!r}")
+    pts = _svg_path_points(el.attrib["d"])
+    x0, y0 = min(p[0] for p in pts), min(p[1] for p in pts)
+    return tuple((px - x0, py - y0) for px, py in pts)
+
+
+_HAND_TIP: tuple[float, float] = min(_hand_outline(), key=lambda p: p[1])  # the index fingertip
+_HAND_SIZE = (
+    math.ceil(max(p[0] for p in _hand_outline()) * _HAND_UNIT) + 2 * _HAND_PAD,
+    math.ceil(max(p[1] for p in _hand_outline()) * _HAND_UNIT) + 2 * _HAND_PAD,
+)
 
 
 def _factor(size: float, scale: float) -> float:
@@ -71,7 +141,10 @@ def cursor_hotspot(style: str = "arrow", size: float = 1.0, scale: float = 1.0) 
     """Where in the sprite the pointer's position sits (its pixel offset from the sprite's corner)."""
     k = _factor(size, scale)
     if style == "hand":
-        return (round(_HAND_TIP[0] * k), round(_HAND_TIP[1] * k))
+        # the pixel the fingertip's top-centre falls in (halves round down the sprite, onto the
+        # finger, rather than to even)
+        tx, ty = (_HAND_TIP[0] * _HAND_UNIT + _HAND_PAD) * k, _HAND_PAD * k
+        return (math.floor(tx + 0.5), math.floor(ty + 0.5))
     if style == "dot":
         side = _dims((_DOT_SIZE, _DOT_SIZE), k)[0]
         return (side // 2, side // 2)
@@ -129,18 +202,30 @@ def _arrow(k: float) -> np.ndarray:
 
 
 def _hand(k: float) -> np.ndarray:
+    """The pointing hand, drawn like the arrow: a white fill inside an ink outline over the
+    same soft drop shadow."""
     w, h = _dims(_HAND_SIZE, k)
     ss = _SS * k
-    shape = Image.new("RGBA", (round(w * _SS), round(h * _SS)), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(shape)
-    line = max(1, round(1.5 * ss))
-    for kind, (x0, y0, x1, y1, r) in _HAND_SHAPES:
-        box = (x0 * ss, y0 * ss, x1 * ss, y1 * ss)
-        if kind == "ellipse":
-            draw.ellipse(box, fill=(255, 255, 255, 255), outline=_INK, width=line)
-        else:
-            draw.rounded_rectangle(box, radius=r * ss, fill=(255, 255, 255, 255), outline=_INK, width=line)
-    return _shadowed(shape, k, (w, h))
+    pts = [((x * _HAND_UNIT + _HAND_PAD) * ss, (y * _HAND_UNIT + _HAND_PAD) * ss)
+           for x, y in _hand_outline()]
+    size = (round(w * _SS), round(h * _SS))
+    shadow = Image.new("L", size, 0)
+    off = round(ss)
+    ImageDraw.Draw(shadow).polygon([(x + off, y + off) for x, y in pts], fill=110)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(ss))
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    img.paste((0, 0, 0, 255), mask=shadow)
+    outline = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(outline).polygon(pts, fill=_INK, outline=_INK, width=max(1, round(2 * ss)))
+    img = Image.alpha_composite(img, outline)
+    inner = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(inner).polygon(pts, fill=(255, 255, 255, 255))
+    inner_mask = Image.new("L", size, 0)
+    ImageDraw.Draw(inner_mask).polygon(pts, fill=255)
+    inner_mask = inner_mask.filter(ImageFilter.MinFilter(2 * round(ss) + 1))
+    img.paste(inner, mask=inner_mask)
+    img = img.resize((w, h), Image.LANCZOS)
+    return _ro(np.asarray(img, dtype=np.uint8).copy())
 
 
 def _dot(k: float) -> np.ndarray:

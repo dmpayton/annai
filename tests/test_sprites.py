@@ -142,6 +142,74 @@ def test_cursor_size_scales_dimensions(style):
     assert cursor_sprite(style, 0.5).shape[0] < h1
 
 
+def test_hand_comes_from_the_vendored_licensed_outline():
+    from pathlib import Path
+
+    assets = Path(sprites.__file__).parent / "assets" / "cursors"
+    assert (assets / "pointer.svg").is_file()
+    notice = (assets / "LICENSE").read_text()
+    assert "MIT" in notice and "Richard Ferreira" in notice and "gitlab.com" in notice
+    pts = sprites._hand_outline()
+    assert len(pts) > 40  # the outline's curves, flattened
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    assert min(xs) == pytest.approx(0, abs=1e-6) and min(ys) == pytest.approx(0, abs=1e-6)
+    tip = min(pts, key=lambda p: p[1])
+    assert sprites._HAND_TIP[1] == pytest.approx(0, abs=1e-6)
+    assert abs(sprites._HAND_TIP[0] - tip[0]) < 0.5  # the hotspot is the index fingertip
+
+
+def _blobs(mask: np.ndarray) -> int:
+    """How many 4-connected regions ``mask`` has."""
+    seen = np.zeros_like(mask, dtype=bool)
+    count = 0
+    for y, x in zip(*np.nonzero(mask)):
+        if seen[y, x]:
+            continue
+        count += 1
+        stack = [(y, x)]
+        seen[y, x] = True
+        while stack:
+            cy, cx = stack.pop()
+            for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
+                if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not seen[ny, nx]:
+                    seen[ny, nx] = True
+                    stack.append((ny, nx))
+    return count
+
+
+def test_hand_is_one_white_shape_with_a_dark_outline():
+    arr = cursor_sprite("hand", 2.0).astype(int)
+    solid = arr[..., 3] > 200
+    assert _blobs(solid) == 1  # one silhouette, not a collage
+    white = solid & (arr[..., :3].min(axis=2) > 230)
+    ink = solid & (arr[..., :3].max(axis=2) < 80)
+    assert white.sum() > 2 * ink.sum() > 0  # mostly white, outlined in ink
+    assert _blobs(white) == 1  # no inner lines cutting the fill apart
+    hx, hy = cursor_hotspot("hand", 2.0)
+    assert arr[hy, hx, :3].max() < 80  # the fingertip's edge is the outline
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+@pytest.mark.parametrize("size", [0.5, 0.75, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0])
+def test_hand_hotspot_is_the_fingertip_at_every_size(size, scale):
+    arr = cursor_sprite("hand", size, scale)
+    k = size * scale
+    hx, hy = cursor_hotspot("hand", size, scale)
+    h, w = arr.shape[:2]
+    assert 0 <= hx < w and 2 <= hy < h
+    a = arr[..., 3].astype(int)
+    assert a[hy, hx] > 150 and a[hy + 1, hx] > 200  # on the fingertip, and inside it below
+    assert a[: hy - 1, :].max() < 60  # nothing but faint shadow above the tip
+    top = int(np.nonzero(a.max(axis=1) > 150)[0][0])
+    assert top == hy  # the topmost solid row is the hotspot's
+    cols = np.nonzero(a[hy] > 150)[0]
+    assert cols[0] <= hx <= cols[-1]  # across the tip, not beside it
+    assert abs(hx - (cols[0] + cols[-1]) / 2) <= max(1.0, k)
+    # the same proportions as the arrow's: about as tall as the arrow at the same size
+    ah = cursor_sprite("arrow", size, scale).shape[0]
+    assert 0.7 * ah <= h <= 1.2 * ah
+
+
 def test_dot_colours():
     arr = cursor_sprite("dot")
     h, w = arr.shape[:2]
