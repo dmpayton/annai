@@ -1,9 +1,11 @@
 import textwrap
+from pathlib import Path
 
 import pytest
 
 from annai.models import Locator, ScenarioError, load_scenario, scenario_languages
 from annai.cache import clip_dir, manifest_path, output_path
+from annai import voices
 from annai.settings import effective_settings
 
 
@@ -169,3 +171,15 @@ def test_scene_names_that_look_like_tags_are_not_sets(tmp_path):
     declared = plain.replace("site: demo\n", "site: demo\nlanguages: [en-us]\n")
     sc = load_scenario(project(tmp_path / "b", declared), lang="en-us")
     assert list(sc.scenes) == ["ab-cde", "fg-hij"]
+
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "demo" / "languages.yaml"
+
+
+def test_languages_example_loads_each_language(monkeypatch):
+    monkeypatch.setattr(voices.shutil, "which", lambda name: f"/usr/bin/{name}")  # piper need not be installed
+    monkeypatch.delenv("ANNAI_OFFLINE", raising=False)
+    langs = scenario_languages(EXAMPLE)
+    assert langs == ["en-US", "es-US"]
+    titles = {load_scenario(EXAMPLE, lang=t).title for t in langs}
+    assert len(titles) == 2

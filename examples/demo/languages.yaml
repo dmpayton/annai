@@ -1,0 +1,63 @@
+# annai demo, two languages: one scenario, one video per language (out/languages.en-us.mp4,
+# out/languages.es-us.mp4). Serve the app first: python -m http.server 8765 -d examples/demo/site
+#
+# Every element is found by css or id, never by its visible text, so the steps are the same in
+# both languages. See "Languages" in the README for why.
+title:
+  en-us: Taskboard tour
+  es-us: Recorrido por Taskboard
+site: demo                      # sites/demo.yaml
+viewport: 1280x720
+languages: [en-us, es-us]       # no primary language; both are filmed
+
+audio:
+  voice: captions
+  tts:
+    en-us: hub:hfc-male-english-us-medium
+    es-us: hub:claude-mexican-spanish-high-piper-voices
+
+intro:
+  card:
+    en-us: "Taskboard"
+    es-us: "Taskboard"
+  subtitle:
+    en-us: "A short tour"
+    es-us: "Un recorrido corto"
+outro:
+  card:
+    en-us: "That's Taskboard"
+    es-us: "Eso es Taskboard"
+  subtitle:
+    en-us: "Recorded with annai"
+    es-us: "Grabado con annai"
+  background: "#0c2a21"
+  text_color: "#d9f2e8"
+
+scenes:
+  overview:
+    start: /index.html
+    steps:
+      - caption:
+          en-us: "My tasks lists everything assigned to you."
+          es-us: "Mis tareas muestra todo lo que tienes asignado."
+        hold: 3s
+      - highlight: ".api-key"
+        caption:
+          en-us: "Secrets like this sync key are blurred in every scene."
+          es-us: "Los secretos, como esta clave de sincronizacion, se difuminan en cada escena."
+        hold:
+          en-us: 3s
+          es-us: 4.5s           # the Spanish voice runs longer: give just that language more time
+  add_task:
+    start: /tasks.html
+    setup: ./steps/reset_board.py
+    steps:
+      - click: "#add-task"
+        caption:
+          en-us: "Add a task from the board."
+          es-us: "Agrega una tarea desde el tablero."
+      - fill: { css: "#title", value: { en-us: "Water the office plants", es-us: "Regar las plantas de la oficina" } }
+        caption:
+          en-us: "Give it a title."
+          es-us: "Dale un titulo."
+        hold: 1.5s

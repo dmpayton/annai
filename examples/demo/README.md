@@ -6,6 +6,7 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
+languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
 sites/demo.yaml        base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
