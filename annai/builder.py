@@ -10,9 +10,9 @@ import numpy as np
 from PIL import Image
 
 from annai.audio import (
-    AUDIO_BITRATE, PART_SUFFIX, TTS_TIMEOUT, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames, close_audio, extra,
-    mapped, mix, music_track, overrun_warning, plan_caption_voice, plan_file_voice, speak,
-    voice_duration, voice_track,
+    AUDIO_BITRATE, PART_SUFFIX, TTS_TIMEOUT, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames,
+    close_audio, extra, mapped, mix, music_track, overrun_warning, plan_caption_voice,
+    plan_file_voice, speak, voice_duration, voice_track,
 )
 from annai.browser import executable
 from annai.cache import (
@@ -290,6 +290,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 texts = caption_spans(tl, sc.scenes[name])
                 spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption))
                          for start, end, text in texts]
+                texts = [span for span in texts if span[2].strip()]  # whitespace: nothing to say
                 if voice_of[name] == "captions" and texts:
                     said[name] = texts
                     for _, _, text in texts:  # before Chromium starts: a failure is quick
@@ -303,7 +304,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 if name in seconds:
                     hold = _voiced_hold(hold, timing.fade, seconds[name])
                     parts[name] = [(voice_of[name], timing.fade, seconds[name])]
-                elif voice_of[name] == "captions" and scene.caption:
+                elif voice_of[name] == "captions" and scene.caption and scene.caption.strip():
                     wav, length = say(scene.caption)
                     hold = _voiced_hold(hold, timing.fade, length)
                     parts[name] = [(wav, timing.fade, length)]

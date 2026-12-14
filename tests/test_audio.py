@@ -499,6 +499,13 @@ def test_speak_part_files_are_unique(tmp_path, tts_log):
     assert Path(outs[0]).name != f".{key}.part.wav"  # mkstemp: unique per call
 
 
+def test_speak_part_file_is_fresh_for_engines_that_refuse_to_overwrite(tmp_path, tts_log,
+                                                                      monkeypatch):
+    monkeypatch.setenv("FAKE_TTS_MODE", "exclusive")
+    wav = speak(STDIN_ARGV, "Hi", tmp_path / "v")
+    assert wav.is_file() and [p.name for p in (tmp_path / "v").iterdir()] == [wav.name]
+
+
 def test_speak_missing_program(tmp_path):
     with pytest.raises(TTSError, match="tts failed for 'Hi': cannot run 'no-such-tts-xyz'"):
         speak(["no-such-tts-xyz", "{out}"], "Hi", tmp_path / "v")

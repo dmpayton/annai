@@ -1388,6 +1388,16 @@ def test_build_speaks_each_caption_after_the_fade(tmp_path, narrated, tts_log):
     assert sorted(p.name for p in voice.iterdir()) == sorted([w1, w2])
 
 
+def test_build_skips_whitespace_only_captions_for_tts(tmp_path, narrated, tts_log):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}, {"caption": "  \n "}, {"caption": "Hi"}],
+                               "voice": "captions"}},
+              audio={"tts": TTS})
+    record(sc, "a")
+    timeline_with(sc, "a", 4.0, tail=0.9, steps=[(1, 0.0), (2, 0.0), (3, 1.5)])
+    build(sc)
+    assert [c["text"] for c in tts_log()] == ["Hi"]
+
+
 def test_build_speaks_a_repeated_caption_once_and_places_voices_unmapped(tmp_path, narrated,
                                                                           tts_log):
     # C1 at 0.2 and 0.3 overrun the next caption: freezes, and the starts come back already

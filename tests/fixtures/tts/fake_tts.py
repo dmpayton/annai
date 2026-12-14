@@ -3,7 +3,8 @@
 The text comes from the argument after ``--text`` when given, else from stdin. Each call
 appends one JSON line ``{"argv": [...], "text": "..."}`` to the file named by
 ``FAKE_TTS_LOG`` (when set). ``FAKE_TTS_MODE`` makes it misbehave: ``fail`` (stderr lines,
-exit 3), ``empty`` (writes a 0-byte file, exit 0) or ``sleep`` (sleeps 30 s)."""
+exit 3), ``empty`` (writes a 0-byte file, exit 0), ``sleep`` (sleeps 30 s) or ``exclusive`` (exit 4
+when the output file exists, like an engine that refuses to overwrite)."""
 
 import json
 import math
@@ -33,6 +34,9 @@ def main() -> int:
     if mode == "sleep":
         print("about to hang", file=sys.stderr, flush=True)
         time.sleep(30)
+    if mode == "exclusive" and os.path.exists(out):
+        print("refusing to overwrite", out, file=sys.stderr)
+        return 4
     if mode == "empty":
         open(out, "wb").close()
         return 0
