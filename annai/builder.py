@@ -13,7 +13,7 @@ from annai.cache import (
     clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
 )
 from annai.compose import (
-    FrameSizeError, StageInputs, _rgba, caption_spans, clip_duration, close_clip, fit_image,
+    FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
     image_clip, scene_clip, write_video,
 )
 from annai.models import Card, Scenario, effective_style
@@ -87,6 +87,11 @@ def _canvas_array(png: Path, size: tuple[int, int]) -> np.ndarray:
     arr = np.asarray(rgb, dtype=np.uint8).copy()
     arr.flags.writeable = False  # shared by every stage that shows this URL text
     return arr
+
+
+def _may_zoom(look, scene) -> bool:
+    """Whether a scene can have a camera: automatic zoom on, or a step with a zoom."""
+    return look.zoom.auto or any(step.zoom_value is not None for step in scene.steps)
 
 
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
@@ -245,20 +250,18 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for key, job in jobs.items():
             if key[0] == "frame" and pngs[job] not in frames:
                 frames[pngs[job]] = _canvas_array(pngs[job], geo.canvas)
-        # Every recorded scene's overlay plan and camera, over what is filmed (the timeline
-        # cut to the recording's end, as scene_clip cuts it).
+        # The overlay plan and camera of every scene that may zoom, over what is filmed (the
+        # timeline cut to the recording's end, as scene_clip cuts it). Other scenes have no
+        # camera: scene_clip plans them itself, so a build without zoom reads nothing more.
         accent = parse_color(safe_accent(style))
         for name, kind, data in plans:
-            if kind != "video":
+            if kind != "video" or not _may_zoom(looks[name], sc.scenes[name]):
                 continue
             tl, spans, _ = data
-            try:
-                end = min(tl.end, clip_duration(clip_path(sc, name)))
-                arrays = [(s, e, _rgba(pngs[caption_job(page)])) for s, e, page in spans]
-            except OSError:
-                continue  # an unreadable clip or PNG: scene_clip opens it again and reports it
+            end = min(tl.end, clip_duration(clip_path(sc, name)))
             if end <= tl.start:
                 continue  # scene_clip reports it
+            arrays = [(s, e, caption_array(pngs[caption_job(page)])) for s, e, page in spans]
             scene_plans[name] = scene_plan(tl.model_copy(update={"end": end}), sc.scenes[name],
                                            arrays, looks[name], accent, geo)
         forced = not geo.passthrough or any(r is not None for _, r in scene_plans.values())

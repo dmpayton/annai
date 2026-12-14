@@ -62,6 +62,14 @@ def record(sc, scene, trim=0.0, duration=2.0, captions=()):
     make_timeline(sc, scene, trim, duration, captions)
 
 
+@pytest.fixture(autouse=True)
+def no_clip_io(monkeypatch):
+    """The builder plans zooming scenes from the clip's length and the caption PNGs; the fake
+    clips and renders here have neither, so stand in for both."""
+    monkeypatch.setattr(builder, "clip_duration", lambda path: 1e9)
+    monkeypatch.setattr(builder, "caption_array", lambda png: np.zeros((4, 4, 4), np.uint8))
+
+
 def test_parse_size():
     assert parse_size("10M") == 10 * 1024 * 1024 == 10485760
     assert parse_size("500K") == 500 * 1024
@@ -930,3 +938,57 @@ def test_staged_clip_of_another_size_is_a_build_error(tmp_path, monkeypatch, fak
     with pytest.raises(BuildError, match=r"^scene a: clip frames are 32x24, scenario viewport is "
                                          r"64x48\. Re-record it: annai record t\.yaml a$"):
         build(sc)
+
+
+# --- the build-wide staging decision (Task 13) ----------------------------------------------
+
+def staging(tmp_path, monkeypatch, fakes, stills, steps, **extra):
+    """Build a zoomable scene ``a`` (a click logged at 1.0 s), a PNG still and an intro card on
+    a pass-through canvas; return each clip's StageInputs: card, scene, still."""
+    seen = []
+
+    def fake_scene_clip(video, tl, captions, style, look=None, stage=None):
+        seen.append(stage)
+        return FakeClip(tl.end - tl.start, stage.geo.canvas)
+
+    def fake_image_clip(image, duration, captions, frame, look=DEFAULT_SETTINGS, stage=None,
+                        scale=1.0):
+        seen.append(stage)
+        return FakeClip(duration, stage.geo.canvas)
+
+    monkeypatch.setattr(builder, "scene_clip", fake_scene_clip)
+    monkeypatch.setattr(builder, "image_clip", fake_image_clip)
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"a": {"steps": steps}, "p": {"still": "pic.png"}},
+              viewport="64x48", intro={"card": "Hi"}, **extra)
+    record(sc, "a")
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=2.0,
+                           steps=[(i + 1, 0.5 * i) for i in range(len(steps))], captions=[],
+                           cursor=[(0.2, 10.0, 10.0)], clicks=[(1.0, 40.0, 20.0)],
+                           highlights=[]), timeline_path(sc, "a"))
+    build(sc)
+    assert len(seen) == 3 and seen[1].geo.passthrough
+    return seen
+
+
+def test_a_zooming_scene_stages_every_clip(tmp_path, monkeypatch, fakes, stills):
+    card, scene, still = staging(tmp_path, monkeypatch, fakes, stills,
+                                 [{"go": "/a"}, {"click": "#b"}], style={"zoom": {"auto": True}})
+    assert card.force_staged and scene.force_staged and still.force_staged
+    assert scene.plan is not None and scene.rects is not None
+    assert scene.rects.shape == (50, 4)  # 2 s at 25 fps
+    assert still.rects is None and still.plan is None
+
+
+def test_without_zoom_nothing_is_staged(tmp_path, monkeypatch, fakes, stills):
+    card, scene, still = staging(tmp_path, monkeypatch, fakes, stills,
+                                 [{"go": "/a"}, {"click": "#b"}])
+    assert not (card.force_staged or scene.force_staged or still.force_staged)
+    assert scene.plan is None and scene.rects is None  # scene_clip plans it itself
+
+
+def test_a_scene_whose_only_zoom_is_out_stages_nothing(tmp_path, monkeypatch, fakes, stills):
+    card, scene, still = staging(tmp_path, monkeypatch, fakes, stills,
+                                 [{"go": "/a"}, {"zoom": "out"}])
+    assert not (card.force_staged or scene.force_staged or still.force_staged)
+    assert scene.plan is not None and scene.rects is None  # planned: it may zoom, but does not

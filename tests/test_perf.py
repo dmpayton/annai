@@ -48,7 +48,9 @@ def _write_clip(path: Path, size: tuple[int, int]) -> None:
 
 
 # The scene's steps and when the timeline says each started: clicks and a highlight, so an
-# automatic zoom has targets (verbs in style.zoom.on). The default build ignores them.
+# automatic zoom has targets (verbs in style.zoom.on). The default build ignores them (no
+# step captions, no zoom, no frame: no layer or per-frame work depends on them), so
+# BASELINE_SECONDS, measured with a single `go` step, still holds.
 STEPS = [{"go": "/"}, {"click": "#inbox"}, {"highlight": ".unread"}, {"click": "#reply"},
          {"click": "#send"}]
 STEP_TIMES = [(1, 0.0), (2, 2.0), (3, 3.0), (4, 4.5), (5, 7.0)]
@@ -250,6 +252,14 @@ def test_all_features_gate(tmp_path):
 
     default = statistics.median(time_builds(perf_fixture(tmp_path / "default"), runs=3))
     sc = perf_fixture(tmp_path / "all", scale=2, settings=ALL_FEATURES)
+    from annai.cache import timeline_path as tl_path
+    from annai.settings import effective_settings
+    from annai.stage import layout, scene_plan
+    from annai.timeline import load_timeline
+    look = effective_settings(sc, "main")
+    _, rects = scene_plan(load_timeline(tl_path(sc, "main")), sc.scenes["main"], [], look,
+                          (0, 0, 255), layout(look, sc.viewport, 2))
+    assert rects is not None and rects[:, 2].min() < 2560 / 1.5  # the zoom fires
     full_times = time_builds(sc, runs=3)
     full = statistics.median(full_times)
     print(f"\ndefault {default:.2f}s, all features {full:.2f}s ({full / default:.2f}x): "

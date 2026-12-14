@@ -882,7 +882,7 @@ def staged_zoom_clip(video, t, captions, look, scene_):
     from annai.render import safe_accent
     from annai.stage import layout, scene_plan
     geo = layout(look, VP, 1)
-    arrays = [(s, e, compose._rgba(png)) for s, e, png in captions]
+    arrays = [(s, e, compose.caption_array(png)) for s, e, png in captions]
     plan, rects = scene_plan(t, scene_, arrays, look, parse_color(safe_accent(Style())), geo)
     clip = scene_clip(video, t, captions, Style(), look,
                       compose.StageInputs(geo=geo, plan=plan, rects=rects))

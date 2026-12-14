@@ -258,7 +258,8 @@ def clip_duration(video: Path) -> float:
     return ffmpeg_parse_infos(str(video), decode_file=False).get("video_duration", 0.0)
 
 
-def _rgba(png: Path) -> np.ndarray:
+def caption_array(png: Path) -> np.ndarray:
+    """A caption PNG as an RGBA array (what ``scene_plan`` takes)."""
     with Image.open(png) as img:
         return np.asarray(img.convert("RGBA"), dtype=np.uint8).copy()
 
@@ -308,7 +309,7 @@ def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: li
     plan, rects = stage.plan, stage.rects
     if plan is None:
         accent = parse_color(safe_accent(style))
-        arrays = [(s, e, _rgba(png)) for s, e, png in captions]
+        arrays = [(s, e, caption_array(png)) for s, e, png in captions]
         # Planned over what is filmed: a recording shorter than its timeline ends the caption
         # and spotlight fades inside the clip, as the pass-through layers do. No Scene here,
         # so no camera: zoom needs the builder's plan.
@@ -406,7 +407,7 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
         geo = stage.geo
         if arr.shape[:2] != (geo.page[1], geo.page[0]):
             raise FrameSizeError((arr.shape[1], arr.shape[0]), geo.page)
-        arrays = [(s, e, _rgba(png)) for s, e, png in captions]
+        arrays = [(s, e, caption_array(png)) for s, e, png in captions]
         plan = OverlayPlan(length=duration, captions=caption_stills(arrays, look, geo, duration))
         st = _staged(geo, stage, plan, None)
         page = np.ascontiguousarray(arr)
