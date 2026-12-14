@@ -12,7 +12,8 @@ import typer
 from annai import voices as voice_lookup
 from annai.builder import BuildError, build, parse_size
 from annai.cache import output_paths, recorded, status
-from annai.models import Scenario, ScenarioError, load_scenario
+from annai.languages import canonical_tag, tag_slug
+from annai.models import Scenario, ScenarioError, load_scenario, scenario_languages
 from annai.recorder import RecordError, record_scene
 from annai.settings import effective_settings
 
@@ -41,13 +42,54 @@ def _fail(message: str, code: int) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _load(path: Path, fetch_voices: bool = False) -> Scenario:
+LangOpt = Annotated[Optional[list[str]], typer.Option(
+    "--lang", help="Language tag to run (repeatable; default: every language the scenario lists).")]
+
+
+def _languages(path: Path, wanted: Optional[list[str]]) -> list[Optional[str]]:
+    """The languages to run, in the scenario's listed order; ``[None]`` without ``languages:``."""
     try:
-        return load_scenario(path, fetch_voices=fetch_voices)
+        listed = scenario_languages(path)
+    except ScenarioError as exc:
+        raise _fail(str(exc), 2) from None
+    if not listed:
+        if wanted:
+            raise _fail("--lang needs a top-level languages: list in the scenario", 2)
+        return [None]
+    if not wanted:
+        return list(listed)
+    chosen: set[str] = set()
+    for value in wanted:
+        try:
+            tag = canonical_tag(value)
+        except ValueError:
+            tag = None
+        if tag not in listed:
+            names = ", ".join(tag_slug(t) for t in listed)
+            raise _fail(f"--lang {value}: not one of the scenario's languages ({names})", 2)
+        chosen.add(tag)
+    return [t for t in listed if t in chosen]
+
+
+def _load(path: Path, fetch_voices: bool = False, lang: Optional[str] = None) -> Scenario:
+    try:
+        if lang is None:
+            return load_scenario(path, fetch_voices=fetch_voices)
+        return load_scenario(path, fetch_voices=fetch_voices, lang=lang)
     except voice_lookup.VoiceDownloadError as exc:  # the network, not the scenario: exit 1
         raise _fail(str(exc), 1) from None
     except ScenarioError as exc:
         raise _fail(str(exc), 2) from None
+
+
+def _load_all(path: Path, wanted: Optional[list[str]],
+              fetch_voices: bool = False) -> list[Scenario]:
+    """Every selected language, loaded before any work starts."""
+    return [_load(path, fetch_voices, lang) for lang in _languages(path, wanted)]
+
+
+def _slug(sc: Scenario) -> Optional[str]:
+    return tag_slug(sc.lang) if sc.lang else None
 
 
 @app.command()
@@ -55,33 +97,42 @@ def record(
     scenario: ScenarioArg,
     scenes: Annotated[Optional[list[str]], typer.Argument(
         help="Scenes to record (default: all, including _intro/_outro).")] = None,
+    lang: LangOpt = None,
 ) -> None:
     """Record all scenes, or only the named ones."""
-    sc = _load(scenario)
-    valid = sc.ordered_scene_names()
-    wanted = scenes or valid
-    unknown = [n for n in wanted if n not in valid]
-    if unknown:
-        raise _fail(
-            f"unknown scene(s): {', '.join(unknown)}. Valid scenes: {', '.join(valid)}", 2)
-    failed = False
-    for name in wanted:
-        if not recorded(sc, name):
-            typer.echo(f"- {name} (rendered at build)")
-            continue
-        started = time.monotonic()
-        try:
-            record_scene(sc, name)
-        except (RecordError, ScenarioError) as exc:
-            failed = True
-            typer.echo(f"✗ {name} {exc}", err=True)
-        except Exception as exc:
-            failed = True
-            typer.echo(f"✗ {name} {type(exc).__name__}: {exc}", err=True)
-        else:
-            typer.echo(f"✓ {name} {time.monotonic() - started:.1f}s")
-    if failed:
-        raise typer.Exit(1)
+    scs = _load_all(scenario, lang)
+    if scenes:
+        for sc in scs:
+            valid = sc.ordered_scene_names()
+            unknown = [n for n in scenes if n not in valid]
+            if unknown:
+                where = f" in {_slug(sc)}" if sc.lang else ""
+                raise _fail(f"unknown scene(s){where}: {', '.join(unknown)}. "
+                            f"Valid scenes: {', '.join(valid)}", 2)
+    for index, sc in enumerate(scs):
+        pad = "  " if sc.lang else ""
+        if sc.lang:
+            if index:
+                typer.echo("")
+            typer.echo(_slug(sc))
+        failed = False
+        for name in scenes or sc.ordered_scene_names():
+            if not recorded(sc, name):
+                typer.echo(f"{pad}- {name} (rendered at build)")
+                continue
+            started = time.monotonic()
+            try:
+                record_scene(sc, name)
+            except (RecordError, ScenarioError) as exc:
+                failed = True
+                typer.echo(f"{pad}✗ {name} {exc}", err=True)
+            except Exception as exc:
+                failed = True
+                typer.echo(f"{pad}✗ {name} {type(exc).__name__}: {exc}", err=True)
+            else:
+                typer.echo(f"{pad}✓ {name} {time.monotonic() - started:.1f}s")
+        if failed:
+            raise typer.Exit(1)
 
 
 HINTS = {
@@ -93,17 +144,22 @@ HINTS = {
 
 
 @app.command(name="status")
-def status_cmd(scenario: ScenarioArg) -> None:
+def status_cmd(scenario: ScenarioArg, lang: LangOpt = None) -> None:
     """Show ok / rebuild / stale / missing for each scene."""
-    sc = _load(scenario)
-    tts = effective_settings(sc).audio.tts
-    if isinstance(tts, voice_lookup.TtsPreset) and tts.missing:  # status never downloads
-        typer.echo(f"missing voice {tts.spec} (downloads on build)")
-    states = status(sc)
-    width = max(len(n) for n in states)
-    state_width = max(len(s) for s in states.values())
-    for name, state in states.items():
-        typer.echo(f"{name:<{width}}  {state:<{state_width}}  {HINTS[state]}".rstrip())
+    for index, sc in enumerate(_load_all(scenario, lang)):
+        pad = "  " if sc.lang else ""
+        if sc.lang:
+            if index:
+                typer.echo("")
+            typer.echo(_slug(sc))
+        tts = effective_settings(sc).audio.tts
+        if isinstance(tts, voice_lookup.TtsPreset) and tts.missing:  # status never downloads
+            typer.echo(f"{pad}missing voice {tts.spec} (downloads on build)")
+        states = status(sc)
+        width = max(len(n) for n in states)
+        state_width = max(len(s) for s in states.values())
+        for name, state in states.items():
+            typer.echo(f"{pad}{name:<{width}}  {state:<{state_width}}  {HINTS[state]}".rstrip())
 
 
 @app.command(name="build")
@@ -112,33 +168,36 @@ def build_cmd(
     strict: Annotated[bool, typer.Option("--strict", help="Fail on stale scenes.")] = False,
     max_size: Annotated[Optional[str], typer.Option(
         "--max-size", help="Target file size, e.g. 10M, 500K.")] = None,
+    lang: LangOpt = None,
 ) -> None:
     """Concatenate recorded clips into out/<scenario>.mp4."""
     try:
         size = parse_size(max_size) if max_size is not None else None
     except ValueError as exc:
         raise _fail(str(exc), 2) from None
-    sc = _load(scenario, fetch_voices=True)  # a voice not installed yet is downloaded now
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
-            # library DeprecationWarning/ResourceWarning noise stays hidden. So annai's own
-            # warnings must be UserWarning (warnings.warn's default) or a subclass of it:
-            # any other category is silently dropped here.
-            warnings.simplefilter("ignore")
-            warnings.simplefilter("always", UserWarning)
-            try:
-                out = build(sc, strict=strict, max_size=size)
-            finally:
-                for w in caught:
-                    if issubclass(w.category, UserWarning):
-                        typer.echo(f"warning: {w.message}", err=True)
-    except BuildError as exc:
-        raise _fail(str(exc), 1) from None
-    typer.echo(str(out))
-    for fmt, path in output_paths(sc, effective_settings(sc).output.formats).items():
-        if fmt != "mp4":
-            typer.echo(str(path))
+    # a voice not installed yet is downloaded now, for every language before any build
+    for sc in _load_all(scenario, lang, fetch_voices=True):
+        prefix = f"{_slug(sc)}: " if sc.lang else ""
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
+                # library DeprecationWarning/ResourceWarning noise stays hidden. So annai's own
+                # warnings must be UserWarning (warnings.warn's default) or a subclass of it:
+                # any other category is silently dropped here.
+                warnings.simplefilter("ignore")
+                warnings.simplefilter("always", UserWarning)
+                try:
+                    out = build(sc, strict=strict, max_size=size)
+                finally:
+                    for w in caught:
+                        if issubclass(w.category, UserWarning):
+                            typer.echo(f"warning: {prefix}{w.message}", err=True)
+        except BuildError as exc:
+            raise _fail(f"{prefix}{exc}", 1) from None
+        typer.echo(str(out))
+        for fmt, path in output_paths(sc, effective_settings(sc).output.formats).items():
+            if fmt != "mp4":
+                typer.echo(str(path))
 
 
 @app.command(name="voices")

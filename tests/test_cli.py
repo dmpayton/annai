@@ -1,6 +1,8 @@
 import shutil
 from pathlib import Path
 
+import pytest
+import yaml
 from typer.testing import CliRunner
 
 import annai.cli as cli
@@ -292,3 +294,141 @@ def test_build_shows_only_user_warning_categories(tmp_path, monkeypatch):
     assert result.exit_code == 0
     assert "warning: subclass shown" in result.stderr
     assert "runtime hidden" not in result.stderr
+
+
+# ---- languages ----
+
+def two_lang(tmp_path, es_caption="Todo vencido."):
+    """The fixture tour with languages: [en-us, es-us] and a per-language first caption."""
+    path = scenario(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["languages"] = ["en-us", "es-us"]
+    data["scenes"]["overview"]["steps"][0]["caption"] = {
+        "en-us": "Everything due.", "es-us": es_caption}
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    return path
+
+
+def bad_es(tmp_path):
+    return two_lang(tmp_path, es_caption=["not", "text"])  # es-us caption is a list: fails to load
+
+
+def test_record_runs_every_language_in_listed_order(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append((sc.lang, name)))
+    result = runner.invoke(cli.app, ["record", str(two_lang(tmp_path))])
+    assert result.exit_code == 0
+    assert called == [("en-US", "overview"), ("en-US", "calendar"),
+                      ("es-US", "overview"), ("es-US", "calendar")]
+    assert result.output.startswith("en-us\n  - _intro (rendered at build)\n")
+    assert "  ✓ overview" in result.output and "\n\nes-us\n" in result.output
+
+
+def test_lang_limits_and_dedupes(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append(sc.lang))
+    result = runner.invoke(cli.app, ["record", str(two_lang(tmp_path)),
+                                     "--lang", "ES-us", "--lang", "es-US"])
+    assert result.exit_code == 0 and set(called) == {"es-US"} and len(called) == 2
+
+
+def test_unknown_lang_exits_2_naming_the_listed_ones(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: pytest.fail("recorded"))
+    result = runner.invoke(cli.app, ["record", str(two_lang(tmp_path)), "--lang", "fr"])
+    assert result.exit_code == 2
+    assert "--lang fr: not one of the scenario's languages (en-us, es-us)" in result.output
+
+
+def test_malformed_lang_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["status", str(two_lang(tmp_path)), "--lang", "en_US"])
+    assert result.exit_code == 2
+    assert "--lang en_US: not one of the scenario's languages (en-us, es-us)" in result.output
+
+
+def test_lang_without_languages_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["status", str(scenario(tmp_path)), "--lang", "en-us"])
+    assert result.exit_code == 2 and "needs a top-level languages: list" in result.output
+
+
+def test_scenario_error_in_a_later_language_records_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: pytest.fail("recorded"))
+    result = runner.invoke(cli.app, ["record", str(bad_es(tmp_path))])
+    assert result.exit_code == 2
+
+
+def test_scenario_error_in_a_later_language_builds_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build", lambda sc, **kw: pytest.fail("built"))
+    result = runner.invoke(cli.app, ["build", str(bad_es(tmp_path))])
+    assert result.exit_code == 2
+
+
+def test_record_failure_stops_after_that_language(tmp_path, monkeypatch):
+    called = []
+
+    def fake(sc, name):
+        called.append((sc.lang, name))
+        if sc.lang == "en-US" and name == "overview":
+            raise RecordError("overview", 1, RuntimeError("boom"))
+
+    monkeypatch.setattr(cli, "record_scene", fake)
+    result = runner.invoke(cli.app, ["record", str(two_lang(tmp_path))])
+    assert result.exit_code == 1 and called == [("en-US", "overview"), ("en-US", "calendar")]
+
+
+def test_requested_scene_missing_from_one_language_exits_2(tmp_path, monkeypatch):
+    path = two_lang(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["intro"] = {"en-us": {"card": "Hello"}, "es-us": None}  # _intro in en-us only
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    monkeypatch.setattr(cli, "record_scene", lambda sc, name: pytest.fail("recorded"))
+    result = runner.invoke(cli.app, ["record", str(path), "overview", "_intro"])
+    assert result.exit_code == 2
+    assert "es-us" in result.output and "_intro" in result.output
+
+
+def test_build_each_language_and_stop_on_failure(tmp_path, monkeypatch):
+    built = []
+
+    def fake(sc, **kw):
+        built.append(sc.lang)
+        if sc.lang == "es-US":
+            raise BuildError("nope")
+        return tmp_path / "out" / "tour.en-us.mp4"
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(two_lang(tmp_path))])
+    assert built == ["en-US", "es-US"] and result.exit_code == 1
+    assert "tour.en-us.mp4" in result.output and "es-us: nope" in result.output
+
+
+def test_build_warning_names_the_language(tmp_path, monkeypatch):
+    import warnings
+
+    def fake(sc, **kw):
+        warnings.warn("stale scenes: a")
+        return Path("/o.mp4")
+
+    monkeypatch.setattr(cli, "build", fake)
+    result = runner.invoke(cli.app, ["build", str(two_lang(tmp_path)), "--lang", "es-us"])
+    assert result.exit_code == 0
+    assert "warning: es-us: stale scenes: a" in result.stderr
+
+
+PLAIN = ["_intro    rebuild  run annai build (no re-record needed)",
+         "overview  missing  run annai record",
+         "calendar  missing  run annai record",
+         "email     rebuild  run annai build (no re-record needed)",
+         "_outro    rebuild  run annai build (no re-record needed)"]
+
+
+def test_status_one_block_per_language(tmp_path):
+    result = runner.invoke(cli.app, ["status", str(two_lang(tmp_path))])
+    assert result.exit_code == 0
+    assert result.output.splitlines() == (
+        ["en-us"] + ["  " + l for l in PLAIN] + [""] + ["es-us"] + ["  " + l for l in PLAIN])
+
+
+def test_plain_status_output_unchanged(tmp_path):
+    result = runner.invoke(cli.app, ["status", str(scenario(tmp_path))])
+    assert result.exit_code == 0
+    assert result.output.splitlines() == PLAIN
