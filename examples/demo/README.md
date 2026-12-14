@@ -14,7 +14,7 @@ steps/summarize_board.py  run hook: captions progress and highlights the Done co
 emails/reminder.html   still shown as its own scene
 brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
-brand/bed.ogg          a 20 s quiet pad, the showcase's music bed
+brand/bed.ogg          a 20 s quiet pad, the showcase's music bed (see below)
 ```
 
 ## Run it
@@ -99,3 +99,13 @@ kill %1
 Expect the build to take about as long as the video (roughly 40 s for the 43 s video on a desktop) and
 the gif to be several MB. Edit a caption and `annai status` shows `rebuild` for that scene;
 change `timing.click_pause` and the recorded scenes show `stale`.
+
+## Music provenance
+
+`brand/bed.ogg` is generated, with no third-party material, and has the same licence as the
+repository. It is a quiet pad; an equivalent can be regenerated with ffmpeg (three sine tones, A2, E3, A3):
+
+```sh
+ffmpeg -f lavfi -i "sine=f=110:d=20" -f lavfi -i "sine=f=164.81:d=20" -f lavfi -i "sine=f=220:d=20" \
+  -filter_complex "amix=inputs=3,volume=0.3" -ar 22050 -ac 2 -c:a libvorbis brand/bed.ogg
+```

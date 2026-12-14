@@ -778,3 +778,19 @@ def test_card_without_voice_keeps_its_golden_compose_fingerprint(tmp_path):
     assert sc.intro.voice is None
     assert compose_fingerprint(sc, "_intro") == GOLDEN_COMPOSE["_intro"]
     assert compose_fingerprint(sc, "_outro") == GOLDEN_COMPOSE["_outro"]
+
+
+def test_file_digest_is_cached_per_path_size_mtime(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from annai import cache
+    f = tmp_path / "bed.ogg"
+    f.write_bytes(b"audio")
+    cache._DIGESTS.clear()
+    reads = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (reads.append(self), real(self))[1])
+    first = cache._file_digest(f)
+    assert cache._file_digest(f) == first and len(reads) == 1
+    f.write_bytes(b"audio!!")  # a different size is a different key
+    assert cache._file_digest(f) != first and len(reads) == 2

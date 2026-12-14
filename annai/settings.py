@@ -409,8 +409,13 @@ def parse_blocks(raw: dict, base: Path, where: str, blocks: Iterable[str]) -> Tr
             sections[f"{name}."] = (names[name], value)
     for prefix, (block, mapping) in sections.items():
         schema = SCHEMA[block]
-        if True in mapping and "on" in schema:  # YAML 1.1 reads an unquoted ``on:`` as True
-            mapping = {("on" if k is True else k): v for k, v in mapping.items()}
+        if "on" in schema:
+            if False in mapping:  # ``off:`` (YAML 1.1 False)
+                raise ScenarioError(f"{where}: unknown key {prefix + 'off'!r} (did you mean on?)")
+            if True in mapping:  # an unquoted ``on:`` (or yes:/true:) is YAML 1.1 True
+                if "on" in mapping:
+                    raise ScenarioError(f"{where}: key {prefix + 'on'!r} is duplicated")
+                mapping = {("on" if k is True else k): v for k, v in mapping.items()}
         for key in mapping:
             if key not in schema:
                 raise ScenarioError(f"{where}: unknown key {prefix + str(key)!r}")

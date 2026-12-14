@@ -390,7 +390,7 @@ def speak(argv: list[str], text: str, cache: Path) -> Path:
     fd, name = tempfile.mkstemp(dir=cache, prefix=f".{key}.", suffix=PART_SUFFIX)
     os.close(fd)
     part = Path(name)
-    part.unlink()  # the unique name stays reserved; engines that refuse to overwrite work
+    part.unlink()  # a random mkstemp name makes a clash negligible; engines that refuse to overwrite work
     args = [expand(a, str(part), text) for a in argv]
     stdin = None if any("{text}" in a for a in argv) else text
     failed = f"tts failed for {text[:40]!r}"

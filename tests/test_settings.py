@@ -998,3 +998,17 @@ def test_output_gif_keys_accept(tmp_path):
 def test_output_unknown_key_is_named(tmp_path):
     with pytest.raises(ScenarioError, match=r"output: unknown key 'gif_size'|gif_size"):
         load_scenario(write(tmp_path, output={"gif_size": 3}))
+
+
+def test_zoom_on_and_quoted_on_together_is_a_duplicate(tmp_path):
+    raw = yaml.safe_load('zoom:\n  on: [click]\n  "on": [hover]\n')
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks(raw, tmp_path, "style", ["style.zoom"])
+    assert str(info.value) == "style: key 'zoom.on' is duplicated"
+
+
+def test_zoom_off_key_names_on(tmp_path):
+    raw = yaml.safe_load("zoom:\n  off: [click]\n")
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks(raw, tmp_path, "style", ["style.zoom"])
+    assert str(info.value) == "style: unknown key 'zoom.off' (did you mean on?)"

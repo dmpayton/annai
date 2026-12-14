@@ -97,13 +97,23 @@ def _portable(value, root: Path):
     return value
 
 
-def _file_bytes(path: Path | None) -> bytes:
+_DIGESTS: dict[tuple[str, int, int], bytes] = {}
+
+
+def _file_digest(path: Path | None) -> bytes:
+    """sha256 of the file's bytes (of ``b""`` for no file, of ``_MISSING`` for an unreadable
+    one). Memoized per process on (resolved path, size, mtime_ns): a music or voice file is
+    hashed once, not once per scene."""
     if path is None:
-        return b""
+        return hashlib.sha256(b"").digest()
     try:
-        return path.read_bytes()
+        st = path.stat()
+        key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+        if key not in _DIGESTS:
+            _DIGESTS[key] = hashlib.sha256(path.read_bytes()).digest()
+        return _DIGESTS[key]
     except OSError:
-        return _MISSING
+        return hashlib.sha256(_MISSING).digest()
 
 
 def _digest(parts: list[bytes], files: list[Path | None]) -> str:
@@ -111,7 +121,7 @@ def _digest(parts: list[bytes], files: list[Path | None]) -> str:
     for part in parts:
         h.update(hashlib.sha256(part).digest())
     for path in files:
-        h.update(hashlib.sha256(_file_bytes(path)).digest())
+        h.update(_file_digest(path))
     return h.hexdigest()
 
 

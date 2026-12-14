@@ -438,7 +438,7 @@ style:
     title: "Taskboard"         # title bar text
     url: true                  # true: the page URL; false: hide the field; or fixed text
     theme: dark                # light | dark title bar (default light)
-    padding: 64                # px around the window (default 48 with a window, else 0)
+    padding: 64                # px around the window, 0-400 (default 48 with a window, else 0)
     radius: 12                 # window corner radius, 0-40 (default 12)
     shadow: true               # drop shadow (default true)
     background: ./brand/bg.png # a colour, or an image path (default #1e293b with a window, else #000)
@@ -536,7 +536,8 @@ One music track runs under the whole video, cards included, from 0 (looped to
 the length if `music_loop`), fading in and out over `music_fade` and ducked by
 `duck` (with short ramps) while any voice plays. Mono music and voice files are
 upmixed to stereo at -3 dB, so a mono file is 3 dB quieter than the same level
-in a stereo file. A scenario cannot switch off music the site file set: `null`
+in a stereo file. Music and voice files are read by ffmpeg, so a playlist file (HLS, concat) could fetch
+URLs: use plain audio files to stay offline. A scenario cannot switch off music the site file set: `null`
 does not override it, so set `music_volume: 0` instead. With any audio the mp4
 has AAC 160 kb/s and the webm Opus; without audio the mp4 has no audio track.
 
