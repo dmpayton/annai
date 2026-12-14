@@ -11,12 +11,12 @@ when its resolved value differs from ``resolve({})``, so writing a default chang
 
 import math
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
 from annai.durations import parse_duration
-from annai.models import ScenarioError, _existing, check_color, is_safe_color
+from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
 
 if TYPE_CHECKING:
     from annai.models import Scenario
@@ -233,7 +233,14 @@ SCHEMA: dict[str, dict[str, Key]] = {
     },
     "output": {},
     "audio": {},
-    "style.caption": {},
+    "style.caption": {
+        "position": Key(choice("top", "bottom"), "bottom", "compose"),
+        "size": Key(number(12, 96, integer=True), 31, "compose"),
+        "color": Key(color(), "#fff", "compose"),
+        "background": Key(color(), "rgba(20,16,24,.86)", "compose"),
+        "max_width": Key(length_px_or_percent(200, 4000), None, "compose"),
+        "margin": Key(number(0, 400, integer=True), 22, "compose"),
+    },
     "style.cursor": {},
     "style.highlight": {},
     "style.zoom": {},
@@ -325,13 +332,27 @@ class Timing:
 
 
 @dataclass(frozen=True)
+class CaptionLook:
+    """``style.caption``. ``template`` is the flat ``style.caption_template`` file (not a
+    schema key: ``effective_settings`` fills it from the effective ``Style``)."""
+    position: str = "bottom"
+    size: int = 31
+    color: str = "#fff"
+    background: str = "rgba(20,16,24,.86)"
+    max_width: int | str | None = None  # px, "NN%", or None = min(1500px, 90vw)
+    margin: int = 22
+    template: Path | None = None
+
+
+@dataclass(frozen=True)
 class Settings:
     timing: Timing = Timing()
+    caption: CaptionLook = CaptionLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
-SECTIONS: dict[str, type] = {"timing": Timing}
+SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 
@@ -365,11 +386,22 @@ DEFAULT_SETTINGS = resolve({})
 def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     """Resolved settings for a scene (or video-wide with ``None``). Not cached: tests mutate
     scenarios."""
-    return resolve(effective_tree(sc, scene))
+    settings = resolve(effective_tree(sc, scene))
+    template = effective_style(sc).caption_template
+    if template is None:
+        return settings
+    return replace(settings, caption=replace(settings.caption, template=template))
 
 
 def _record_extras(sc: "Scenario", scene: str, settings: Settings) -> dict[str, Any]:
-    """Record-side inputs derived from compose-looking settings (Task 4: caption clearance)."""
+    """Record-side inputs derived from compose-looking settings. A top caption moves the
+    clearance ``highlight`` scrolls to, which only matters in a scene that can highlight while
+    filmed (a ``highlight`` or ``run`` step) or whose ``setup`` scrolls the page."""
+    one = sc.scenes.get(scene)
+    if one is None or settings.caption.position != "top":
+        return {}
+    if one.setup is not None or any(step.verb in ("highlight", "run") for step in one.steps):
+        return {"caption_clearance": "top"}
     return {}
 
 

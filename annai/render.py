@@ -5,6 +5,7 @@ import hashlib
 import html
 import mimetypes
 import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from annai.cache import clip_dir
 from annai.models import (
     PLACEHOLDER, Card, Scenario, Style, effective_style, is_image_background, is_safe_color, is_safe_font,
 )
+from annai.settings import DEFAULT_SETTINGS, CaptionLook
 from annai.sprites import DEFAULT_ACCENT
 
 ASSETS = Path(__file__).parent / "assets"
@@ -128,20 +130,79 @@ def render_card(card: Card, look: CardLook, viewport: tuple[int, int]) -> str:
         raise RenderError(f"card template {look.template}: {exc}") from None
 
 
-def caption_html(text: str, style: Style, viewport: tuple[int, int]) -> str:
-    """Transparent page whose ``#wrap`` holds the caption box plus room for its shadow."""
-    return _fill("caption.html", {
+_DEFAULT_CAPTION = CaptionLook()
+_DEFAULT_MAX_WIDTH = "min(1500px, 90vw)"
+_PERCENT_WIDTH = re.compile(r"^(\d{1,3})%$")
+
+
+def _caption_values(look: CaptionLook) -> dict[str, str]:
+    """The look's CSS values, each re-checked here (a CaptionLook built in code is not trusted):
+    a value that fails its check falls back to the default."""
+    size = look.size if type(look.size) is int and 12 <= look.size <= 96 else _DEFAULT_CAPTION.size
+    max_width = _DEFAULT_MAX_WIDTH
+    if type(look.max_width) is int and 200 <= look.max_width <= 4000:
+        max_width = f"{look.max_width}px"
+    elif isinstance(look.max_width, str) and (m := _PERCENT_WIDTH.match(look.max_width)):
+        if 10 <= int(m.group(1)) <= 100:
+            max_width = f"{int(m.group(1))}vw"
+    return {
+        "size": f"{size}px",
+        "color": _safe_color(look.color, _DEFAULT_CAPTION.color),
+        "background": _safe_color(look.background, _DEFAULT_CAPTION.background),
+        "max_width": max_width,
+    }
+
+
+def caption_html(text: str, style: Style, viewport: tuple[int, int],
+                 look: CaptionLook = DEFAULT_SETTINGS.caption) -> str:
+    """Transparent page whose ``#wrap`` holds the caption box plus room for its shadow.
+
+    With ``look.template`` (a user file) the page is the template filled in one pass: ``{{text}}``
+    is HTML-escaped, every other value is sanitized. The placeholders are meant for ``<style>``
+    and text context: ``{{font}}`` contains double quotes, so it does not belong in a
+    double-quoted attribute. ``{{size}}`` and ``{{max_width}}`` are CSS lengths (``31px``,
+    ``min(1500px, 90vw)``), ``{{width}}`` is ``1920px`` and ``{{shadow}}`` a bare number of px.
+    A template may load URLs; those are neither offline nor fingerprinted.
+
+    Otherwise ``caption.html`` is filled as always; only if a size, colour or width differs from
+    the default is one ``<style>#box{...}</style>`` block with just those properties inserted
+    before ``</head>`` (with defaults the string is byte for byte what it always was)."""
+    values = {
         "width": f"{int(viewport[0])}px",
         "shadow": str(CAPTION_SHADOW),
         "font": safe_font(style),
         "text": html.escape(text),
-    })
+    }
+    mine = _caption_values(look)
+    if look.template is not None:
+        values.update(mine, accent=safe_accent(style))
+        try:
+            return _fill_text(look.template.read_text(encoding="utf-8"), values)
+        except KeyError as exc:
+            raise RenderError(
+                f"caption template {look.template}: unknown placeholder {{{{{exc.args[0]}}}}}") from None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RenderError(f"caption template {look.template}: {exc}") from None
+    page = _fill("caption.html", values)
+    default = _caption_values(_DEFAULT_CAPTION)
+    props = [f"{css}:{mine[key]}" for css, key in (
+        ("font-size", "size"), ("color", "color"), ("background", "background"),
+        ("max-width", "max_width")) if mine[key] != default[key]]
+    if not props:
+        return page
+    return page.replace("</head>", f"<style>#box{{{';'.join(props)}}}</style></head>", 1)
 
 
-def caption_position(size: tuple[int, int], viewport: tuple[int, int]) -> tuple[int, int]:
-    """Top-left of a caption PNG of ``size`` so the box sits CAPTION_BOTTOM above the bottom edge."""
-    (w, h), (vw, vh) = size, viewport
-    return ((vw - w) // 2, vh - h - CAPTION_BOTTOM + CAPTION_SHADOW)
+def caption_position(size: tuple[int, int], canvas: tuple[int, int], *, position: str = "bottom",
+                     margin: int = CAPTION_BOTTOM, u: float = 1.0) -> tuple[int, int]:
+    """Top-left of a caption PNG of ``size`` on ``canvas``, centred. The box's edge sits
+    ``margin * u`` from the bottom (default) or top edge; the PNG carries ``CAPTION_SHADOW * u``
+    px of shadow padding around the box."""
+    (w, h), (cw, ch) = size, canvas
+    shadow = round(CAPTION_SHADOW * u)
+    if position == "top":
+        return ((cw - w) // 2, round(margin * u) - shadow)
+    return ((cw - w) // 2, ch - h - round(margin * u) + shadow)
 
 
 def data_uri(path: Path) -> str:

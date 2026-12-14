@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -298,6 +298,8 @@ def test_fingerprint_inputs_only_non_defaults(tmp_path):
 # Every schema key written out with its default value (contextual defaults included, once later
 # tasks add them). Writing these must leave the golden fingerprints alone.
 DEFAULTS_YAML: dict = {
+    "style": {"caption": {"position": "bottom", "size": 31, "color": "#fff",
+                          "background": "rgba(20,16,24,.86)", "max_width": None, "margin": 22}},
     "timing": {
         "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
         "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
@@ -313,10 +315,16 @@ SAMPLES: dict = {
     "timing.drag_pause": "0.3s", "timing.step_hold": "0.5s", "timing.fade": "0.6s",
     "timing.caption_fade": "0.25s", "timing.ripple": "0.5s", "timing.still_hold": "4s",
     "timing.card_hold": "3.5s",
+    "style.caption.position": "top", "style.caption.size": 40, "style.caption.color": "#000000",
+    "style.caption.background": "#ffffff", "style.caption.max_width": "70%",
+    "style.caption.margin": 40,
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
-EXCEPTIONS: dict[str, str] = {}
+EXCEPTIONS: dict[str, str] = {
+    "style.caption.position": "moves the compose fingerprint always, and the record fingerprint "
+                              "only in a scene with a highlight step, a run step or a setup",
+}
 
 
 def all_keys() -> list[str]:
@@ -407,3 +415,103 @@ class _Audio:
 class _Settings:
     timing: Timing = Timing()
     audio: _Audio = _Audio()
+    caption: CaptionLook = CaptionLook()
+
+
+# --- style.caption ---------------------------------------------------------------------------
+
+CAPTION = ["style.caption"]
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"position": "middle"}, "style: key 'caption.position': must be one of top, bottom"),
+    ({"size": 11}, "style: key 'caption.size': must be a whole number from 12 to 96"),
+    ({"size": 97}, "style: key 'caption.size': must be a whole number from 12 to 96"),
+    ({"size": 20.5}, "style: key 'caption.size': must be a whole number from 12 to 96"),
+    ({"margin": -1}, "style: key 'caption.margin': must be a whole number from 0 to 400"),
+    ({"margin": 401}, "style: key 'caption.margin': must be a whole number from 0 to 400"),
+    ({"max_width": 100}, "style: key 'caption.max_width': must be a whole number of px from 200"),
+    ({"max_width": "5%"}, "style: key 'caption.max_width': must be a whole number of px from 200"),
+    ({"color": "red;}"}, "style: key 'caption.color': invalid colour"),
+    ({"background": "url(x)"}, "style: key 'caption.background': invalid colour"),
+    ({"bogus": 1}, "style: unknown key 'caption.bogus'"),
+])
+def test_parse_caption_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks({"caption": raw}, BASE, "style", CAPTION)
+    assert str(info.value).startswith(match)
+
+
+def test_caption_defaults_and_resolve():
+    look = DEFAULT_SETTINGS.caption
+    assert (look.position, look.size, look.color, look.background, look.max_width, look.margin,
+            look.template) == ("bottom", 31, "#fff", "rgba(20,16,24,.86)", None, 22, None)
+    tree = parse_blocks({"caption": {"size": 40, "max_width": "70%"}}, BASE, "style", CAPTION)
+    assert resolve(tree).caption.size == 40 and resolve(tree).caption.max_width == "70%"
+
+
+def test_caption_template_from_style_reaches_settings(tmp_path):
+    (tmp_path / "c.html").write_text("<div id=wrap>{{text}}</div>")
+    sc = load_scenario(write(tmp_path, style={"caption_template": "c.html"}))
+    assert effective_settings(sc, "a").caption.template == (tmp_path / "c.html").resolve()
+    (tmp_path / "x").mkdir()
+    assert effective_settings(load_scenario(write(tmp_path / "x")), "a").caption.template is None
+
+
+@pytest.mark.parametrize("body,match", [
+    ("<div id=wrap>no text</div>", "key 'caption_template': needs a {{text}} placeholder"),
+    ("<div id=wrap>{{text}} {{x}}</div>", "key 'caption_template': unknown placeholder '{{x}}'"),
+])
+def test_caption_template_load_errors(tmp_path, body, match):
+    (tmp_path / "c.html").write_text(body)
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(write(tmp_path, style={"caption_template": "c.html"}))
+    assert match in str(info.value)
+
+
+def test_caption_template_must_exist_and_be_utf8(tmp_path):
+    with pytest.raises(ScenarioError, match="key 'caption_template': file not found"):
+        load_scenario(write(tmp_path, style={"caption_template": "nope.html"}))
+    (tmp_path / "c.html").write_bytes(b"\xff\xfe{{text}}")
+    with pytest.raises(ScenarioError, match="key 'caption_template': cannot read"):
+        load_scenario(write(tmp_path, style={"caption_template": "c.html"}))
+
+
+def test_caption_template_bytes_are_a_compose_input(tmp_path):
+    (tmp_path / "c.html").write_text("<div id=wrap>{{text}}</div>")
+    sc = load_scenario(write(tmp_path, style={"caption_template": "c.html"}))
+    before = compose_fingerprint(sc, "a")
+    (tmp_path / "c.html").write_text("<div id=wrap>{{text}}!</div>")
+    assert compose_fingerprint(sc, "a") != before
+    (tmp_path / "x").mkdir()
+    assert before != compose_fingerprint(load_scenario(write(tmp_path / "x")), "a")
+
+
+HIGHLIGHT = {"a": {"steps": [{"go": "/a"}, {"highlight": "#t"}]}}
+RUNNER = {"a": {"steps": [{"go": "/a"}, {"run": "r.py"}]}}
+SETUP = {"a": {"setup": "s.py", "steps": [{"go": "/a"}]}}
+CLICKS = {"a": {"steps": [{"go": "/a"}, {"click": "#b"}]}}
+
+
+def _hooks(tmp_path):
+    for name in ("r.py", "s.py"):
+        (tmp_path / name).write_text("def step(page, ctx):\n    pass\n" if name == "r.py"
+                                     else "def setup(page, ctx):\n    pass\n")
+
+
+@pytest.mark.parametrize("scenes,clearance", [
+    (HIGHLIGHT, True), (RUNNER, True), (SETUP, True), (CLICKS, False)])
+def test_caption_clearance_input_only_for_top_in_scenes_that_can_highlight(
+        tmp_path, scenes, clearance):
+    _hooks(tmp_path)
+    sc = load_scenario(write(tmp_path, scenes=scenes, style={"caption": {"position": "top"}}))
+    inputs, _ = fingerprint_inputs(sc, "a", "record")
+    assert inputs == ({"caption_clearance": "top"} if clearance else {})
+    (tmp_path / "b").mkdir()
+    _hooks(tmp_path / "b")
+    bottom = load_scenario(write(tmp_path / "b", scenes=scenes))
+    assert fingerprint_inputs(bottom, "a", "record") == ({}, [])
+    compose, _ = fingerprint_inputs(sc, "a", "compose")
+    assert compose == {"style.caption.position": "top"}
+    changed = record_fingerprint(sc, "a") != record_fingerprint(bottom, "a")
+    assert changed is clearance

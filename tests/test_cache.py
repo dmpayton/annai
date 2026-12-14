@@ -488,3 +488,35 @@ def test_new_scene_style_field_not_in_record_dump(tmp_path):
                                             "style": {"cursor": {}}}))
     assert record_fingerprint(styled, "a") == record_fingerprint(base, "a")
     assert compose_fingerprint(styled, "a") == compose_fingerprint(base, "a")
+
+
+def _caption_position_status(tmp_path, a_scene, position="top"):
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "hook.py").write_text("def step(page, ctx):\n    pass\n")
+    scenes = {"a": a_scene, "b": {"steps": [{"go": "/b"}]}}
+    sc = build(tmp_path, scenes)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    top = build(tmp_path, scenes, style={"caption": {"position": position}})
+    return status(top)
+
+
+def test_status_caption_position_top_is_rebuild_in_a_scene_with_only_clicks(tmp_path):
+    assert _caption_position_status(tmp_path, {"steps": [{"go": "/a"}, {"click": "#x"}]}) \
+        == {"a": "rebuild", "b": "rebuild"}
+
+
+def test_status_caption_position_top_is_stale_where_the_scene_can_highlight(tmp_path):
+    for i, scene in enumerate(({"steps": [{"go": "/a"}, {"highlight": "#x"}]},
+                               {"steps": [{"go": "/a"}, {"run": "hook.py"}]},
+                               {"setup": "hook.py", "steps": [{"go": "/a"}]})):
+        got = _caption_position_status(tmp_path / str(i), scene)
+        assert got == {"a": "stale", "b": "rebuild"}, scene
+
+
+def test_caption_clearance_is_not_hashed_for_a_bottom_caption(tmp_path):
+    (tmp_path / "hook.py").write_text("def step(page, ctx):\n    pass\n")
+    scenes = {"a": {"steps": [{"go": "/a"}, {"highlight": "#x"}]}}
+    plain = record_fingerprint(build(tmp_path, scenes), "a")
+    assert record_fingerprint(build(tmp_path, scenes, style={"caption": {"position": "bottom"}}),
+                              "a") == plain

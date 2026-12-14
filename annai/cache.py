@@ -186,6 +186,8 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             blur = [list(sc.site.blur), list(sc.blur)] if vector else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
             files = [s.still]
+    if style.caption_template is not None:  # a template changes every caption's PNG
+        files.append(style.caption_template)
     assets = [_ASSETS / name for name in COMPOSE_ASSETS]
     parts.append(_json(list(COMPOSE_ASSETS)))
     files = [*files, *assets]

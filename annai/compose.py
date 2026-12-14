@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 
 from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
-from annai.settings import DEFAULT_SETTINGS, Settings
+from annai.settings import DEFAULT_SETTINGS, CaptionLook, Settings
 from annai.sprites import (
     CURSOR_HOTSPOT,
     RING_MARGIN,
@@ -167,7 +167,8 @@ def _moving(sprite: np.ndarray, points: list[Sample], start: float, end: float,
 
 
 def _caption_layers(captions: list[Span], viewport: tuple[int, int], length: float,
-                    caption_fade: float) -> list[VideoClip]:
+                    caption_fade: float, look: CaptionLook = DEFAULT_SETTINGS.caption,
+                    u: float = 1.0) -> list[VideoClip]:
     layers = []
     for start, end, png in captions:
         start, end = max(start, 0.0), min(end, length)
@@ -175,7 +176,8 @@ def _caption_layers(captions: list[Span], viewport: tuple[int, int], length: flo
             continue
         clip = ImageClip(str(png))
         clip = (clip.with_start(start).with_duration(end - start)
-                .with_position(caption_position(clip.size, viewport)))
+                .with_position(caption_position(clip.size, viewport, position=look.position,
+                                                margin=look.margin, u=u)))
         fade = min(caption_fade, (end - start) / 2)
         if fade > 0:
             clip = clip.with_effects([vfx.CrossFadeIn(fade), vfx.CrossFadeOut(fade)])
@@ -231,7 +233,7 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
                                   run.start, run.end, RING_MARGIN, RING_MARGIN))
 
     timing = look.timing
-    layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade)
+    layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade, look.caption)
 
     frames = ripple_sprites(accent)
     step = timing.ripple / RIPPLE_FRAMES
@@ -280,7 +282,7 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
         arr = image[:, :, :3]
     base = ImageClip(arr).with_duration(duration)
     t = look.timing
-    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade)],
+    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade, look.caption)],
                   viewport, duration, t.fade)
 
 

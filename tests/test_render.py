@@ -7,6 +7,7 @@ from PIL import Image
 
 from annai import render
 from annai.models import Card, Style, load_scenario
+from annai.settings import CaptionLook
 from annai.render import (
     CardLook, RenderJob, caption_html, caption_position, card_look, render_all, render_card,
 )
@@ -219,9 +220,90 @@ def test_caption_font_from_style():
     assert "Fira Sans" in caption_html("T", Style(caption_font='"Fira Sans"'), VIEWPORT)
 
 
+def look_of(**kw):
+    return CaptionLook(**kw)
+
+
+def test_caption_html_defaults_equal_the_golden_string():
+    from compat_fixture import GOLDEN_RENDER
+    sc_html = caption_html("Hello", Style(), VIEWPORT)
+    assert sc_html == caption_html("Hello", Style(), VIEWPORT, CaptionLook())
+    assert "<style>#box" not in sc_html
+    assert sc_html == render._fill("caption.html", {
+        "width": "1280px", "shadow": "24", "font": render.DEFAULT_FONT, "text": "Hello"})
+    assert GOLDEN_RENDER["caption"]  # the key itself is pinned by tests/test_compat.py
+
+
+def test_caption_html_inserts_only_the_differing_properties():
+    base = caption_html("Hello", Style(), VIEWPORT)
+    html = caption_html("Hello", Style(), VIEWPORT, look_of(size=40))
+    assert "<style>#box{font-size:40px}</style></head>" in html
+    assert html.replace("<style>#box{font-size:40px}</style>", "") == base
+    full = caption_html("Hello", Style(), VIEWPORT, look_of(
+        size=40, color="#000", background="#fff", max_width="70%"))
+    assert ("<style>#box{font-size:40px;color:#000;background:#fff;max-width:70vw}</style></head>"
+            in full)
+    assert "max-width:900px" in caption_html("T", Style(), VIEWPORT, look_of(max_width=900))
+    # position and margin move the PNG, not the page
+    assert caption_html("T", Style(), VIEWPORT, look_of(position="top", margin=40)) == \
+        caption_html("T", Style(), VIEWPORT)
+
+
+def test_caption_html_look_values_cannot_inject():
+    html = caption_html("T", Style(), VIEWPORT, look_of(color="red;}</style><script>x()</script>"))
+    assert "<script>" not in html
+
+
+def test_caption_look_changes_the_html_and_so_the_key():
+    a = caption_html("Same", Style(), VIEWPORT)
+    b = caption_html("Same", Style(), VIEWPORT, look_of(color="#123456"))
+    assert a != b
+    assert RenderJob(html=a, file=None, viewport=VIEWPORT, element="#wrap", transparent=True).key != \
+        RenderJob(html=b, file=None, viewport=VIEWPORT, element="#wrap", transparent=True).key
+
+
+def _template(tmp_path, body):
+    path = tmp_path / "c.html"
+    path.write_text(body)
+    return path
+
+
+def test_caption_template_fills_every_placeholder_and_escapes_text(tmp_path):
+    body = ("<style>body{width:{{width}}} #wrap{padding:{{shadow}}px;font:{{size}} {{font}};color:{{color}};"
+            "background:{{background}};max-width:{{max_width}};border-color:{{accent}}}</style>"
+            "<div id=wrap>{{text}}</div>")
+    path = _template(tmp_path, body)
+    html = caption_html("<b>Hi</b> & bye", Style(accent="#ff8800"), VIEWPORT,
+                        look_of(template=path, size=40, color="#000", background="#fff"))
+    assert "<b>Hi</b>" not in html and "&lt;b&gt;Hi&lt;/b&gt; &amp; bye" in html
+    assert "{{" not in html
+    for needle in ("padding:24px", "40px", "#000", "background:#fff", "min(1500px, 90vw)",
+                   "#ff8800", "1280px", render.DEFAULT_FONT):
+        assert needle in html, needle
+    assert "<style>#box" not in html  # a template is not patched
+
+
+def test_caption_template_sanitizes_values_set_in_code(tmp_path):
+    path = _template(tmp_path, "<div id=wrap style='x:{{color}}'>{{text}}</div>")
+    html = caption_html("T", Style(), VIEWPORT, look_of(template=path, color="red'><script>"))
+    assert "<script>" not in html
+
+
 def test_caption_position_centres_above_bottom():
     assert render.CAPTION_BOTTOM == 22
     assert caption_position((600, 80), (1280, 720)) == (340, 720 - 80 - 22 + render.CAPTION_SHADOW)
+
+
+@pytest.mark.parametrize("kw,expected", [
+    ({}, (340, 720 - 80 - 22 + 24)),
+    ({"position": "bottom", "margin": 40}, (340, 720 - 80 - 40 + 24)),
+    ({"position": "top"}, (340, 22 - 24)),
+    ({"position": "top", "margin": 60}, (340, 60 - 24)),
+    ({"u": 2.0}, (340, 720 - 80 - 44 + 48)),
+    ({"position": "top", "margin": 30, "u": 1.5}, (340, 45 - 36)),
+])
+def test_caption_position_cases(kw, expected):
+    assert caption_position((600, 80), (1280, 720), **kw) == expected
 
 
 # --- RenderJob.key --------------------------------------------------------------
@@ -417,3 +499,37 @@ def test_missing_element_fails_fast(tmp_path, chromium):
     assert time.monotonic() - t < 15
     assert "Chromium render failed" not in str(ei.value)
     assert not list(tmp_path.glob("*.part")) and not list(tmp_path.glob("*.png"))
+
+
+@pytest.mark.browser
+def test_styled_caption_png_is_taller_and_uses_the_colours(tmp_path, chromium):
+    def shoot(look):
+        j = RenderJob(html=caption_html("Hello world", Style(), VIEWPORT, look), file=None,
+                      viewport=VIEWPORT, element="#wrap", transparent=True)
+        return read_png(render_all([j], tmp_path, chromium)[j])
+
+    default = shoot(CaptionLook())
+    styled = shoot(CaptionLook(background="#ffffff", color="#000000", size=48))
+    styled.save(tmp_path / "styled.png")
+    assert styled.size[1] > default.size[1]
+    w, h = styled.size
+    centre = [styled.getpixel((x, y)) for y in range(h // 2 - 10, h // 2 + 10) for x in range(w)]
+    assert any(p == (255, 255, 255, 255) for p in centre)  # the white box
+    assert any(p[3] == 255 and sum(p[:3]) < 120 for p in centre)  # dark text
+
+
+@pytest.mark.browser
+def test_template_caption_renders_its_own_look(tmp_path, chromium):
+    template = tmp_path / "c.html"
+    template.write_text(
+        "<!doctype html><html><head><style>html,body{margin:0;background:transparent}"
+        "#wrap{display:inline-block;padding:{{shadow}}px}"
+        "#inner{background:#00ff00;color:#000;font:700 {{size}} {{font}};padding:10px 24px}"
+        "</style></head><body><div id=\"wrap\"><div id=\"inner\">{{text}}</div></div></body></html>")
+    j = RenderJob(html=caption_html("<i>Green</i>", Style(), VIEWPORT, CaptionLook(template=template)),
+                  file=None, viewport=VIEWPORT, element="#wrap", transparent=True)
+    img = read_png(render_all([j], tmp_path / "r", chromium)[j])
+    img.save(tmp_path / "template.png")
+    w, h = img.size
+    assert img.getpixel((0, 0))[3] == 0
+    assert img.getpixel((w // 2, 24 + 3)) == (0, 255, 0, 255)

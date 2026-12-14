@@ -22,7 +22,7 @@ SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur"
                  "timing", "output", "audio")
 # The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
-STYLE_KEYS = ("caption_font", "accent", "logo", "card_template")
+STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
 SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style")
 CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html")
 SITE_KEYS = {
@@ -33,6 +33,8 @@ SITE_KEYS = {
 }
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
                      "width", "height")
+CAPTION_PLACEHOLDERS = ("text", "font", "size", "color", "background", "max_width", "accent", "width",
+                        "shadow")
 HTML_CARD_REJECTS = ("accent", "background", "text_color", "font", "logo")
 # Colours and fonts go into CSS declarations. A colour is a hex value, a bare name, or one of
 # the CSS colour functions with plain arguments (no url(), var(), or nested functions).
@@ -241,6 +243,7 @@ class Style(BaseModel):
     accent: str | None = None
     logo: Path | Literal[False] | None = None
     card_template: Path | None = None
+    caption_template: Path | None = None
 
 
 class Site(BaseModel):
@@ -362,6 +365,23 @@ def _card_template(value: Any, base: Path) -> Path | None:
     return path
 
 
+def _caption_template(value: Any, base: Path) -> Path | None:
+    if value is None:
+        return None
+    path = _existing(value, base, "caption_template")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ScenarioError(f"key 'caption_template': cannot read {path}: {exc}") from None
+    names = PLACEHOLDER.findall(text)
+    for name in names:
+        if name not in CAPTION_PLACEHOLDERS:
+            raise ScenarioError(f"key 'caption_template': unknown placeholder '{{{{{name}}}}}'")
+    if "text" not in names:
+        raise ScenarioError("key 'caption_template': needs a {{text}} placeholder")
+    return path
+
+
 def _parse_style(raw: dict, base: Path, where: str) -> Style:
     """Validate a (site or scenario) ``style:`` mapping; paths resolve against ``base``."""
     try:
@@ -371,6 +391,7 @@ def _parse_style(raw: dict, base: Path, where: str) -> Style:
             accent=None if raw.get("accent") is None else check_color(raw["accent"], "accent"),
             logo=_logo(raw.get("logo"), base),
             card_template=_card_template(raw.get("card_template"), base),
+            caption_template=_caption_template(raw.get("caption_template"), base),
         )
     except ScenarioError as exc:
         raise ScenarioError(f"{where}: {exc}") from None

@@ -24,6 +24,7 @@ from annai.compose import (
 )
 from annai.models import Scene, Step, Style
 from annai.render import caption_position
+from annai.settings import CaptionLook, Settings
 from annai.sprites import CURSOR_HOTSPOT, cursor_sprite
 from annai.timeline import Highlight, Timeline
 
@@ -199,6 +200,30 @@ def test_caption_shown_in_span(grey_mp4, red_png):
         assert r > 200 and g < 50 and b < 50
         assert is_grey(clip.get_frame(0.45)[cy, cx])
         assert is_grey(clip.get_frame(1.6)[cy, cx])
+    finally:
+        compose.close_clip(clip)
+
+
+def test_top_caption_is_drawn_at_the_top_edge(grey_mp4, red_png):
+    look = Settings(caption=CaptionLook(position="top", margin=4))
+    clip = scene_clip(grey_mp4, tl(), [(0.5, 1.5, red_png)], Style(), look)
+    x, y = caption_position((40, 40), VP, position="top", margin=4)
+    cx, cy = x + 20, max(y + 20, 0)
+    try:
+        r, g, b = (int(v) for v in clip.get_frame(1.0)[cy, cx])
+        assert r > 200 and g < 50 and b < 50
+        assert is_grey(clip.get_frame(1.0)[VP[1] - 3, cx])  # nothing at the bottom
+    finally:
+        compose.close_clip(clip)
+
+
+def test_image_clip_places_captions_with_the_look(red_png):
+    look = Settings(caption=CaptionLook(position="top", margin=4))
+    clip = image_clip(np.full((48, 64, 3), 128, np.uint8), 2.0, [(0.0, 2.0, red_png)], VP, look)
+    x, y = caption_position((40, 40), VP, position="top", margin=4)
+    try:
+        r, g, b = (int(v) for v in clip.get_frame(1.0)[max(y + 20, 0), x + 20])
+        assert r > 200 and g < 50
     finally:
         compose.close_clip(clip)
 

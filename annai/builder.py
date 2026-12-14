@@ -78,10 +78,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     blur = (*sc.site.blur, *sc.blur)
     jobs: dict[tuple, RenderJob] = {}
 
-    def caption_job(text: str) -> RenderJob:
-        return jobs.setdefault(("caption", text, viewport), RenderJob(
-            html=caption_html(text, style, viewport), file=None,
-            viewport=viewport, element="#wrap", transparent=True))
+    def caption_job(html: str) -> RenderJob:
+        """One job per distinct page: the HTML already holds the text and the scene's look."""
+        return jobs.setdefault(("caption", html, viewport), RenderJob(
+            html=html, file=None, viewport=viewport, element="#wrap", transparent=True))
 
     def card_job(card: Card) -> RenderJob:
         if card.html is not None:
@@ -124,9 +124,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
                 if tuple(tl.viewport) != tuple(viewport):
                     resized.append((name, tl.viewport))
-                spans = caption_spans(tl, sc.scenes[name])
-                for _, _, text in spans:
-                    caption_job(text)
+                spans = [(start, end, caption_html(text, style, viewport, looks[name].caption))
+                         for start, end, text in caption_spans(tl, sc.scenes[name])]
+                for _, _, page in spans:
+                    caption_job(page)
                 plans.append((name, "video", (tl, spans)))
             else:
                 scene = sc.scenes[name]
@@ -134,9 +135,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 job = still_job(scene.still)
                 if job is not None:
                     jobs[("still", name)] = job
-                if scene.caption:
-                    caption_job(scene.caption)
-                plans.append((name, "still", (scene, hold, job)))
+                page = (caption_html(scene.caption, style, viewport, looks[name].caption)
+                        if scene.caption else None)
+                if page is not None:
+                    caption_job(page)
+                plans.append((name, "still", (scene, hold, job, page)))
         if resized:
             # Even when not --strict: frames of another size cannot be concatenated (the
             # writer would produce a short, garbled mp4), and resizing would misplace the
@@ -153,7 +156,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 clips.append(image_clip(pngs[job], hold, [], viewport, looks[name]))
             elif kind == "video":
                 tl, spans = data
-                captions = [(s, e, pngs[caption_job(text)]) for s, e, text in spans]
+                captions = [(s, e, pngs[caption_job(page)]) for s, e, page in spans]
                 clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name])
                 clips.append(clip)
                 if tuple(clip.size) != tuple(viewport):
@@ -161,8 +164,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                         f"scene {name}: clip frames are {_size(clip.size)}, scenario viewport is "
                         f"{_size(viewport)}. Re-record it: annai record {sc.path.name} {name}")
             else:
-                scene, hold, job = data
-                captions = [(0.0, hold, pngs[caption_job(scene.caption)])] if scene.caption else []
+                scene, hold, job, page = data
+                captions = [(0.0, hold, pngs[caption_job(page)])] if page is not None else []
                 image = pngs[job] if job is not None else fit_image(scene.still, viewport)
                 clips.append(image_clip(image, hold, captions, viewport, looks[name]))
         total = sum(c.duration for c in clips)

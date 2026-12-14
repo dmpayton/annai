@@ -385,3 +385,21 @@ def test_timing_click_pause_and_recorded_tail(tmp_path, base_url):
     assert click_t - glide_end >= 1.0, (glide_end, click_t)
     assert tl.tail == 0.9
     assert tl.end - click_t >= 0.9
+
+
+def _ring_y(tmp_path, base_url, position):
+    tmp_path.mkdir()
+    sc = make(tmp_path, base_url, {"x": {"start": "/top.html", "steps": [
+        {"scroll": 300},
+        {"highlight": "#target"},
+        {"hold": "0.3s"},
+    ]}}, style={"caption": {"position": position}})
+    record_scene(sc, "x")
+    return load_timeline(timeline_path(sc, "x")).highlights[0].boxes[0][2]
+
+
+def test_top_caption_highlight_scrolls_target_below_the_caption_bar(tmp_path, base_url):
+    # After `scroll: 300` the target sits 60 px below the top: clear for a bottom caption,
+    # under the bar for a top one, which centres it.
+    assert _ring_y(tmp_path / "bottom", base_url, "bottom") == pytest.approx(60, abs=2)
+    assert _ring_y(tmp_path / "top", base_url, "top") >= recorder.CAPTION_CLEARANCE

@@ -472,3 +472,12 @@ def test_finish_waits_settle_plus_end_tail_and_logs_the_tail(tmp_path):
     recorder._perform(c.scenario, "a", c)
     assert [n for n, _ in waits][-1] == math.ceil((1.0 + recorder.END_TAIL) / TICK - 1e-9)
     assert c.log.result().tail == 1.4
+
+
+def test_ctx_clearance_band_follows_the_caption_position():
+    from annai import recorder
+    sc = Scenario(name="s", path=Path("/x/s.yaml"), root=Path("/x"),
+                  site=Site(base_url="http://h:1/app/"), scenes={})
+    assert Ctx(None, sc, "a", TimelineLog(sc.viewport))._clearance == [0, recorder.CAPTION_CLEARANCE]
+    top = Ctx(None, sc, "a", TimelineLog(sc.viewport), caption_position="top")
+    assert top._clearance == [recorder.CAPTION_CLEARANCE, 0]

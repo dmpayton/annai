@@ -43,10 +43,11 @@ GLIDE_MIN = DEFAULT_SETTINGS.timing.glide_min      # s
 GLIDE_MAX = DEFAULT_SETTINGS.timing.glide_max      # s
 END_TAIL = 0.4  # s after ``settle`` at the end of every scene: room for the build's fade-out
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
-CAPTION_CLEARANCE = 140  # px at the bottom of the viewport the caption bar may cover
+CAPTION_CLEARANCE = 140  # px at the caption's edge of the viewport the caption bar may cover
+# ``clear`` is [top_clear, bottom_clear]: the bands a highlighted element must stay out of.
 _CENTRE_IF_HIDDEN = """(el, clear) => {
   const r = el.getBoundingClientRect();
-  if (r.top >= 0 && r.bottom <= innerHeight - clear) return false;
+  if (r.top >= clear[0] && r.bottom <= innerHeight - clear[1]) return false;
   el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
   return true;
 }"""
@@ -159,13 +160,17 @@ class LoggedMouse:
 class Ctx:
     """Helpers shared by the step verbs and the ``setup``/``run``/auth hooks.
 
-    ``timing`` is the scene's resolved ``timing`` block; hooks may read it."""
+    ``timing`` is the scene's resolved ``timing`` block; hooks may read it. ``caption_position``
+    (top or bottom) picks the band ``highlight`` keeps its target out of."""
 
     def __init__(self, page: Page, scenario: Scenario, scene: str, log: TimelineLog,
                  video_origin: _VideoOrigin | None = None,
-                 timing: Timing = DEFAULT_SETTINGS.timing):
+                 timing: Timing = DEFAULT_SETTINGS.timing, caption_position: str = "bottom"):
         self.page = page
         self.timing = timing
+        # the band the caption bar covers: top or bottom CAPTION_CLEARANCE px
+        self._clearance = ([CAPTION_CLEARANCE, 0] if caption_position == "top"
+                           else [0, CAPTION_CLEARANCE])
         self._video_origin = video_origin
         self.scenario = scenario
         self.scene = scene
@@ -287,7 +292,7 @@ class Ctx:
         target.wait_for(state="visible")
         # Centre the target unless it is already fully above the caption bar
         # (scroll_into_view_if_needed counts "under the caption" as visible).
-        if target.evaluate(_CENTRE_IF_HIDDEN, CAPTION_CLEARANCE):
+        if target.evaluate(_CENTRE_IF_HIDDEN, self._clearance):
             self.hold(self.timing.scroll_pause)
         handle = target.element_handle()
         box = handle.evaluate(_BOX)
@@ -452,7 +457,8 @@ def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str) -
 
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
     width, height = sc.viewport
-    timing = effective_settings(sc, scene).timing  # validated at load
+    settings = effective_settings(sc, scene)  # validated at load
+    timing = settings.timing
     context = page = None
     log = TimelineLog(sc.viewport)
     try:
@@ -471,7 +477,8 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
         log.begin()  # the page is open; its video starts at its first frame
         origin = _VideoOrigin(page)
         phase("browser", origin.wait)
-        ctx = Ctx(page, sc, scene, log, origin, timing=timing)
+        ctx = Ctx(page, sc, scene, log, origin, timing=timing,
+                  caption_position=settings.caption.position)
         _perform(sc, scene, ctx)
     except RecordError:
         _save_failure(page, fail_path(sc, scene))

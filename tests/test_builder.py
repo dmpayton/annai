@@ -253,6 +253,27 @@ def test_build_one_render_job_per_distinct_text(tmp_path, fakes):
     assert all(j.viewport == sc.viewport for j in fakes["jobs"])
 
 
+def test_build_same_caption_text_with_different_looks_gets_two_jobs(tmp_path, fakes):
+    scenes = {
+        "a": {"steps": [{"go": "/a"}]},
+        "b": {"steps": [{"go": "/b"}], "style": {"caption": {"color": "#123456"}}},
+    }
+    sc = make(tmp_path, scenes)
+    record(sc, "a", captions=[(0.2, "Same")])
+    record(sc, "b", captions=[(0.2, "Same")])
+    build(sc)
+    htmls = [j.html for j in fakes["jobs"]]
+    assert len(htmls) == 2 and len({j.key for j in fakes["jobs"]}) == 2
+    assert sum("color:#123456" in h for h in htmls) == 1
+
+
+def test_build_still_caption_uses_its_scene_look(tmp_path, fakes, stills):
+    scenes = {"s": {"still": "s.png", "caption": "Hi", "style": {"caption": {"size": 50}}}}
+    sc = make(tmp_path, scenes)
+    build(sc)
+    assert any("font-size:50px" in (j.html or "") for j in fakes["jobs"])
+
+
 def test_build_write_failure_is_build_error_and_keeps_old_mp4(tmp_path, monkeypatch, fakes):
     sc = make(tmp_path)
     record(sc, "a")
