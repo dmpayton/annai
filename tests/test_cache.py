@@ -583,3 +583,80 @@ def test_explicit_sizes_of_one_width_differ_by_height(tmp_path):
     one = _build(tmp_path, "one", output={"size": "1280x800"})
     two = _build(tmp_path, "two", output={"size": "1280x960"})
     assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
+
+
+# --- zoom ------------------------------------------------------------------------------------
+
+def _zoom_status(tmp_path, a_steps):
+    """Build and take SCENES, then return the status after scene a's steps become a_steps."""
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    return status(build(tmp_path, scenes_with(a={"steps": a_steps})))
+
+
+def test_zoom_on_a_click_step_is_rebuild(tmp_path):
+    scenes = {"a": {"steps": [{"go": "/a"}, {"click": "#b"}]}}
+    sc = build(tmp_path, scenes)
+    take(sc, "a"), built(sc)
+    zoomed = build(tmp_path, {"a": {"steps": [{"go": "/a"}, {"click": "#b", "zoom": 2}]}})
+    assert record_fingerprint(zoomed, "a") == record_fingerprint(sc, "a")
+    assert compose_fingerprint(zoomed, "a") != compose_fingerprint(sc, "a")
+    assert status(zoomed) == {"a": "rebuild"}
+
+
+def test_zoom_on_a_caption_step_is_rebuild(tmp_path):
+    assert _zoom_status(tmp_path, [{"go": "/a"}, {"caption": "Hello", "zoom": 2}]) == {
+        "a": "rebuild", "b": "ok"}
+
+
+def test_zoom_on_a_hold_step_is_rebuild(tmp_path):
+    scenes = {"a": {"steps": [{"go": "/a"}, {"hold": "1s"}]}}
+    sc = build(tmp_path, scenes)
+    take(sc, "a"), built(sc)
+    zoomed = build(tmp_path, {"a": {"steps": [{"go": "/a"}, {"hold": "1s", "zoom": "out"}]}})
+    assert status(zoomed) == {"a": "rebuild"}
+
+
+def test_standalone_zoom_step_is_stale_and_its_value_is_rebuild(tmp_path):
+    assert _zoom_status(tmp_path, [{"go": "/a"}, {"caption": "Hello"}, {"zoom": 2}]) == {
+        "a": "stale", "b": "ok"}
+    scenes = scenes_with(a={"steps": [{"go": "/a"}, {"zoom": 2}]})
+    sc = build(tmp_path, scenes)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    changed = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"zoom": 1.5}]}))
+    assert record_fingerprint(changed, "a") == record_fingerprint(sc, "a")
+    assert status(changed) == {"a": "rebuild", "b": "ok"}
+    out = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"zoom": "out"}]}))
+    assert status(out) == {"a": "rebuild", "b": "ok"}
+
+
+def test_zoom_values_differ_in_the_compose_fingerprint(tmp_path):
+    def fp(steps):
+        return compose_fingerprint(build(tmp_path, {"a": {"steps": steps}}), "a")
+    base = fp([{"go": "/a"}, {"click": "#b"}])
+    two = fp([{"go": "/a"}, {"click": "#b", "zoom": 2}])
+    out = fp([{"go": "/a"}, {"click": "#b", "zoom": "out"}])
+    one = fp([{"go": "/a"}, {"click": "#b", "zoom": 1}])
+    on_go = fp([{"go": "/a", "zoom": 2}, {"click": "#b"}])
+    assert len({base, two, out, on_go}) == 4
+    assert one == out
+
+
+def test_zoom_style_is_compose_only(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    auto = build(tmp_path, style={"zoom": {"auto": True}})
+    assert status(auto) == {"a": "rebuild", "b": "rebuild"}
+    scene_only = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello"}],
+                                                "style": {"zoom": {"scale": 2}}}))
+    assert status(scene_only) == {"a": "rebuild", "b": "ok"}
+
+
+def test_timeline_focus_is_not_a_fingerprint_input(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                           cursor=[], clicks=[], highlights=[],
+                           focus=[(0.5, 1.0, 2.0, 3.0, 4.0)]), timeline_path(sc, "a"))
+    assert status(sc) == {"a": "ok", "b": "ok"}

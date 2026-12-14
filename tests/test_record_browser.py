@@ -492,3 +492,21 @@ def test_scale_two_smoothness(spike):
     print(f"spike smoothness: distinct frames during the glide 1x {one}, 2x {two} "
           f"({two / max(one, 1):.0%})")
     assert one >= 10 and two >= 10
+
+
+def test_click_logs_a_focus_box_matching_the_element(tmp_path, base_url):
+    page = tmp_path / "button.html"
+    page.write_text("<!doctype html><body style='margin:0'>"
+                    "<button id='b' style='position:absolute;left:100px;top:150px;width:200px;"
+                    "height:40px;border:0;padding:0'>Go</button></body>")
+    sc = make(tmp_path, base_url, {"home": {"start": page.as_uri(), "steps": [
+        {"click": "#b", "zoom": 2},
+        {"zoom": "out"},
+    ]}})
+    record_scene(sc, "home")
+    tl = load_timeline(timeline_path(sc, "home"))
+    (t, x, y, w, h), = tl.focus
+    assert max(abs(x - 100), abs(y - 150), abs(w - 200), abs(h - 40)) <= 1, tl.focus
+    (click_t, _, _), = tl.clicks
+    assert tl.steps[0][1] <= t < click_t
+    assert [i for i, _ in tl.steps] == [1, 2]

@@ -184,6 +184,17 @@ def items(parse_one: Parser, *, unique: bool = True, nonempty: bool = True) -> P
     return parse
 
 
+def choice_set(*values: str) -> Parser:
+    """A non-empty list of distinct ``values``, as a tuple in the order ``values`` lists them
+    (a set: the order it is written in does not matter)."""
+    each = items(choice(*values))
+
+    def parse(value: Any, dotted: str, base: Path) -> tuple[str, ...]:
+        given = each(value, dotted, base)
+        return tuple(v for v in values if v in given)
+    return parse
+
+
 _PLACEHOLDER = re.compile(r"\{(\w*)\}")
 
 
@@ -252,6 +263,9 @@ def length_px_or_percent(lo_px: int, hi_px: int) -> Parser:
 
 # --- the schema -----------------------------------------------------------------------------
 
+EASINGS = ("ease-in-out", "ease-out", "ease-in", "linear")
+ZOOM_VERBS = ("click", "fill", "select", "hover", "drag", "highlight")  # style.zoom.on
+
 SCHEMA: dict[str, dict[str, Key]] = {
     "timing": {
         "glide_speed": Key(number(0, 20000, above=True), 1600.0, "record"),
@@ -298,7 +312,15 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "spotlight": Key(boolean(), False, "compose"),
         "dim": Key(number(0.1, 0.9), 0.55, "compose"),
     },
-    "style.zoom": {},
+    "style.zoom": {
+        "auto": Key(boolean(), False, "compose"),
+        "scale": Key(number(1, 4), 1.8, "compose"),
+        "max_scale": Key(number(1, 4), 2.5, "compose"),
+        "ease": Key(duration(0.1, 3), 0.6, "compose"),
+        "easing": Key(choice(*EASINGS), "ease-in-out", "compose"),
+        "linger": Key(duration(0, 10), 1.2, "compose"),
+        "on": Key(choice_set(*ZOOM_VERBS), ("click", "fill", "select", "highlight"), "compose"),
+    },
     # Site and scenario only (not a scene block). padding and background default by window
     # (resolve): 48 and #1e293b with a window, 0 and #000 without.
     "style.frame": {
@@ -454,6 +476,19 @@ class FrameLook:
     background: str | Path = "#000"
 
 
+@dataclass(frozen=True)
+class ZoomLook:
+    """``style.zoom``: the automatic mode (``auto`` on the verbs in ``on``) and every move's
+    look. ``scale`` and ``max_scale`` are zoom factors; ``ease`` and ``linger`` seconds."""
+    auto: bool = False
+    scale: float = 1.8
+    max_scale: float = 2.5
+    ease: float = 0.6
+    easing: str = "ease-in-out"
+    linger: float = 1.2
+    on: tuple[str, ...] = ("click", "fill", "select", "highlight")
+
+
 WINDOW_PADDING = 48  # px around a window when padding is not set
 WINDOW_BACKGROUND = "#1e293b"  # behind a window when background is not set
 
@@ -466,13 +501,15 @@ class Settings:
     highlight: HighlightLook = HighlightLook()
     output: OutputLook = OutputLook()
     frame: FrameLook = FrameLook()
+    zoom: ZoomLook = ZoomLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
 SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook,
                              "style.cursor": CursorLook, "style.highlight": HighlightLook,
-                             "output": OutputLook, "style.frame": FrameLook}
+                             "output": OutputLook, "style.frame": FrameLook,
+                             "style.zoom": ZoomLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 
@@ -508,6 +545,10 @@ def resolve(tree: Tree) -> Settings:
     if out.size is not None and out.aspect is not None and out.size not in SIZE_PRESETS:
         raise ScenarioError(f"{_where('output', 'aspect')}: cannot be combined with an "
                             f"explicit size")
+    z = settings.zoom
+    if z.scale > z.max_scale:
+        raise ScenarioError(f"{_where('style.zoom', 'scale')}: must be from 1 to max_scale "
+                            f"({_g(z.max_scale)}), got {_g(z.scale)}")
     return settings
 
 

@@ -12,8 +12,10 @@ from annai.durations import parse_duration
 
 VERBS = (
     "go", "click", "hover", "fill", "select", "drag", "scroll",
-    "highlight", "caption", "hold", "wait_for", "screenshot", "run",
+    "highlight", "caption", "hold", "wait_for", "screenshot", "run", "zoom",
 )
+STEP_MODIFIERS = ("caption", "hold", "zoom")  # keys any step may carry besides its verb
+MAX_ZOOM = 4  # the largest zoom factor any max_scale allows (style.zoom.max_scale)
 RESERVED_SCENES = ("_intro", "_outro")
 DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
@@ -131,19 +133,24 @@ class Step(BaseModel):
     - caption: str; hold: float seconds
     - highlight with an empty/null value: None (clears the ring)
     - go/screenshot: non-empty str; scroll: int/float pixels
+    - zoom: a zoom factor (float, above 1) or "out"
+
+    ``zoom`` is the step's ``zoom:`` key on any other verb (same values); the ``zoom`` verb is
+    a step with no other verb key and no ``caption``/``hold`` key, and its value is ``arg``.
     """
 
     verb: str
     arg: Any = None
     caption: str | None = None
     hold: float | None = None
+    zoom: float | Literal["out"] | None = None
 
     @classmethod
     def from_raw(cls, raw: Any, root: Path | None = None) -> "Step":
         """Build from a YAML step mapping; raises ValueError describing the problem."""
         if not isinstance(raw, dict):
             raise ValueError("step must be a mapping")
-        keys = [k for k in raw if k not in ("caption", "hold")]
+        keys = [k for k in raw if k not in STEP_MODIFIERS]
         for key in keys:
             if key not in VERBS:
                 raise ValueError(f"unknown verb {key!r}")
@@ -155,8 +162,11 @@ class Step(BaseModel):
             verb = "caption"
         elif "hold" in raw:
             verb = "hold"
+        elif "zoom" in raw:
+            return cls(verb="zoom", arg=_zoom(raw["zoom"]))
         else:
             raise ValueError("empty step")
+        zoom = _zoom(raw["zoom"]) if "zoom" in raw else None
         try:
             hold = None if "hold" not in raw else parse_duration(raw["hold"])
         except ValueError as exc:
@@ -165,10 +175,28 @@ class Step(BaseModel):
         if caption is not None and not isinstance(caption, str):
             raise ValueError("key 'caption': must be a string")
         if verb == "caption" and not keys:
-            return cls(verb="caption", arg=caption, hold=hold)
+            return cls(verb="caption", arg=caption, hold=hold, zoom=zoom)
         if verb == "hold" and not keys:
-            return cls(verb="hold", arg=hold)
-        return cls(verb=verb, arg=_build_arg(verb, raw[verb], root), caption=caption, hold=hold)
+            return cls(verb="hold", arg=hold, zoom=zoom)
+        return cls(verb=verb, arg=_build_arg(verb, raw[verb], root), caption=caption, hold=hold,
+                   zoom=zoom)
+
+    @property
+    def zoom_value(self) -> float | Literal["out"] | None:
+        """The step's zoom: the ``zoom`` verb's value or the ``zoom:`` key (None: none)."""
+        return self.arg if self.verb == "zoom" else self.zoom
+
+
+def _zoom(value: Any) -> float | Literal["out"]:
+    """A step's ``zoom`` value: a number from 1 to MAX_ZOOM (1 means out) or ``"out"``. The
+    scene's own ``max_scale`` is checked once the scenario is built (``_check_zooms``)."""
+    if value == "out" and isinstance(value, str):
+        return "out"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not 1 <= value <= MAX_ZOOM):
+        raise ValueError(f"key 'zoom': must be a number from 1 to {MAX_ZOOM} or 'out', "
+                         f"got {value!r}")
+    return "out" if value == 1 else float(value)
 
 
 def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
@@ -617,10 +645,21 @@ def _check_settings(sc: Scenario) -> None:
     adds its own style layer."""
     from annai.settings import effective_settings  # annai.settings imports this module
 
-    effective_settings(sc)
+    video = effective_settings(sc)
     for name, scene in sc.scenes.items():
+        settings = video
         if scene.style:
             try:
-                effective_settings(sc, name)
+                settings = effective_settings(sc, name)
             except ScenarioError as exc:
                 raise ScenarioError(f"scene {name!r}: {exc}") from None
+        _check_zooms(name, scene, settings.zoom.max_scale)
+
+
+def _check_zooms(name: str, scene: Scene, max_scale: float) -> None:
+    """Each explicit zoom factor of the scene's steps is at most its effective max_scale."""
+    for index, step in enumerate(scene.steps, start=1):
+        value = step.zoom_value
+        if isinstance(value, float) and value > max_scale:
+            raise ScenarioError(f"scene {name!r}, step {index}: key 'zoom': must be from 1 to "
+                                f"{max_scale:g} or 'out', got {value:g}")

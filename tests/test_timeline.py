@@ -255,3 +255,41 @@ def test_timeline_log_writes_its_scale(tmp_path):
     save_timeline(tl, tmp_path / "t.json")
     assert load_timeline(tmp_path / "t.json").scale == 2
     assert TimelineLog((640, 360), clock=lambda: 0.0).result().scale == 1
+
+
+# --- focus boxes (zoom targets) ------------------------------------------------
+
+def test_focus_logged_rounded_and_ignored_in_setup_and_when_frozen():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0)
+    log.begin()
+    log.focus((10.12345, 20.0, 200.0, 40.0))
+    log.in_setup = True
+    log.focus((1.0, 1.0, 1.0, 1.0))
+    log.in_setup = False
+    log.mark_end()
+    log.focus((2.0, 2.0, 2.0, 2.0))
+    assert log.result().focus == [(1.0, 10.123, 20.0, 200.0, 40.0)]
+    with pytest.raises(ValueError):
+        make(0.0).focus((float("nan"), 0.0, 1.0, 1.0))
+
+
+def test_focus_roundtrips_and_old_files_load_empty(tmp_path):
+    tl = Timeline(viewport=(1280, 720), start=0.5, end=3.0, steps=[(1, 0.5)], captions=[],
+                  cursor=[], clicks=[], highlights=[], focus=[(0.7, 1.0, 2.0, 3.0, 4.0)])
+    save_timeline(tl, tmp_path / "t.json")
+    assert load_timeline(tmp_path / "t.json") == tl
+    old = {"version": 1, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    assert load_timeline(tmp_path / "old.json").focus == []
+    assert TIMELINE_VERSION == 1
+
+
+def test_focus_shifts_and_scales():
+    from annai.compose import scaled
+    tl = Timeline(viewport=(640, 360), start=1.0, end=5.0, steps=[], captions=[], cursor=[],
+                  clicks=[], highlights=[], focus=[(2.0, 10.0, 20.0, 200.0, 40.0)])
+    assert shift_timeline(tl, 0.5).focus == [(1.5, 10.0, 20.0, 200.0, 40.0)]
+    doubled = scaled(tl.model_copy(update={"scale": 2}))
+    assert doubled.focus == [(2.0, 20.0, 40.0, 400.0, 80.0)]
+    assert scaled(tl).focus == tl.focus

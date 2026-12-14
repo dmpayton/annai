@@ -162,8 +162,9 @@ def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
 # --- clips -------------------------------------------------------------------
 
 def scaled(tl: Timeline) -> Timeline:
-    """``tl`` in frame pixels: cursor, clicks, highlight boxes and ``viewport`` times ``tl.scale``
-    (the recorder logs CSS px). Times and ``scale`` are kept. At scale 1 it returns ``tl``."""
+    """``tl`` in frame pixels: cursor, clicks, highlight and focus boxes and ``viewport`` times
+    ``tl.scale`` (the recorder logs CSS px). Times and ``scale`` are kept. At scale 1 it returns
+    ``tl``."""
     k = tl.scale
     if k == 1:
         return tl
@@ -176,6 +177,7 @@ def scaled(tl: Timeline) -> Timeline:
                       until=hl.until)
             for hl in tl.highlights
         ],
+        "focus": [(t, x * k, y * k, w * k, h * k) for t, x, y, w, h in tl.focus],
     })
 
 

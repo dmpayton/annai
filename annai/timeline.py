@@ -42,6 +42,9 @@ class Timeline(BaseModel):
     # The device scale factor the clip was recorded at: its frames are viewport * scale px.
     # Every logged coordinate stays in CSS px; the build multiplies them (compose.scaled).
     scale: int = 1
+    # [t, x, y, w, h]: the element each pointer action glides to, logged as the glide starts
+    # (zoom targets). Empty in files written before it was logged.
+    focus: list[tuple[float, float, float, float, float]] = []
 
 
 def timeline_tail(tl: Timeline) -> float:
@@ -85,6 +88,7 @@ def shift_timeline(tl: Timeline, dt: float) -> Timeline:
             Highlight(boxes=[(r(t), *box) for t, *box in h.boxes], until=r(h.until))
             for h in tl.highlights
         ],
+        "focus": [(r(t), *box) for t, *box in tl.focus],
     })
 
 
@@ -108,6 +112,7 @@ class TimelineLog:
         self._cursor: list[tuple[float, float, float]] = []
         self._clicks: list[tuple[float, float, float]] = []
         self._rings: list[dict] = []  # {"boxes": [...], "until": float | None}
+        self._focus: list[tuple[float, float, float, float, float]] = []
         self.in_setup = False
         self._frozen = False
 
@@ -161,6 +166,13 @@ class TimelineLog:
             return
         self._clicks.append((self.now(), x, y))
 
+    def focus(self, box: Box) -> None:
+        """The element a pointer action is about to glide to (x, y, w, h in CSS px)."""
+        _finite(*box)
+        if self.in_setup or self._frozen:
+            return
+        self._focus.append((self.now(), *box))
+
     @property
     def highlight_open(self) -> bool:
         return bool(self._rings) and self._rings[-1]["until"] is None
@@ -209,4 +221,5 @@ class TimelineLog:
             ],
             tail=self._tail,
             scale=self._scale,
+            focus=[tuple(r(v) for v in f) for f in self._focus],
         )

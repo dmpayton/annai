@@ -251,7 +251,9 @@ class Ctx:
         """Glide the pointer to the element's centre; returns the element."""
         target = self.resolve(locator)
         target.scroll_into_view_if_needed()
-        self.glide(*self._centre(target))
+        box = self._box(target)
+        self.log.focus(box)  # the zoom target, as the glide to it starts
+        self.glide(*_centre_of(box))
         return target
 
     def click(self, locator: Locator | PwLocator | str) -> None:
@@ -307,16 +309,22 @@ class Ctx:
         self.log.highlight_begin(tuple(box))
 
     # -- verbs ------------------------------------------------------------
-    def _centre(self, target: PwLocator) -> tuple[float, float]:
+    def _box(self, target: PwLocator) -> tuple[float, float, float, float]:
+        """The element's bounding box (x, y, w, h in CSS px)."""
         box = target.bounding_box()
         if box is None:
             raise RuntimeError("element is not visible (no bounding box)")
-        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        return box["x"], box["y"], box["width"], box["height"]
+
+    def _centre(self, target: PwLocator) -> tuple[float, float]:
+        return _centre_of(self._box(target))
 
     def drag(self, src: Locator, dst: Locator, within: Locator | None) -> None:
-        start = self.move(src)
+        start = self.move(src)  # logs the from box
         x0, y0 = self._centre(start)
-        x1, y1 = self._centre(self.resolve(dst))
+        end = self._box(self.resolve(dst))
+        self.log.focus(end)
+        x1, y1 = _centre_of(end)
         if within is not None:
             x0 = x1 = self._centre(self.resolve(within))[0]
             self.glide(x0, y0)
@@ -356,8 +364,8 @@ class Ctx:
             self.scroll(arg)
         elif verb == "highlight":
             self.highlight(arg)
-        elif verb in ("caption", "hold"):
-            pass  # caption: drawn by the build; hold: applied below
+        elif verb in ("caption", "hold", "zoom"):
+            pass  # caption, zoom: drawn by the build; hold: applied below
         elif verb == "wait_for":
             self.resolve(arg).wait_for(state="visible")
         elif verb == "screenshot":
@@ -370,6 +378,11 @@ class Ctx:
             self.hold(arg)  # its own pause: no step_hold on top
         else:
             self.hold(step.hold if step.hold is not None else self.timing.step_hold)
+
+
+def _centre_of(box: tuple[float, float, float, float]) -> tuple[float, float]:
+    x, y, w, h = box
+    return x + w / 2, y + h / 2
 
 
 def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:

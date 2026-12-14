@@ -33,7 +33,7 @@ _MISSING = b"<annai:missing-file>"
 # fingerprints stay byte-identical. Their values reach the fingerprints through
 # settings.fingerprint_inputs, and only when they differ from the defaults.
 NEW_SCENE_FIELDS: tuple[str, ...] = ("style",)
-NEW_STEP_FIELDS: tuple[str, ...] = ()
+NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
 NEW_CARD_FIELDS: tuple[str, ...] = ()
 # The Style keys the card dump has always hashed; new flat style keys are settings inputs.
 _CARD_STYLE_KEYS = {"caption_font", "accent", "logo", "card_template"}
@@ -122,7 +122,9 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     """sha256 over everything that affects what is filmed; ``None`` for cards and stills.
 
     Captions are drawn at build, so they are removed (scene caption, step captions and
-    the ``caption`` verb's text); a caption step's ``hold`` still counts. Style is not included."""
+    the ``caption`` verb's text); a caption step's ``hold`` still counts. Zoom is drawn at build
+    too: a step's ``zoom:`` key and the ``zoom`` verb's value are removed (a ``zoom`` step
+    itself still counts, like a caption step). Style is not included."""
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
@@ -131,7 +133,7 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     dump["caption"] = None
     for step in dump["steps"]:
         step["caption"] = None
-        if step["verb"] == "caption":
+        if step["verb"] in ("caption", "zoom"):
             step["arg"] = None
     parts = [
         _json(RECORD_FORMAT),
@@ -183,6 +185,10 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             captions = [[i, step.arg if step.verb == "caption" else step.caption]
                         for i, step in enumerate(s.steps, 1)]
             parts.append(_json(["scene", s.caption, captions]))
+            zooms = [[i, step.zoom_value] for i, step in enumerate(s.steps, 1)
+                     if step.zoom_value is not None]
+            if zooms:  # only scenes that zoom: the others hash as before
+                parts.append(_json(["zoom", zooms]))
         else:
             vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
             blur = [list(sc.site.blur), list(sc.blur)] if vector else None

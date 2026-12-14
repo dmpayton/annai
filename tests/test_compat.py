@@ -31,7 +31,7 @@ from annai.cache import (
 from annai.compose import image_clip, scene_clip, write_video
 from annai.models import effective_style, load_scenario
 from annai.render import RenderJob, caption_html, card_look, render_card
-from annai.timeline import Highlight, Timeline
+from annai.timeline import Highlight, Timeline, load_timeline
 from compat_fixture import (
     FIXTURE, GOLDEN_COMPOSE, GOLDEN_FRAMES, GOLDEN_RECORD, GOLDEN_RENDER, GOLDEN_WRITE_KWARGS, NAMES,
     TIMES, VP, project,
@@ -170,6 +170,9 @@ def test_upgrade_status_ok(tmp_path):
         clip.write_bytes(b"x")
     (sc.root / "out" / "compat.mp4").write_bytes(b"x")
     assert status(sc) == {n: "ok" for n in NAMES}
+    for scene in ("inbox", "compose"):  # written before focus boxes: they load with none
+        tl = load_timeline(sc.root / "clips" / "compat" / f"{scene}.timeline.json")
+        assert tl is not None and tl.focus == []
     for n in NAMES:  # and the manifest on disk is exactly what a build would write today
         assert json.loads((sc.root / "out" / "compat.json").read_text())["scenes"][n] == manifest_entry(sc, n)
 

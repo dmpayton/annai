@@ -507,3 +507,78 @@ def test_scene_caption_position_override_reaches_the_recorders_ctx(monkeypatch):
         with pytest.raises(Stop):
             recorder._record(sc, scene, MagicMock(), Path("/x"), "fp", lambda label, fn, *a, **k: fn(*a, **k))
     assert seen == [[recorder.CAPTION_CLEARANCE, 0], [0, recorder.CAPTION_CLEARANCE]]
+
+
+# --- zoom: focus boxes and the zoom verb -------------------------------------------------
+
+class _Boxed(_Target):
+    def __init__(self, x, y, w=200, h=40):
+        self.box = {"x": x, "y": y, "width": w, "height": h}
+        self.calls = 0
+
+    def bounding_box(self):
+        self.calls += 1
+        return dict(self.box)
+
+    def hover(self):
+        pass
+
+
+def test_move_logs_the_focus_box_before_the_glide(tmp_path):
+    c, _ = _timed(tmp_path)
+    target = _Boxed(100, 300)
+    c.click(target)
+    tl = c.log.result()
+    assert target.calls == 1  # the same bounding_box() read as the glide's target
+    (t, *box), = tl.focus
+    assert box == [100, 300, 200, 40]
+    glide = [s for s in tl.cursor if (s[1], s[2]) != (640, 360)]
+    assert glide and t <= glide[0][0]
+    assert t <= tl.clicks[0][0]
+
+
+def test_hover_fill_and_select_log_focus(tmp_path):
+    from annai.models import Step
+    c, _ = _timed(tmp_path)
+    targets = iter([_Boxed(1, 2), _Boxed(3, 4)])
+
+    class Filled(_Boxed):
+        def fill(self, value):
+            pass
+
+    c.resolve = lambda loc: next(targets)
+    c.run_step(Step(verb="hover", arg="x"), 1)
+    c.run_step(Step(verb="click", arg="x"), 2)
+    assert [f[1:3] for f in c.log.result().focus] == [(1, 2), (3, 4)]
+    c.resolve = lambda loc: Filled(5, 6)
+    c.run_step(Step(verb="fill", arg={"locator": "x", "value": "v"}), 3)
+    assert [f[1:3] for f in c.log.result().focus][-1] == (5, 6)
+
+
+def test_drag_logs_the_from_and_to_boxes(tmp_path):
+    c, _ = _timed(tmp_path)
+    src, dst = _Boxed(10, 20, 50, 30), _Boxed(400, 500, 60, 35)
+    c.resolve = lambda loc: loc
+    c.drag(src, dst, None)
+    assert [tuple(f[1:]) for f in c.log.result().focus] == [(10, 20, 50, 30), (400, 500, 60, 35)]
+
+
+def test_zoom_verb_logs_its_step_and_holds_and_nothing_else(tmp_path):
+    from annai.models import Step
+    c, waits = _timed(tmp_path, step_hold=0.2)
+    c.run_step(Step(verb="zoom", arg=2.0), 1)
+    tl = c.log.result()
+    assert [i for i, _ in tl.steps] == [1]
+    assert [n for n, _ in waits] == [5]
+    assert (tl.cursor, tl.clicks, tl.focus, tl.highlights) == ([], [], [], [])
+    assert c.page.mouse.moves == []
+    waits.clear()
+    c.run_step(Step(verb="click", arg=_Boxed(600, 340), zoom=2.0, hold=0.4), 2)
+    assert len(c.log.result().focus) == 1 and [n for n, _ in waits][-1] == 10
+
+
+def test_focus_not_logged_in_setup(tmp_path):
+    c, _ = _timed(tmp_path)
+    c.log.in_setup = True
+    c.click(_Boxed(100, 300))
+    assert c.log.result().focus == []

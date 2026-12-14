@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    CaptionLook, CursorLook, DEFAULT_SETTINGS, FrameLook, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, CursorLook, DEFAULT_SETTINGS, FrameLook, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, ZoomLook, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -308,7 +308,11 @@ DEFAULTS_YAML: dict = {
                             "dim": 0.55},
               # the contextual defaults without a window
               "frame": {"window": "none", "title": None, "url": True, "theme": "light",
-                        "padding": 0, "radius": 12, "shadow": True, "background": "#000"}},
+                        "padding": 0, "radius": 12, "shadow": True, "background": "#000"},
+              # `on` in another order is the same set
+              "zoom": {"auto": False, "scale": 1.8, "max_scale": 2.5, "ease": "0.6s",
+                       "easing": "ease-in-out", "linger": "1200ms",
+                       "on": ["highlight", "select", "fill", "click"]}},
     "timing": {
         "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
         "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
@@ -336,6 +340,9 @@ SAMPLES: dict = {
     "style.frame.window": "browser", "style.frame.title": "Taskboard",
     "style.frame.url": False, "style.frame.theme": "dark", "style.frame.padding": 64,
     "style.frame.radius": 20, "style.frame.shadow": False, "style.frame.background": "#334155",
+    "style.zoom.auto": True, "style.zoom.scale": 2, "style.zoom.max_scale": 3,
+    "style.zoom.ease": "1s", "style.zoom.easing": "linear", "style.zoom.linger": "2s",
+    "style.zoom.on": ["click", "hover"],
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -439,6 +446,7 @@ class _Settings:
     highlight: HighlightLook = HighlightLook()
     output: OutputLook = OutputLook()
     frame: FrameLook = FrameLook()
+    zoom: ZoomLook = ZoomLook()
 
 
 # --- style.caption ---------------------------------------------------------------------------
@@ -787,3 +795,68 @@ def test_frame_asset_bytes_enter_the_compose_fingerprint_only_when_a_frame_is_dr
     (assets / "frame.html").write_text((assets / "frame.html").read_text() + "<!-- changed -->")
     after = [compose_fingerprint(sc, "a") for sc in scs]
     assert [b != a for b, a in zip(before, after)] == [False, True, True, False]
+
+
+# --- style.zoom ------------------------------------------------------------------------------
+
+ZOOM = ["style.zoom"]
+
+
+def test_zoom_defaults_and_sides():
+    assert DEFAULT_SETTINGS.zoom == ZoomLook(
+        auto=False, scale=1.8, max_scale=2.5, ease=0.6, easing="ease-in-out", linger=1.2,
+        on=("click", "fill", "select", "highlight"))
+    assert {key.side for key in SCHEMA["style.zoom"].values()} == {"compose"}
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"auto": "yes"}, "style: key 'zoom.auto': must be true or false"),
+    ({"scale": 0.5}, "style: key 'zoom.scale': must be a number from 1 to 4, got 0.5"),
+    ({"scale": 5}, "style: key 'zoom.scale': must be a number from 1 to 4, got 5"),
+    ({"max_scale": 4.5}, "style: key 'zoom.max_scale': must be a number from 1 to 4, got 4.5"),
+    ({"ease": "50ms"}, "style: key 'zoom.ease': must be a number from 0.1 to 3, got '50ms'"),
+    ({"ease": "4s"}, "style: key 'zoom.ease': must be a number from 0.1 to 3, got '4s'"),
+    ({"easing": "bounce"}, "style: key 'zoom.easing': must be one of ease-in-out, ease-out, "
+                           "ease-in, linear, got 'bounce'"),
+    ({"linger": "11s"}, "style: key 'zoom.linger': must be a number from 0 to 10, got '11s'"),
+    ({"on": ["click", "click"]}, "style: key 'zoom.on': duplicate 'click'"),
+    ({"on": []}, "style: key 'zoom.on': must not be empty"),
+    ({"on": ["scroll"]}, "style: key 'zoom.on': must be one of click, fill, select, hover, drag, "
+                         "highlight, got 'scroll'"),
+    ({"on": "click"}, "style: key 'zoom.on': must be a list"),
+    ({"speed": 1}, "style: unknown key 'zoom.speed'"),
+])
+def test_parse_zoom_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks({"zoom": raw}, BASE, "style", ZOOM)
+    assert str(info.value) == match
+
+
+def test_zoom_on_is_a_set_in_canonical_order():
+    tree = parse_blocks({"zoom": {"on": ["hover", "click"]}}, BASE, "style", ZOOM)
+    assert resolve(tree).zoom.on == ("click", "hover")
+
+
+def test_zoom_scale_above_max_scale_after_the_merge(tmp_path):
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(write(tmp_path, {"style": {"zoom": {"scale": 3}}},
+                            style={"zoom": {"max_scale": 3.5}},
+                            scenes={"add": {"steps": [{"go": "/"}],
+                                            "style": {"zoom": {"max_scale": 2.5}}}}))
+    assert str(info.value) == ("scene 'add': style: key 'zoom.scale': must be from 1 to "
+                               "max_scale (2.5), got 3")
+    with pytest.raises(ScenarioError, match=r"^style: key 'zoom\.scale': must be from 1 to "
+                                            r"max_scale \(2\.5\), got 3$"):
+        resolve({"style.zoom": {"scale": 3.0}})
+
+
+def test_zoom_scene_override_is_per_key(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"zoom": {"auto": True, "scale": 2}},
+                             scenes={"a": {"steps": [{"go": "/"}],
+                                           "style": {"zoom": {"scale": 1.5}}},
+                                     "b": {"steps": [{"go": "/"}]}}))
+    assert effective_settings(sc, "a").zoom == ZoomLook(auto=True, scale=1.5)
+    assert effective_settings(sc, "b").zoom == ZoomLook(auto=True, scale=2.0)
+    assert fingerprint_inputs(sc, "a", "compose")[0] == {"style.zoom.auto": True,
+                                                        "style.zoom.scale": 1.5}
+    assert fingerprint_inputs(sc, "a", "record") == ({}, [])

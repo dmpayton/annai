@@ -522,7 +522,7 @@ def test_bad_settings_blocks_rejected(tmp_path, extra, match):
     ({"timing": {"fade": "5s"}}, r"demo\.yaml: timing: key 'fade': must be a number from 0 to 2"),
     ({"timing": {"bogus": 1}}, r"demo\.yaml: unknown key 'timing\.bogus'$"),
     ({"output": {"bogus": 4}}, r"demo\.yaml: unknown key 'output\.bogus'$"),
-    ({"style": {"zoom": {"scale": 2}}}, r"demo\.yaml: style: unknown key 'zoom\.scale'$"),
+    ({"style": {"zoom": {"speed": 2}}}, r"demo\.yaml: style: unknown key 'zoom\.speed'$"),
 ])
 def test_bad_site_settings_blocks_rejected(tmp_path, site, match):
     path = make_scenario(tmp_path, {"a": {"still": "x.png"}})
@@ -553,3 +553,69 @@ def test_scene_style_allowed_blocks_accepted(tmp_path):
     sc = load_scenario(make_scenario(
         tmp_path, {"a": {"steps": [{"go": "/"}], "style": {"cursor": {}, "zoom": None}}}))
     assert sc.scenes["a"].style == {}
+
+
+# --- zoom: step key and verb -------------------------------------------------------------
+
+def _steps(tmp_path, steps, **extra):
+    return load_scenario(make_scenario(tmp_path, {"a": {"steps": steps}}, **extra)).scenes["a"].steps
+
+
+def test_zoom_is_a_modifier_on_any_verb_and_on_caption_and_hold_steps(tmp_path):
+    click, caption, hold, both = _steps(tmp_path, [
+        {"click": "a", "zoom": 2},
+        {"caption": "x", "zoom": 1.5},
+        {"hold": "1s", "zoom": "out"},
+        {"caption": "y", "hold": "1s", "zoom": 2},
+    ])
+    assert (click.verb, click.zoom) == ("click", 2.0)
+    assert (caption.verb, caption.arg, caption.zoom) == ("caption", "x", 1.5)
+    assert (hold.verb, hold.arg, hold.zoom) == ("hold", 1.0, "out")
+    assert (both.verb, both.arg, both.hold, both.zoom) == ("caption", "y", 1.0, 2.0)
+
+
+def test_bare_zoom_is_the_verb(tmp_path):
+    two, out = _steps(tmp_path, [{"zoom": 2}, {"zoom": "out"}])
+    assert (two.verb, two.arg, two.zoom) == ("zoom", 2.0, None)
+    assert (out.verb, out.arg) == ("zoom", "out")
+
+
+def test_zoom_one_means_out(tmp_path):
+    verb, mod = _steps(tmp_path, [{"zoom": 1}, {"click": "a", "zoom": 1.0}])
+    assert verb.arg == "out" and mod.zoom == "out"
+
+
+def test_no_zoom_key_leaves_zoom_unset(tmp_path):
+    (click,) = _steps(tmp_path, [{"click": "a"}])
+    assert click.zoom is None
+
+
+@pytest.mark.parametrize("value", ["big", True, False, 0.5, 5, -2, None, [2], "2"])
+@pytest.mark.parametrize("modifier", [False, True])
+def test_bad_zoom_values_rejected(tmp_path, value, modifier):
+    step = {"click": "a", "zoom": value} if modifier else {"zoom": value}
+    with pytest.raises(ScenarioError) as info:
+        _steps(tmp_path, [{"go": "/"}, step])
+    assert str(info.value) == (f"scene 'a', step 2: key 'zoom': must be a number from 1 to 4 "
+                               f"or 'out', got {value!r}")
+
+
+def test_zoom_above_the_scenes_max_scale_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"click": "a", "zoom": 3}],
+                                            "style": {"zoom": {"max_scale": 2.5}}}})
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(path)
+    assert str(info.value) == "scene 'add', step 2: key 'zoom': must be from 1 to 2.5 or 'out', got 3"
+
+
+def test_zoom_verb_above_the_default_max_scale_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"zoom": 2.6}]}})
+    with pytest.raises(ScenarioError, match=r"^scene 'add', step 2: key 'zoom': must be from 1 "
+                                            r"to 2\.5 or 'out', got 2\.6$"):
+        load_scenario(path)
+
+
+def test_zoom_up_to_a_raised_max_scale_accepted(tmp_path):
+    steps = _steps(tmp_path, [{"zoom": 4}, {"click": "a", "zoom": 3.5}],
+                   style={"zoom": {"max_scale": 4}})
+    assert [steps[0].arg, steps[1].zoom] == [4.0, 3.5]
