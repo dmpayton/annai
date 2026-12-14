@@ -612,7 +612,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
 
 
-def load_scenario(path: Path) -> Scenario:
+def load_scenario(path: Path, *, fetch_voices: bool = False) -> Scenario:
     path = Path(path).resolve()
     root = path.parent
     data = _read_yaml(path, "scenario")
@@ -658,17 +658,17 @@ def load_scenario(path: Path) -> Scenario:
         )
     except ValidationError as exc:
         raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None
-    _check_settings(sc)
+    _check_settings(sc, fetch_voices)
     return sc
 
 
-def _check_settings(sc: Scenario) -> None:
+def _check_settings(sc: Scenario, fetch_voices: bool = False) -> None:
     """Cross-key rules only hold after the merge: check video-wide, then each scene that
     adds its own style layer."""
     from annai.settings import effective_settings  # annai.settings imports this module
 
     video = effective_settings(sc)
-    _check_voices(sc, video)
+    _check_voices(sc, video, fetch_voices)
     for name, scene in sc.scenes.items():
         settings = video
         if scene.style:
@@ -679,7 +679,7 @@ def _check_settings(sc: Scenario) -> None:
         _check_zooms(name, scene, settings.zoom.max_scale)
 
 
-def _check_voices(sc: Scenario, video: Any) -> None:
+def _check_voices(sc: Scenario, video: Any, fetch: bool) -> None:
     """``voice: captions`` (in ``audio`` or on a scene) needs ``audio.tts``. A card has no
     captions: ``captions`` written on one is an error (``audio.voice: captions`` leaves cards
     silent)."""
@@ -690,7 +690,7 @@ def _check_voices(sc: Scenario, video: Any) -> None:
         spoken = video.audio.voice == "captions" or any(
             scene.voice == "captions" for scene in sc.scenes.values())
         if spoken:
-            _resolve_tts(sc)
+            _resolve_tts(sc, fetch)
         return
     needs = "key 'voice': 'captions' needs audio.tts"
     if video.audio.voice == "captions":
@@ -700,9 +700,11 @@ def _check_voices(sc: Scenario, video: Any) -> None:
             raise ScenarioError(f"scene {name!r}: {needs}")
 
 
-def _resolve_tts(sc: Scenario) -> None:
+def _resolve_tts(sc: Scenario, fetch: bool) -> None:
     """A preset ``audio.tts`` that will speak: find its voice and engine now (a load error
-    otherwise), and keep the resolved preset in the layer that set it."""
+    otherwise), and keep the resolved preset in the layer that set it. A voice that is not
+    installed is downloaded with ``fetch`` (``annai build``), else marked missing (``status``
+    and ``record`` never download; the build refuses a missing voice)."""
     from annai.voices import TtsPreset, resolve_preset  # annai.voices imports this module
 
     for tree in (sc.settings, sc.site.settings):  # the scenario's tts overrides the site's
@@ -710,7 +712,7 @@ def _resolve_tts(sc: Scenario) -> None:
         if value is None:
             continue
         if isinstance(value, TtsPreset) and value.model is None:
-            tree["audio"]["tts"] = resolve_preset(value)
+            tree["audio"]["tts"] = resolve_preset(value, fetch)
         return
 
 

@@ -153,16 +153,19 @@ def test_unused_preset_is_not_resolved(env):
     assert effective_settings(sc).audio.tts.model is None
 
 
-def test_unknown_voice_lists_the_dirs_searched(env, monkeypatch):
+def test_offline_unknown_voice_lists_the_dirs_searched(env, monkeypatch):
     fake_bin(env / "bin", "piper")
     monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
-    with pytest.raises(ScenarioError) as info:
-        load_scenario(write(env, {"voice": "captions", "tts": "piper:nope"}))
-    msg = str(info.value)
-    assert msg.startswith("audio: key 'tts': piper voice 'nope' not found in ")
-    for d in (env / "mine", env / "xdg" / "piper-voices", env / "usrlocal", env / "usr"):
-        assert str(d) in msg
-    assert msg.endswith("(run: annai voices)")
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    for fetch in (False, True):
+        with pytest.raises(ScenarioError) as info:
+            load_scenario(write(env, {"voice": "captions", "tts": "piper:nope@2"}),
+                          fetch_voices=fetch)
+        msg = str(info.value)
+        assert msg.startswith("audio: key 'tts': piper voice 'nope' not found in ")
+        for d in (env / "mine", env / "xdg" / "piper-voices", env / "usrlocal", env / "usr"):
+            assert str(d) in msg
+        assert msg.endswith("(run: annai voices --get nope)")
 
 
 def test_missing_engine_is_a_load_error(env):
@@ -712,8 +715,7 @@ def test_hub_voices_live_in_the_hub_subdir_of_each_voices_dir(env, monkeypatch):
     first = put_hub_voice(env / "mine", "glados")
     assert speak_with(env, "hub:glados").model == first
     # a hub voice is not a piper:<name> voice
-    with pytest.raises(ScenarioError, match="piper voice 'glados' not found"):
-        speak_with(env, "piper:glados")
+    assert speak_with(env, "piper:glados").missing
 
 
 def test_unknown_hub_voice_names_the_hub_dirs(env, monkeypatch):
@@ -916,3 +918,113 @@ def test_get_hub_unreachable_catalog_is_a_clean_error(env):
     result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
     assert result.exit_code == 1
     assert "cannot fetch" in result.output and "127.0.0.1:9" in result.output
+
+
+# --- download on first use -------------------------------------------------------------------
+
+def test_a_missing_voice_is_left_for_the_build_by_default(env, hub):
+    fake_bin(env / "bin", "piper")
+    for tts in ("piper:en_US-amy-medium", f"hub:{GLADOS}@1"):
+        sc = load_scenario(write(env, {"voice": "captions", "tts": tts}))
+        preset = effective_settings(sc).audio.tts
+        assert preset.missing and preset.model is None
+        assert fingerprint_inputs(sc, "a", "compose")[0]["audio.tts"] == tts
+    assert not (env / "xdg").exists()  # nothing fetched
+
+
+def test_fetch_voices_downloads_a_missing_piper_voice(env, hub, capsys, monkeypatch):
+    fake_bin(env / "bin", "piper")
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    sc = load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"}),
+                       fetch_voices=True)
+    preset = effective_settings(sc).audio.tts
+    assert preset.model == env / "mine" / "en_US-amy-medium.onnx" and not preset.missing
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if ".onnx" in line]
+    assert len(lines) == 2 and "en_US-amy-medium.onnx  " in lines[0] and "md5 ok" in lines[0]
+    assert "use it with" not in err
+    # installed now: a second load downloads nothing
+    load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"}),
+                  fetch_voices=True)
+    assert capsys.readouterr().err == ""
+
+
+def test_fetch_voices_downloads_a_missing_hub_voice(env, phub, capsys):
+    fake_bin(env / "bin", "piper")
+    sc = load_scenario(write(env, {"voice": "captions", "tts": "hub:arctic-english-us-medium@slt"}),
+                       fetch_voices=True)
+    preset = effective_settings(sc).audio.tts
+    assert preset.model == env / "xdg" / "piper-voices" / "hub" / "arctic-english-us-medium.onnx"
+    assert preset.argv()[-2:] == ("--speaker", "1")
+    assert "licence: MIT" in capsys.readouterr().err
+
+
+def test_fetch_voices_failure_is_a_clean_load_error(env, hub):
+    fake_bin(env / "bin", "piper")
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amyy-medium"}),
+                      fetch_voices=True)
+    msg = str(info.value)
+    assert msg.startswith("audio: key 'tts': cannot download piper:en_US-amyy-medium: "
+                          "unknown piper voice 'en_US-amyy-medium'; did you mean en_US-amy-medium")
+    with pytest.raises(ScenarioError, match="cannot download hub:x: cannot fetch http://127.0.0.1:9/"):
+        load_scenario(write(env, {"voice": "captions", "tts": "hub:x"}), fetch_voices=True)
+
+
+def test_no_download_without_the_engine(env, hub):
+    with pytest.raises(ScenarioError, match="'piper' not found on PATH"):
+        load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"}),
+                      fetch_voices=True)
+    assert not (env / "xdg").exists()
+
+
+def test_status_reports_a_missing_voice_and_downloads_nothing(env, hub):
+    fake_bin(env / "bin", "piper")
+    path = write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"})
+    result = runner.invoke(cli.app, ["status", str(path)])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[0] == "missing voice piper:en_US-amy-medium (downloads on build)"
+    assert not (env / "xdg").exists()
+
+
+def test_build_downloads_a_missing_voice_at_load(env, hub, monkeypatch):
+    fake_bin(env / "bin", "piper")
+    seen = []
+
+    def build(sc, **kw):
+        seen.append(effective_settings(sc).audio.tts)
+        raise cli.BuildError("stop here")
+
+    monkeypatch.setattr(cli, "build", build)
+    path = write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"})
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 1 and "stop here" in result.output
+    assert seen[0].model == env / "xdg" / "piper-voices" / "en_US-amy-medium.onnx"
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    (env / "xdg" / "piper-voices" / "en_US-amy-medium.onnx").unlink()
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 2
+    assert "(run: annai voices --get en_US-amy-medium)" in result.output
+
+
+def test_builder_refuses_a_voice_that_was_never_downloaded(env, hub):
+    from annai.builder import BuildError, build
+    fake_bin(env / "bin", "piper")
+    sc = load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amy-medium"}))
+    with pytest.raises(BuildError, match=re.escape(
+            "voice piper:en_US-amy-medium is not installed (run: annai voices --get "
+            "en_US-amy-medium)")):
+        build(sc)
+
+
+def test_get_offline_downloads_nothing(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "ANNAI_OFFLINE" in result.output
+
+
+@pytest.mark.parametrize("value, offline", [("1", True), ("yes", True), ("0", False), ("", False)])
+def test_offline_values(monkeypatch, value, offline):
+    monkeypatch.setenv("ANNAI_OFFLINE", value)
+    assert voices.offline() is offline

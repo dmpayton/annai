@@ -34,6 +34,7 @@ from annai.stage import (
     draws_frame, frame_html, full_canvas, layout, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
+from annai.voices import TtsPreset
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
 
@@ -140,6 +141,10 @@ def _voiced_hold(hold: float, fade: float, voice: float) -> float:
 
 
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
+    tts = effective_settings(sc).audio.tts
+    if isinstance(tts, TtsPreset) and tts.missing:  # loaded without fetch_voices
+        raise BuildError(f"voice {tts.spec} is not installed "
+                         f"(run: annai voices --get {tts.get_name})")
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
     if missing:

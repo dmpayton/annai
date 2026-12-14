@@ -215,7 +215,7 @@ def _write_json(dest: Path, data: dict[str, Any]) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def get(plans: list[Plan], dest_dir: Path, out: Progress) -> list[Path]:
+def get(plans: list[Plan], dest_dir: Path, out: Progress, hint: bool = True) -> list[Path]:
     """Download planned hub voices into ``dest_dir`` as ``<slug>.onnx`` and
     ``<slug>.onnx.json`` (the model first: a voice is found only once both are there), then
     ``<slug>.source.json`` (page, file URLs, sha256s, licence, date). A file already there
@@ -243,7 +243,8 @@ def get(plans: list[Plan], dest_dir: Path, out: Progress) -> list[Path]:
             "slug": p.slug, "name": p.entry.get("name"), "page": page(p.slug),
             "repo": p.entry.get("repo"), "files": files, "license": p.licence,
             "fetched": datetime.date.today().isoformat()})
-        out.line(f"  use it with  audio.tts: hub:{p.slug}")
+        if hint:
+            out.line(f"  use it with  audio.tts: hub:{p.slug}")
     return got
 
 

@@ -1,12 +1,16 @@
 """TTS presets and piper voices.
 
-``audio.tts`` may be a preset instead of an argv list: ``piper:<voice>``, ``espeak-ng`` or
-``espeak-ng:<voice>``. A piper ``<voice>`` is a name looked up in the voice dirs
-(``search_dirs``) or a path to a ``.onnx`` (relative to the file that names it). A preset is
-resolved (voice found, engine on PATH) at load, and only when captions are spoken.
+``audio.tts`` may be a preset instead of an argv list: ``piper:<voice>``, ``hub:<slug>``,
+``espeak-ng`` or ``espeak-ng:<voice>``; a piper or hub voice may add ``@<speaker>``. A piper
+``<voice>`` is a name looked up in the voice dirs (``search_dirs``) or a path to a ``.onnx``
+(relative to the file that names it); a hub voice is ``<voices dir>/hub/<slug>.onnx``. A
+preset is resolved (voice found, engine on PATH, speaker checked) at load, and only when
+captions are spoken.
 
-``annai voices --get`` downloads piper voices from Hugging Face: the only network access in
-annai, and only when the user runs that command."""
+Network access is download-on-demand only: ``annai voices --get``, and ``annai build`` when
+a spoken voice is not installed yet (``ANNAI_OFFLINE=1`` turns both off). Piper voices come
+from rhasspy/piper-voices on Hugging Face (md5-checked), hub voices via PiperHub's catalog
+(``annai.piperhub``, checked against Hugging Face's sha256/sha1)."""
 
 import difflib
 import hashlib
@@ -16,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -51,9 +56,15 @@ class TtsPreset:
     speaker: str | None = None
     speaker_id: int | None = None
     hub: bool = False  # hub:<slug>, a PiperHub voice (``voice`` is the slug)
+    missing: bool = False  # not installed, left for the build to download (``resolve_preset``)
 
     def __str__(self) -> str:
         return self.spec
+
+    @property
+    def get_name(self) -> str:
+        """The voice as ``annai voices --get`` takes it."""
+        return f"hub:{self.voice}" if self.hub else str(self.voice)
 
     @property
     def config(self) -> Path | None:
@@ -184,8 +195,17 @@ def find_hub(slug: str, dirs: list[Path]) -> Path | None:
     return None
 
 
-def resolve_preset(preset: TtsPreset) -> TtsPreset:
-    """The engine must be on PATH; a piper voice must be found. Raises ScenarioError."""
+def offline() -> bool:
+    """``ANNAI_OFFLINE`` set to anything but empty or 0: annai never uses the network."""
+    return os.environ.get("ANNAI_OFFLINE", "").strip() not in ("", "0")
+
+
+def resolve_preset(preset: TtsPreset, fetch: bool = False,
+                   out: "Progress | None" = None) -> TtsPreset:
+    """The engine must be on PATH; a piper voice must be found. A voice that is not
+    installed is downloaded with ``fetch`` (progress to ``out``, else stderr), else left
+    ``missing`` for the build to download; with ``ANNAI_OFFLINE`` it is an error. Raises
+    ScenarioError."""
     where = "audio: key 'tts'"
     if shutil.which(preset.engine) is None:
         raise ScenarioError(f"{where}: {preset.engine!r} not found on PATH "
@@ -199,18 +219,29 @@ def resolve_preset(preset: TtsPreset) -> TtsPreset:
         return _with_speaker(replace(preset, model=preset.path))
     assert preset.voice is not None  # parse_preset: a piper preset always names a voice
     dirs = search_dirs()
-    if preset.hub:
-        model = find_hub(preset.voice, dirs)
-        if model is None:
-            raise ScenarioError(f"{where}: hub voice {preset.voice!r} not found in "
-                                f"{', '.join(str(d / HUB) for d in dirs)} "
-                                f"(run: annai voices --get hub:{preset.voice})")
-        return _with_speaker(replace(preset, model=model))
-    model = find_voice(preset.voice, dirs)
+    voice = preset.voice
+
+    def find() -> Path | None:
+        return find_hub(voice, dirs) if preset.hub else find_voice(voice, dirs)
+
+    model = find()
+    if model is None and offline():
+        kind, places = (("hub", [d / HUB for d in dirs]) if preset.hub else ("piper", dirs))
+        raise ScenarioError(f"{where}: {kind} voice {voice!r} not found in "
+                            f"{', '.join(str(d) for d in places)} "
+                            f"(run: annai voices --get {preset.get_name})")
+    if model is None and not fetch:
+        return replace(preset, missing=True)
     if model is None:
-        raise ScenarioError(f"{where}: piper voice {preset.voice!r} not found in "
-                            f"{', '.join(str(d) for d in dirs)} (run: annai voices)")
-    return _with_speaker(replace(preset, model=model))
+        try:
+            get([preset.get_name], download_dir(), out or Progress(sys.stderr), hint=False)
+        except VoiceError as exc:
+            raise ScenarioError(f"{where}: cannot download {preset.spec}: {exc}") from None
+        model = find()
+        if model is None:
+            raise ScenarioError(f"{where}: {preset.spec} was downloaded to {download_dir()} "
+                                f"but is not found there")
+    return _with_speaker(replace(preset, model=model, missing=False))
 
 
 # --- speakers --------------------------------------------------------------------------------
@@ -613,7 +644,8 @@ def plan_piper(names: list[str]) -> list[PiperPlan]:
     return plans
 
 
-def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress) -> list[Path]:
+def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress,
+              hint: bool = True) -> list[Path]:
     """Download planned piper voices flat into ``dest_dir``; a file already there with the
     right md5 is kept. Returns the ``.onnx`` paths."""
     got = []
@@ -631,17 +663,20 @@ def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress) -> list[Pat
                            _md5_check(dest.name, md5), out)
             if rel.endswith(".onnx"):
                 got.append(dest)
-        out.line(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
+        if hint:
+            out.line(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
     return got
 
 
-def get(names: list[str], dest_dir: Path, out: Progress) -> list[Path]:
+def get(names: list[str], dest_dir: Path, out: Progress, hint: bool = True) -> list[Path]:
     """``annai voices --get``: piper voices (``NAME`` or ``piper:NAME``) into ``dest_dir``,
     PiperHub voices (``hub:SLUG``) into ``dest_dir/hub``; an ``@speaker`` is ignored. Every
     name is checked (catalogs, and for hub voices Hugging Face's checksums) before anything
     is written. Returns the ``.onnx`` paths."""
     from annai import piperhub  # it imports this module
 
+    if offline():
+        raise VoiceError("ANNAI_OFFLINE is set: not downloading anything")
     piper, hub = [], []
     for raw in names:
         kind, sep, name = raw.partition(":")
@@ -657,8 +692,8 @@ def get(names: list[str], dest_dir: Path, out: Progress) -> list[Path]:
     piper_plans = plan_piper(piper)
     hub_plans = piperhub.plan(hub)
     make_dir(dest_dir)
-    got = get_piper(piper_plans, dest_dir, out)
+    got = get_piper(piper_plans, dest_dir, out, hint)
     if hub_plans:
         make_dir(dest_dir / HUB)
-        got += piperhub.get(hub_plans, dest_dir / HUB, out)
+        got += piperhub.get(hub_plans, dest_dir / HUB, out, hint)
     return got

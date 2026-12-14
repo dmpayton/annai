@@ -41,9 +41,9 @@ def _fail(message: str, code: int) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _load(path: Path) -> Scenario:
+def _load(path: Path, fetch_voices: bool = False) -> Scenario:
     try:
-        return load_scenario(path)
+        return load_scenario(path, fetch_voices=fetch_voices)
     except ScenarioError as exc:
         raise _fail(str(exc), 2) from None
 
@@ -93,7 +93,11 @@ HINTS = {
 @app.command(name="status")
 def status_cmd(scenario: ScenarioArg) -> None:
     """Show ok / rebuild / stale / missing for each scene."""
-    states = status(_load(scenario))
+    sc = _load(scenario)
+    tts = effective_settings(sc).audio.tts
+    if isinstance(tts, voice_lookup.TtsPreset) and tts.missing:  # status never downloads
+        typer.echo(f"missing voice {tts.spec} (downloads on build)")
+    states = status(sc)
     width = max(len(n) for n in states)
     state_width = max(len(s) for s in states.values())
     for name, state in states.items():
@@ -112,7 +116,7 @@ def build_cmd(
         size = parse_size(max_size) if max_size is not None else None
     except ValueError as exc:
         raise _fail(str(exc), 2) from None
-    sc = _load(scenario)
+    sc = _load(scenario, fetch_voices=True)  # a voice not installed yet is downloaded now
     try:
         with warnings.catch_warnings(record=True) as caught:
             # Only user-facing warnings (annai's stale notice, MoviePy's frame-read notices);
@@ -138,10 +142,12 @@ def build_cmd(
 @app.command(name="voices")
 def voices_cmd(
     names: Annotated[Optional[list[str]], typer.Argument(
-        help="Piper voices to download (with --get), e.g. en_US-amy-medium.")] = None,
+        help="Piper voices to download (with --get), e.g. en_US-amy-medium or "
+             "hub:<slug>.")] = None,
     get: Annotated[bool, typer.Option(
-        "--get", help="Download the named piper voices from Hugging Face "
-                      "(rhasspy/piper-voices). The only network access in annai.")] = False,
+        "--get", help="Download the named voices: piper voices from Hugging Face "
+                      "(rhasspy/piper-voices), hub:<slug> voices via piperhub.org. "
+                      "ANNAI_OFFLINE=1 refuses.")] = False,
 ) -> None:
     """List the installed TTS engines and voices, or download piper voices with --get."""
     if not get:
