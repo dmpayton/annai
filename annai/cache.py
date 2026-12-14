@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
+from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
     DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
@@ -42,8 +43,14 @@ NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
 _CARD_STYLE_KEYS = {"caption_font", "accent", "logo", "card_template"}
 
 
+def _stem(sc: Scenario) -> str:
+    """``<name>``, or ``<name>.<language slug>`` for a language build (dots in names stay)."""
+    return sc.name if sc.lang is None else f"{sc.name}.{tag_slug(sc.lang)}"
+
+
 def clip_dir(sc: Scenario) -> Path:
-    return sc.root / "clips" / sc.name
+    base = sc.root / "clips" / sc.name
+    return base if sc.lang is None else base / tag_slug(sc.lang)
 
 
 def voice_dir(sc: Scenario) -> Path:
@@ -68,16 +75,16 @@ def fail_path(sc: Scenario, scene: str) -> Path:
 
 
 def output_path(sc: Scenario) -> Path:
-    return sc.root / "out" / f"{sc.name}.mp4"
+    return sc.root / "out" / f"{_stem(sc)}.mp4"
 
 
 def output_paths(sc: Scenario, formats: Sequence[str]) -> dict[str, Path]:
     """``out/<name>.<ext>`` per format, in the order given (mp4 first)."""
-    return {fmt: sc.root / "out" / f"{sc.name}.{fmt}" for fmt in formats}
+    return {fmt: sc.root / "out" / f"{_stem(sc)}.{fmt}" for fmt in formats}
 
 
 def manifest_path(sc: Scenario) -> Path:
-    return sc.root / "out" / f"{sc.name}.json"
+    return sc.root / "out" / f"{_stem(sc)}.json"
 
 
 def _json(value) -> bytes:
@@ -165,6 +172,8 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
         _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
+    if sc.lang is not None:
+        parts.append(_json(["lang", sc.lang]))
     runs = [step.arg for step in s.steps if step.verb == "run"]
     files: list[Path | None] = [s.setup, *runs, sc.site.auth_hook]
     _settings_inputs(sc, scene, "record", parts, files)

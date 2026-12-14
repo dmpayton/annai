@@ -5,7 +5,7 @@ import yaml
 import json
 
 from annai.cache import (
-    output_paths,
+    output_path, manifest_path, output_paths, voice_dir,
     COMPOSE_FORMAT, RECORD_FORMAT, clip_dir, clip_path, compose_fingerprint, fail_path,
     manifest_entry, manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
     status, timeline_path, write_manifest, write_sidecar,
@@ -794,3 +794,77 @@ def test_file_digest_is_cached_per_path_size_mtime(tmp_path, monkeypatch):
     assert cache._file_digest(f) == first and len(reads) == 1
     f.write_bytes(b"audio!!")  # a different size is a different key
     assert cache._file_digest(f) != first and len(reads) == 2
+
+
+# ---- languages ----
+
+def two_lang(tmp_path, name: str = "s", same_text: bool = False):
+    """A two-language scenario with one recorded scene whose click locator, caption and
+    tts argv are per-language (identical in both when ``same_text``)."""
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+
+    def pair(en, es):
+        return {"en-us": en, "es-us": en if same_text else es}
+
+    data = {
+        "site": "demo", "languages": ["en-us", "es-us"],
+        "audio": {"tts": pair(["say-en", "{out}"], ["say-es", "{out}"])},
+        "scenes": {"overview": {"steps": [
+            {"click": {"role": "button", "name": pair("Add task", "Agregar tarea")},
+             "caption": pair("Add a task.", "Agrega una tarea.")},
+        ]}},
+    }
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return path
+
+
+def test_language_paths(tmp_path):
+    from annai.render import render_dir
+    es = load_scenario(two_lang(tmp_path), lang="es-US")
+    root = tmp_path
+    assert clip_dir(es) == root / "clips" / "s" / "es-us"
+    assert voice_dir(es) == root / "clips" / "s" / "es-us" / "voice"
+    assert render_dir(es) == root / "clips" / "s" / "es-us" / "render"
+    assert output_path(es) == root / "out" / "s.es-us.mp4"
+    assert output_paths(es, ["mp4", "webm", "gif"]) == {
+        f: root / "out" / f"s.es-us.{f}" for f in ("mp4", "webm", "gif")}
+    assert manifest_path(es) == root / "out" / "s.es-us.json"
+
+
+def test_dotted_scenario_name_keeps_its_dots(tmp_path):
+    es = load_scenario(two_lang(tmp_path, name="tour.v2"), lang="es-us")
+    assert output_path(es).name == "tour.v2.es-us.mp4"
+    assert manifest_path(es).name == "tour.v2.es-us.json"
+
+
+def test_language_enters_record_fingerprint(tmp_path):
+    en, es = (load_scenario(two_lang(tmp_path, same_text=True), lang=t) for t in ("en-us", "es-us"))
+    assert record_fingerprint(en, "overview") != record_fingerprint(es, "overview")
+
+
+def _recorded_both(tmp_path):
+    path = two_lang(tmp_path)
+    for tag in ("en-us", "es-us"):
+        sc = load_scenario(path, lang=tag)
+        take(sc, "overview")
+        built(sc)
+    return path
+
+
+def test_spanish_text_edit_rebuilds_spanish_only(tmp_path):
+    path = _recorded_both(tmp_path)
+    path.write_text(path.read_text().replace("Agrega una tarea.", "Crea una tarea.")
+                    .replace("say-es", "decir-es"))
+    en_after, es_after = (load_scenario(path, lang=t) for t in ("en-us", "es-us"))
+    assert status(en_after) == {"overview": "ok"}
+    assert status(es_after) == {"overview": "rebuild"}
+
+
+def test_spanish_locator_edit_stales_spanish_only(tmp_path):
+    path = _recorded_both(tmp_path)
+    path.write_text(path.read_text().replace("Agregar tarea", "Anadir tarea"))
+    en_after, es_after = (load_scenario(path, lang=t) for t in ("en-us", "es-us"))
+    assert status(en_after) == {"overview": "ok"}
+    assert status(es_after) == {"overview": "stale"}
