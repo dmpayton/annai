@@ -21,9 +21,9 @@ from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
 from annai.settings import DEFAULT_SETTINGS, CaptionLook, Settings
 from annai.sprites import (
-    CURSOR_HOTSPOT,
     RING_MARGIN,
     RIPPLE_FRAMES,
+    cursor_hotspot,
     cursor_sprite,
     parse_color,
     ring_sprite,
@@ -235,9 +235,11 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
     timing = look.timing
     layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade, look.caption)
 
-    frames = ripple_sprites(accent)
+    cursor = look.cursor
+    ripple_rgb = parse_color(cursor.ripple_color) if cursor.ripple_color else accent
+    frames = ripple_sprites(ripple_rgb) if cursor.ripple else ()
     step = timing.ripple / RIPPLE_FRAMES
-    for t, x, y in tl.clicks:
+    for t, x, y in tl.clicks if frames else ():
         t -= tl.start
         if t < 0:
             continue  # clicks during setup are not filmed
@@ -250,9 +252,9 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
                           .with_position(_int_xy(x - c, y - c)))
 
     points = _relative_cursor(tl)
-    if points and points[0][0] < length:
-        hx, hy = CURSOR_HOTSPOT
-        layers.append(_moving(cursor_sprite(), points, points[0][0], length, hx, hy,
+    if cursor.style != "none" and points and points[0][0] < length:
+        hx, hy = cursor_hotspot(cursor.style, cursor.size)
+        layers.append(_moving(cursor_sprite(cursor.style, cursor.size), points, points[0][0], length, hx, hy,
                               hold_gap=2 * TICK))
 
     return _faded(layers, base.size, length, timing.fade)

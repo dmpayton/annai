@@ -241,7 +241,12 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "max_width": Key(length_px_or_percent(200, 4000), None, "compose"),
         "margin": Key(number(0, 400, integer=True), 22, "compose"),
     },
-    "style.cursor": {},
+    "style.cursor": {
+        "style": Key(choice("arrow", "hand", "dot", "none"), "arrow", "compose"),
+        "size": Key(number(0.5, 3), 1.0, "compose"),
+        "ripple": Key(boolean(), True, "compose"),
+        "ripple_color": Key(color(), None, "compose"),  # None: the accent
+    },
     "style.highlight": {},
     "style.zoom": {},
     "style.frame": {},
@@ -345,14 +350,25 @@ class CaptionLook:
 
 
 @dataclass(frozen=True)
+class CursorLook:
+    """``style.cursor``. ``ripple_color`` None means the accent."""
+    style: str = "arrow"
+    size: float = 1.0
+    ripple: bool = True
+    ripple_color: str | None = None
+
+
+@dataclass(frozen=True)
 class Settings:
     timing: Timing = Timing()
     caption: CaptionLook = CaptionLook()
+    cursor: CursorLook = CursorLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
-SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook}
+SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook,
+                             "style.cursor": CursorLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 
@@ -386,8 +402,16 @@ DEFAULT_SETTINGS = resolve({})
 def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     """Resolved settings for a scene (or video-wide with ``None``). Not cached: tests mutate
     scenarios."""
+    from annai.render import safe_accent  # render imports this module
+    from annai.sprites import parse_color
+
     settings = resolve(effective_tree(sc, scene))
-    template = effective_style(sc).caption_template
+    style = effective_style(sc)
+    ripple = settings.cursor.ripple_color
+    if ripple is not None and parse_color(ripple) == parse_color(safe_accent(style)):
+        # The accent written out is the default: it must not move the fingerprint.
+        settings = replace(settings, cursor=replace(settings.cursor, ripple_color=None))
+    template = style.caption_template
     if template is None:
         return settings
     return replace(settings, caption=replace(settings.caption, template=template))

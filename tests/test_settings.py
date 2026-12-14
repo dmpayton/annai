@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    CaptionLook, DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, CursorLook, DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -299,7 +299,10 @@ def test_fingerprint_inputs_only_non_defaults(tmp_path):
 # tasks add them). Writing these must leave the golden fingerprints alone.
 DEFAULTS_YAML: dict = {
     "style": {"caption": {"position": "bottom", "size": 31, "color": "#fff",
-                          "background": "rgba(20,16,24,.86)", "max_width": None, "margin": 22}},
+                          "background": "rgba(20,16,24,.86)", "max_width": None, "margin": 22},
+              # ripple_color is written as the accent (the fixture's), which is the default
+              "cursor": {"style": "arrow", "size": 1.0, "ripple": True,
+                         "ripple_color": "#e8590c"}},
     "timing": {
         "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
         "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
@@ -318,6 +321,8 @@ SAMPLES: dict = {
     "style.caption.position": "top", "style.caption.size": 40, "style.caption.color": "#000000",
     "style.caption.background": "#ffffff", "style.caption.max_width": "70%",
     "style.caption.margin": 40,
+    "style.cursor.style": "hand", "style.cursor.size": 1.5, "style.cursor.ripple": False,
+    "style.cursor.ripple_color": "#f59e0b",
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -416,6 +421,7 @@ class _Settings:
     timing: Timing = Timing()
     audio: _Audio = _Audio()
     caption: CaptionLook = CaptionLook()
+    cursor: CursorLook = CursorLook()
 
 
 # --- style.caption ---------------------------------------------------------------------------
@@ -515,3 +521,48 @@ def test_caption_clearance_input_only_for_top_in_scenes_that_can_highlight(
     assert compose == {"style.caption.position": "top"}
     changed = record_fingerprint(sc, "a") != record_fingerprint(bottom, "a")
     assert changed is clearance
+
+
+# --- style.cursor ----------------------------------------------------------------------------
+
+CURSOR = ["style.cursor"]
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"style": "pointer"}, "style: key 'cursor.style': must be one of arrow, hand, dot, none"),
+    ({"size": 0.4}, "style: key 'cursor.size': must be a number from 0.5 to 3"),
+    ({"size": 3.1}, "style: key 'cursor.size': must be a number from 0.5 to 3"),
+    ({"size": "big"}, "style: key 'cursor.size': must be a number from 0.5 to 3"),
+    ({"ripple": "yes"}, "style: key 'cursor.ripple': must be true or false"),
+    ({"ripple_color": "red;}"}, "style: key 'cursor.ripple_color': invalid colour"),
+    ({"bogus": 1}, "style: unknown key 'cursor.bogus'"),
+])
+def test_parse_cursor_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks({"cursor": raw}, BASE, "style", CURSOR)
+    assert str(info.value).startswith(match)
+
+
+def test_cursor_defaults_and_resolve():
+    look = DEFAULT_SETTINGS.cursor
+    assert (look.style, look.size, look.ripple, look.ripple_color) == ("arrow", 1.0, True, None)
+    tree = parse_blocks({"cursor": {"style": "dot", "size": 2, "ripple_color": "#0f0"}},
+                        BASE, "style", CURSOR)
+    assert resolve(tree).cursor == CursorLook(style="dot", size=2.0, ripple=True, ripple_color="#0f0")
+
+
+def test_cursor_scene_override_is_per_key(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"cursor": {"style": "hand", "size": 2}},
+                             scenes={"a": {"steps": [{"go": "/"}],
+                                           "style": {"cursor": {"style": "none"}}},
+                                     "b": {"steps": [{"go": "/"}]}}))
+    assert effective_settings(sc, "a").cursor == CursorLook(style="none", size=2.0)
+    assert effective_settings(sc, "b").cursor == CursorLook(style="hand", size=2.0)
+
+
+def test_ripple_color_equal_to_the_accent_is_the_default(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"accent": "#f59e0b",
+                                              "cursor": {"ripple_color": "#F59E0B"}}))
+    assert effective_settings(sc).cursor.ripple_color is None
+    sc = load_scenario(write(tmp_path, style={"cursor": {"ripple_color": "#f59e0b"}}))
+    assert effective_settings(sc).cursor.ripple_color == "#f59e0b"

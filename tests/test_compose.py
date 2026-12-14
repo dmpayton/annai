@@ -454,3 +454,102 @@ def test_ripple_frames_span_timing_ripple(grey_mp4, monkeypatch):
         assert is_grey(clip.get_frame(0.2 + 1.2 + 0.05)[24, 32])
     finally:
         compose.close_clip(clip)
+
+
+# --- the cursor block -------------------------------------------------------------
+
+def cursor_look(**kw):
+    from annai.settings import CursorLook
+    return Settings(timing=look(fade=0).timing, cursor=CursorLook(**kw))
+
+
+def white_pixels(frame):
+    return int(((frame[..., 0] > 240) & (frame[..., 1] > 240) & (frame[..., 2] > 240)).sum())
+
+
+def test_cursor_none_draws_no_cursor(grey_mp4):
+    t = tl(cursor=[(0.1, 20.0, 10.0), (1.2, 40.0, 10.0)])
+    shown = scene_clip(grey_mp4, t, [], Style(), cursor_look())
+    hidden = scene_clip(grey_mp4, t, [], Style(), cursor_look(style="none"))
+    try:
+        assert white_pixels(shown.get_frame(1.5)) > 20
+        assert white_pixels(hidden.get_frame(1.5)) == 0
+        assert (hidden.get_frame(1.5) == GREY).all()
+    finally:
+        compose.close_clip(shown)
+        compose.close_clip(hidden)
+
+
+@pytest.mark.parametrize("style", ["hand", "dot"])
+def test_cursor_style_hotspot_sits_on_the_pointer(grey_mp4, style):
+    t = tl(cursor=[(0.1, 30.0, 20.0)])
+    clip = scene_clip(grey_mp4, t, [], Style(), cursor_look(style=style, size=1.0))
+    try:
+        f = clip.get_frame(1.0)
+        # a pixel within 2 px of the pointer position is covered by the sprite
+        patch = f[19:22, 29:32].astype(int)
+        assert not (abs(patch - GREY) <= 4).all()
+    finally:
+        compose.close_clip(clip)
+
+
+def test_cursor_size_changes_the_footprint(grey_mp4):
+    t = tl(cursor=[(0.1, 10.0, 5.0)])
+    small = scene_clip(grey_mp4, t, [], Style(), cursor_look(size=0.5))
+    big = scene_clip(grey_mp4, t, [], Style(), cursor_look(size=1.5))
+    try:
+        assert white_pixels(big.get_frame(1.0)) > 2 * white_pixels(small.get_frame(1.0)) > 0
+    finally:
+        compose.close_clip(small)
+        compose.close_clip(big)
+
+
+def test_ripple_off_equals_no_clicks(grey_mp4):
+    with_click = tl(clicks=[(0.5, 32.0, 24.0)])
+    none = tl()
+    a = scene_clip(grey_mp4, with_click, [], Style(), cursor_look(ripple=False))
+    b = scene_clip(grey_mp4, none, [], Style(), cursor_look())
+    c = scene_clip(grey_mp4, with_click, [], Style(), cursor_look())
+    try:
+        assert (a.get_frame(0.6) == b.get_frame(0.6)).all()
+        assert not (c.get_frame(0.6) == b.get_frame(0.6)).all()  # the switch is what matters
+    finally:
+        for clip in (a, b, c):
+            compose.close_clip(clip)
+
+
+def test_ripple_color_overrides_the_accent(grey_mp4):
+    t = tl(clicks=[(0.5, 32.0, 24.0)])
+    clip = scene_clip(grey_mp4, t, [], Style(accent="#0000ff"), cursor_look(ripple_color="#00ff00"))
+    plain = scene_clip(grey_mp4, t, [], Style(accent="#0000ff"), cursor_look())
+    try:
+        f = clip.get_frame(0.5 + 0.01).astype(int)
+        diff = f - GREY
+        assert diff[..., 1].max() > 40 and diff[..., 2].max() < 10  # green ring, no blue
+        g = plain.get_frame(0.5 + 0.01).astype(int) - GREY
+        assert g[..., 2].max() > 40 and g[..., 1].max() < 10  # the accent without the override
+    finally:
+        compose.close_clip(clip)
+        compose.close_clip(plain)
+
+
+def test_scene_override_hides_the_cursor_in_that_scene_only(tmp_path, grey_mp4):
+    from annai.models import load_scenario
+    from annai.settings import effective_settings
+    import yaml
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "demo.yaml").write_text(yaml.safe_dump({"base_url": "http://x"}))
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": {
+        "a": {"steps": [{"go": "/"}], "style": {"cursor": {"style": "none"}}},
+        "b": {"steps": [{"go": "/"}]}}}))
+    sc = load_scenario(path)
+    t = tl(cursor=[(0.1, 20.0, 10.0)])
+    a = scene_clip(grey_mp4, t, [], Style(), effective_settings(sc, "a"))
+    b = scene_clip(grey_mp4, t, [], Style(), effective_settings(sc, "b"))
+    try:
+        assert white_pixels(a.get_frame(1.5)) == 0
+        assert white_pixels(b.get_frame(1.5)) > 20
+    finally:
+        compose.close_clip(a)
+        compose.close_clip(b)

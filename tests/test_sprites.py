@@ -1,4 +1,7 @@
+import hashlib
+
 import numpy as np
+import pytest
 
 from annai import sprites
 from annai.sprites import (
@@ -8,6 +11,7 @@ from annai.sprites import (
     ripple_sprites,
     parse_color,
     ring_sprite,
+    cursor_hotspot,
     cursor_sprite,
 )
 
@@ -88,3 +92,61 @@ def test_default_accent_is_single_sourced():
     from annai import render, sprites
     assert render.DEFAULT_ACCENT is sprites.DEFAULT_ACCENT
     assert parse_color(None) == parse_color(sprites.DEFAULT_ACCENT)
+
+
+ARROW_SHA256 = "d1f6bf647461a7948391b0b3acde3b37435acf2d180eb2b46147e28a2945d975"
+
+
+def test_default_cursor_sprite_is_byte_identical_to_before():
+    arr = cursor_sprite()
+    assert hashlib.sha256(arr.tobytes()).hexdigest() == ARROW_SHA256
+    assert arr.shape == (32, 22, 4)
+    assert np.array_equal(cursor_sprite("arrow", 1.0, 1.0), arr)
+    assert cursor_hotspot() == CURSOR_HOTSPOT == (3, 3)
+
+
+@pytest.mark.parametrize("style, min_alpha", [("arrow", 200), ("hand", 200), ("dot", 100)])
+def test_cursor_styles_hotspot_and_corner(style, min_alpha):
+    # the dot's fill is translucent (alpha 140), so its centre cannot reach 200
+    arr = cursor_sprite(style)
+    hx, hy = cursor_hotspot(style)
+    h, w = arr.shape[:2]
+    assert arr.dtype == np.uint8 and arr.shape[2] == 4 and not arr.flags.writeable
+    assert 0 <= hx < w and 0 <= hy < h
+    assert arr[hy + 2, hx + 1, 3] > min_alpha or arr[hy, hx, 3] > min_alpha
+    assert arr[0, w - 1, 3] == 0 and arr[h - 1, w - 1, 3] == 0
+    if style == "dot":
+        assert all(abs(int(a) - b) <= 2 for a, b in zip(arr[hy, hx], (17, 24, 39, 140)))
+    if style == "hand":
+        assert arr[hy + 1, hx, 3] > 200  # inside the fingertip
+        assert arr[hy - 2, hx, 3] < 100  # above it: transparent or just shadow
+
+
+@pytest.mark.parametrize("style", ["arrow", "hand", "dot"])
+def test_cursor_size_scales_dimensions(style):
+    (h1, w1), (h2, w2) = cursor_sprite(style, 1.0).shape[:2], cursor_sprite(style, 2.0).shape[:2]
+    assert abs(w2 - 2 * w1) <= 1 and abs(h2 - 2 * h1) <= 1
+    assert cursor_sprite(style, 1.0, 2.0).shape == cursor_sprite(style, 2.0, 1.0).shape
+    hx, hy = cursor_hotspot(style, 2.0)
+    assert hx <= w2 and hy <= h2
+    assert abs(hx - 2 * cursor_hotspot(style)[0]) <= 1 and abs(hy - 2 * cursor_hotspot(style)[1]) <= 1
+    assert cursor_sprite(style, 0.5).shape[0] < h1
+
+
+def test_dot_colours():
+    arr = cursor_sprite("dot")
+    h, w = arr.shape[:2]
+    ring = arr[h // 2, 3]  # on the outline, left edge (radius 10 of 12, 2 px wide)
+    assert ring[3] > 200 and min(ring[:3]) > 230
+
+
+def test_ripple_scale():
+    base, big = ripple_sprites((255, 0, 0)), ripple_sprites((255, 0, 0), 2.0)
+    assert all(np.array_equal(a, b) for a, b in zip(ripple_sprites((255, 0, 0), 1.0), base))
+    assert abs(big[0].shape[0] - (2 * base[0].shape[0] - 1)) <= 9  # radius doubles, margin does not
+    c = big[0].shape[0] // 2
+    row = big[-1][c]  # last frame: ring at radius 2 * 28
+    ring = [x for x in range(len(row)) if row[x, 3] > 30]
+    assert max(ring) - c >= 2 * 27 - 2
+    # the ring is twice as wide
+    assert sum(1 for x in range(c, len(row)) if row[x, 3] > 30) >= 5

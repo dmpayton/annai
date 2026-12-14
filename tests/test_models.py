@@ -541,7 +541,7 @@ def test_null_blocks_are_unset(tmp_path):
     ({"frame": {}}, r"^scene 'a': style: key 'frame' is not allowed in a scene$"),
     ({"accent": "red"}, r"^scene 'a': style: key 'accent' is not allowed in a scene$"),
     ({"bogus": {}}, r"^scene 'a': style: unknown key 'bogus'$"),
-    ({"cursor": {"size": 2}}, r"^scene 'a': style: unknown key 'cursor\.size'$"),
+    ({"cursor": {"bogus": 2}}, r"^scene 'a': style: unknown key 'cursor\.bogus'$"),
     ("dot", r"^scene 'a': 'style' must be a mapping$"),
 ])
 def test_scene_style_restricted(tmp_path, style, match):

@@ -1,5 +1,6 @@
 """RGBA overlay sprites (cursor, highlight ring, click ripple) for compositing."""
 
+import math
 from functools import cache
 
 import numpy as np
@@ -32,29 +33,117 @@ def parse_color(value: str | None, default: str = DEFAULT_ACCENT) -> tuple[int, 
 _CURSOR_POINTS = [(0, 0), (0, 22), (5, 17), (9, 26), (13, 24), (9, 16), (16, 16)]
 _CURSOR_PAD = 3
 CURSOR_HOTSPOT: tuple[int, int] = (_CURSOR_PAD, _CURSOR_PAD)
+_INK = (17, 24, 39, 255)
+_ARROW_SIZE = (22, 32)
+_DOT_SIZE = 24  # side of the dot's canvas at size 1: a radius-10 disc plus its outline margin
+_DOT_RADIUS = 10
+_DOT_FILL = (17, 24, 39, 140)
+# The pointing hand, in px at size 1 inside a canvas of _HAND_SIZE, back to front. Each shape is
+# a rounded rectangle (x0, y0, x1, y1, radius) or an ellipse, filled white with an ink outline.
+_HAND_SIZE = (28, 34)
+_HAND_SHAPES = [
+    ("ellipse", (2.5, 17.0, 14.0, 26.5, 0.0)),  # thumb, mostly behind the palm
+    ("rrect", (8.0, 16.0, 26.0, 31.0, 6.0)),  # palm
+    ("rrect", (20.0, 14.5, 25.5, 22.0, 2.7)),  # folded little finger
+    ("rrect", (16.0, 13.5, 21.5, 22.0, 2.7)),  # folded ring finger
+    ("rrect", (12.0, 13.0, 17.5, 22.0, 2.7)),  # folded middle finger
+    ("rrect", (8.5, 3.0, 14.5, 22.0, 3.0)),  # raised index finger
+]
+_HAND_TIP = (11.5, 3.0)  # top centre of the index finger
+
+
+def _factor(size: float, scale: float) -> float:
+    return size * scale
+
+
+def _dims(base: tuple[int, int], k: float) -> tuple[int, int]:
+    return (max(1, round(base[0] * k)), max(1, round(base[1] * k)))
+
+
+def cursor_hotspot(style: str = "arrow", size: float = 1.0, scale: float = 1.0) -> tuple[int, int]:
+    """Where in the sprite the pointer's position sits (its pixel offset from the sprite's corner)."""
+    k = _factor(size, scale)
+    if style == "hand":
+        return (round(_HAND_TIP[0] * k), round(_HAND_TIP[1] * k))
+    if style == "dot":
+        side = _dims((_DOT_SIZE, _DOT_SIZE), k)[0]
+        return (side // 2, side // 2)
+    return (round(_CURSOR_PAD * k), round(_CURSOR_PAD * k))
 
 
 @cache
-def cursor_sprite() -> np.ndarray:
-    w, h = 22, 32
-    pts = [((x + _CURSOR_PAD) * _SS, (y + _CURSOR_PAD) * _SS) for x, y in _CURSOR_POINTS]
-    size = (w * _SS, h * _SS)
+def cursor_sprite(style: str = "arrow", size: float = 1.0, scale: float = 1.0) -> np.ndarray:
+    """The cursor as RGBA: ``arrow``, ``hand`` or ``dot``, drawn at ``size * scale`` times its base
+    size. ``cursor_sprite()`` is the original arrow, byte for byte."""
+    k = _factor(size, scale)
+    if style == "hand":
+        return _hand(k)
+    if style == "dot":
+        return _dot(k)
+    return _arrow(k)
+
+
+def _shadowed(shape: Image.Image, k: float, out: tuple[int, int]) -> np.ndarray:
+    """``shape`` (an RGBA drawing at supersampled size) with the arrow's soft drop shadow
+    under it, reduced to ``out``."""
+    shadow = Image.new("L", shape.size, 0)
+    shadow.paste(shape.getchannel("A").point(lambda a: 110 if a else 0))
+    off = round(_SS * k)
+    shadow = shadow.transform(shape.size, Image.AFFINE, (1, 0, -off, 0, 1, -off))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(_SS * k))
+    img = Image.new("RGBA", shape.size, (0, 0, 0, 0))
+    img.paste((0, 0, 0, 255), mask=shadow)
+    img = Image.alpha_composite(img, shape)
+    return _ro(np.asarray(img.resize(out, Image.LANCZOS), dtype=np.uint8).copy())
+
+
+def _arrow(k: float) -> np.ndarray:
+    w, h = _dims(_ARROW_SIZE, k)
+    ss = _SS * k
+    pts = [((x + _CURSOR_PAD) * ss, (y + _CURSOR_PAD) * ss) for x, y in _CURSOR_POINTS]
+    size = (round(w * _SS), round(h * _SS)) if k != 1 else (w * _SS, h * _SS)
     shadow = Image.new("L", size, 0)
-    ImageDraw.Draw(shadow).polygon([(x + _SS, y + _SS) for x, y in pts], fill=110)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(_SS))
+    off = round(ss)
+    ImageDraw.Draw(shadow).polygon([(x + off, y + off) for x, y in pts], fill=110)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(ss))
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     img.paste((0, 0, 0, 255), mask=shadow)
     outline = Image.new("RGBA", size, (0, 0, 0, 0))
-    ImageDraw.Draw(outline).polygon(pts, fill=(17, 24, 39, 255), outline=(17, 24, 39, 255), width=2 * _SS)
+    ImageDraw.Draw(outline).polygon(pts, fill=_INK, outline=_INK, width=max(1, round(2 * ss)))
     img = Image.alpha_composite(img, outline)
     inner = Image.new("RGBA", size, (0, 0, 0, 0))
     ImageDraw.Draw(inner).polygon(pts, fill=(255, 255, 255, 255))
     inner_mask = Image.new("L", size, 0)
     ImageDraw.Draw(inner_mask).polygon(pts, fill=255)
-    inner_mask = inner_mask.filter(ImageFilter.MinFilter(2 * _SS + 1))
+    inner_mask = inner_mask.filter(ImageFilter.MinFilter(2 * round(ss) + 1))
     img.paste(inner, mask=inner_mask)
     img = img.resize((w, h), Image.LANCZOS)
     return _ro(np.asarray(img, dtype=np.uint8).copy())
+
+
+def _hand(k: float) -> np.ndarray:
+    w, h = _dims(_HAND_SIZE, k)
+    ss = _SS * k
+    shape = Image.new("RGBA", (round(w * _SS), round(h * _SS)), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(shape)
+    line = max(1, round(1.5 * ss))
+    for kind, (x0, y0, x1, y1, r) in _HAND_SHAPES:
+        box = (x0 * ss, y0 * ss, x1 * ss, y1 * ss)
+        if kind == "ellipse":
+            draw.ellipse(box, fill=(255, 255, 255, 255), outline=_INK, width=line)
+        else:
+            draw.rounded_rectangle(box, radius=r * ss, fill=(255, 255, 255, 255), outline=_INK, width=line)
+    return _shadowed(shape, k, (w, h))
+
+
+def _dot(k: float) -> np.ndarray:
+    w, h = _dims((_DOT_SIZE, _DOT_SIZE), k)
+    ss = _SS * k
+    img = Image.new("RGBA", (round(w * _SS), round(h * _SS)), (0, 0, 0, 0))
+    c, r = w * _SS / 2, _DOT_RADIUS * ss
+    ImageDraw.Draw(img).ellipse((c - r, c - r, c + r, c + r), fill=_DOT_FILL,
+                                outline=(255, 255, 255, 255), width=max(1, round(2 * ss)))
+    return _ro(np.asarray(img.resize((w, h), Image.LANCZOS), dtype=np.uint8).copy())
 
 
 def _ro(arr: np.ndarray) -> np.ndarray:
@@ -94,21 +183,23 @@ def ring_sprite(w: int, h: int, accent: tuple[int, int, int]) -> np.ndarray:
 
 
 @cache
-def ripple_sprites(accent: tuple[int, int, int]) -> tuple[np.ndarray, ...]:
-    r_max = RIPPLE_R1
-    side = 2 * (r_max + 4) + 1
+def ripple_sprites(accent: tuple[int, int, int], scale: float = 1.0) -> tuple[np.ndarray, ...]:
+    """The click ripple's frames; radius and ring width are multiplied by ``scale``."""
+    r_max = RIPPLE_R1 * scale
+    side = 2 * (math.ceil(r_max) + 4) + 1
     c = side // 2
+    width = max(1, round(RIPPLE_WIDTH * scale * _SS))
     frames = []
     for i in range(RIPPLE_FRAMES):
         t = i / (RIPPLE_FRAMES - 1)
-        radius = RIPPLE_R0 + (RIPPLE_R1 - RIPPLE_R0) * t
+        radius = (RIPPLE_R0 + (RIPPLE_R1 - RIPPLE_R0) * t) * scale
         alpha = RIPPLE_A0 + (RIPPLE_A1 - RIPPLE_A0) * t
         img = Image.new("RGBA", (side * _SS, side * _SS), (0, 0, 0, 0))
         rr = radius * _SS
         cc = (c + 0.5) * _SS
         ImageDraw.Draw(img).ellipse(
             (cc - rr, cc - rr, cc + rr, cc + rr),
-            outline=(*accent, int(255 * alpha)), width=RIPPLE_WIDTH * _SS,
+            outline=(*accent, int(255 * alpha)), width=width,
         )
         img = img.resize((side, side), Image.LANCZOS)
         frames.append(_ro(np.asarray(img, dtype=np.uint8).copy()))
