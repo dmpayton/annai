@@ -481,3 +481,29 @@ def test_ctx_clearance_band_follows_the_caption_position():
     assert Ctx(None, sc, "a", TimelineLog(sc.viewport))._clearance == [0, recorder.CAPTION_CLEARANCE]
     top = Ctx(None, sc, "a", TimelineLog(sc.viewport), caption_position="top")
     assert top._clearance == [recorder.CAPTION_CLEARANCE, 0]
+
+
+def test_scene_caption_position_override_reaches_the_recorders_ctx(monkeypatch):
+    """A scene's ``style.caption.position: top`` is what ``_record`` hands the Ctx."""
+    from unittest.mock import MagicMock
+    from annai import recorder
+    from annai.models import Scene
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def perform(sc, scene, ctx):
+        seen.append(ctx._clearance)
+        raise Stop
+
+    monkeypatch.setattr(recorder, "_VideoOrigin", MagicMock())
+    monkeypatch.setattr(recorder, "_perform", perform)
+    sc = Scenario(name="s", path=Path("/x/s.yaml"), root=Path("/x"),
+                  site=Site(base_url="http://h:1/app/"),
+                  scenes={"a": Scene(steps=[], style={"style.caption": {"position": "top"}}),
+                          "b": Scene(steps=[])})
+    for scene in ("a", "b"):
+        with pytest.raises(Stop):
+            recorder._record(sc, scene, MagicMock(), Path("/x"), "fp", lambda label, fn, *a, **k: fn(*a, **k))
+    assert seen == [[recorder.CAPTION_CLEARANCE, 0], [0, recorder.CAPTION_CLEARANCE]]

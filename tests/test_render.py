@@ -224,14 +224,12 @@ def look_of(**kw):
     return CaptionLook(**kw)
 
 
-def test_caption_html_defaults_equal_the_golden_string():
-    from compat_fixture import GOLDEN_RENDER
+def test_caption_html_defaults_equal_the_unstyled_template():
     sc_html = caption_html("Hello", Style(), VIEWPORT)
     assert sc_html == caption_html("Hello", Style(), VIEWPORT, CaptionLook())
     assert "<style>#box" not in sc_html
     assert sc_html == render._fill("caption.html", {
         "width": "1280px", "shadow": "24", "font": render.DEFAULT_FONT, "text": "Hello"})
-    assert GOLDEN_RENDER["caption"]  # the key itself is pinned by tests/test_compat.py
 
 
 def test_caption_html_inserts_only_the_differing_properties():
@@ -249,9 +247,11 @@ def test_caption_html_inserts_only_the_differing_properties():
         caption_html("T", Style(), VIEWPORT)
 
 
-def test_caption_html_look_values_cannot_inject():
-    html = caption_html("T", Style(), VIEWPORT, look_of(color="red;}</style><script>x()</script>"))
-    assert "<script>" not in html
+@pytest.mark.parametrize("field", ["color", "background", "size", "max_width"])
+def test_caption_html_look_values_cannot_inject(field):
+    html = caption_html("T", Style(), VIEWPORT,
+                        look_of(**{field: "red;}</style><script>x()</script>"}))
+    assert "<script>" not in html and "</style><script" not in html
 
 
 def test_caption_look_changes_the_html_and_so_the_key():
