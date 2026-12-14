@@ -570,3 +570,16 @@ def test_scale_2_without_size_adds_no_canvas_input(tmp_path):
     sc = _build(tmp_path, "two", output={"scale": 2})
     base = _build(tmp_path, "base")
     assert compose_fingerprint(sc, "a") == compose_fingerprint(base, "a")  # scale is record-side
+
+
+def test_preset_aspects_differ_pairwise(tmp_path):
+    fps = [compose_fingerprint(_build(tmp_path, aspect.replace(":", "x"),
+                                      output={"size": "1080p", "aspect": aspect}), "a")
+           for aspect in ("1:1", "4:5", "9:16")]
+    assert len(set(fps)) == 3
+
+
+def test_explicit_sizes_of_one_width_differ_by_height(tmp_path):
+    one = _build(tmp_path, "one", output={"size": "1280x800"})
+    two = _build(tmp_path, "two", output={"size": "1280x960"})
+    assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")

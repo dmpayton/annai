@@ -200,10 +200,12 @@ def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
 SIZE_PRESETS = {"720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}
 ASPECTS = ("16:9", "9:16", "1:1", "4:5")
 _SIZE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
+MAX_SIDE = 7680  # px, either side of an explicit output size (8K UHD's width)
 
 
 def output_size() -> Parser:
-    """A preset name, or ``WIDTHxHEIGHT`` (positive, even) returned as ``"WxH"``."""
+    """A preset name, or ``WIDTHxHEIGHT`` (positive, even, each side at most ``MAX_SIDE``)
+    returned as ``"WxH"``."""
     def parse(value: Any, dotted: str, base: Path) -> str:
         bad = (f"must be one of {', '.join(SIZE_PRESETS)} or WIDTHxHEIGHT (positive, even "
                f"numbers), got {value!r}")
@@ -214,7 +216,10 @@ def output_size() -> Parser:
         match = _SIZE.match(value)
         if not match or any(int(g) <= 0 or int(g) % 2 for g in match.groups()):
             raise _fail(dotted, bad)
-        return f"{int(match.group(1))}x{int(match.group(2))}"
+        size = f"{int(match.group(1))}x{int(match.group(2))}"
+        if any(int(g) > MAX_SIDE for g in match.groups()):
+            raise _fail(dotted, f"each side must be at most {MAX_SIDE} px, got {size!r}")
+        return size
     return parse
 
 

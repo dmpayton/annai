@@ -7,8 +7,6 @@ from dataclasses import dataclass
 
 from annai.settings import SIZE_PRESETS, OutputLook, Settings
 
-_SHORT_SIDE = {"720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}
-assert set(_SHORT_SIDE) == set(SIZE_PRESETS)
 _RATIOS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
 
 
@@ -23,12 +21,12 @@ def canvas_size(output: OutputLook, viewport: tuple[int, int], scale: int) -> tu
     A preset sets the short side, ``aspect`` the other (default ``16:9``); ``aspect`` without a
     size keeps the recorded short side; ``WxH`` is taken as is; nothing set is the recording."""
     recorded = (viewport[0] * scale, viewport[1] * scale)
-    if output.size is not None and output.size not in _SHORT_SIDE:
+    if output.size is not None and output.size not in SIZE_PRESETS:
         width, height = output.size.lower().split("x")
         return int(width), int(height)
     if output.size is None and output.aspect is None:
         return recorded
-    short = _SHORT_SIDE[output.size] if output.size else min(recorded)
+    short = SIZE_PRESETS[output.size] if output.size else min(recorded)
     rw, rh = _RATIOS[output.aspect or "16:9"]
     if rw >= rh:  # landscape or square: height is the short side
         return _even(short * rw / rh), _even(short)

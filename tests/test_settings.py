@@ -647,6 +647,18 @@ def test_output_size_rejects(tmp_path, bad):
         load_scenario(write(tmp_path, output={"size": bad}))
 
 
+@pytest.mark.parametrize("size", ["7682x720", "1280x7682", "8000x8000"])
+def test_output_size_caps_each_side(tmp_path, size):
+    with pytest.raises(ScenarioError, match=r"output: key 'size': each side must be at most 7680 px, "
+                                            rf"got '{size}'"):
+        load_scenario(write(tmp_path, output={"size": size}))
+
+
+def test_output_size_at_the_cap(tmp_path):
+    sc = load_scenario(write(tmp_path, output={"size": "7680x4320"}))
+    assert effective_settings(sc).output.size == "7680x4320"
+
+
 @pytest.mark.parametrize("aspect", ["16:9", "9:16", "1:1", "4:5"])
 def test_output_aspect_accepts(tmp_path, aspect):
     sc = load_scenario(write(tmp_path, output={"aspect": aspect}))

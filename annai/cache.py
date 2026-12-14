@@ -17,6 +17,7 @@ from typing import Literal
 
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import Side, effective_settings, fingerprint_inputs
+from annai.stage import canvas_size
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -193,7 +194,6 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
-    from annai.stage import canvas_size
     out = effective_settings(sc, scene).output
     canvas = canvas_size(out, sc.viewport, out.scale)
     if canvas != (sc.viewport[0] * out.scale, sc.viewport[1] * out.scale):
@@ -201,9 +201,8 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.
-        scale = effective_settings(sc, scene).output.scale
-        if scale != 1:
-            parts.append(_json(["output.scale", scale]))
+        if out.scale != 1:
+            parts.append(_json(["output.scale", out.scale]))
     return _digest(parts, files)
 
 
