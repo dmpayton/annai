@@ -31,17 +31,22 @@ VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 INSTALL = {"piper": "uv tool install piper-tts",
            "espeak-ng": "install espeak-ng with your package manager"}
 _PRESETS = "piper:<voice>, espeak-ng, espeak-ng:<voice>"
+SHOW_SPEAKERS = 20  # speakers listed in a load error
 
 
 @dataclass(frozen=True)
 class TtsPreset:
     """A preset as written (``spec``), parsed. ``path`` is a piper voice named by path
-    (resolved against the file that names it); ``model`` the ``.onnx`` found at load."""
+    (resolved against the file that names it); ``speaker`` the ``@<speaker>`` as written.
+    At load: ``model`` the ``.onnx`` found, ``speaker_id`` the id piper gets (None for a
+    single-speaker voice)."""
     spec: str
     engine: str
     voice: str | None
     path: Path | None = None
     model: Path | None = None
+    speaker: str | None = None
+    speaker_id: int | None = None
 
     def __str__(self) -> str:
         return self.spec
@@ -58,7 +63,8 @@ class TtsPreset:
             return ("espeak-ng", *voice, "-w", "{out}", "--stdin")
         if self.model is None:
             raise ValueError(f"{self.spec}: the voice is not resolved")
-        return ("piper", "--model", str(self.model), "--output_file", "{out}")
+        speaker = ("--speaker", str(self.speaker_id)) if self.speaker_id is not None else ()
+        return ("piper", "--model", str(self.model), "--output_file", "{out}", *speaker)
 
     def onnx_size(self) -> int | None:
         """The resolved ``.onnx``'s size in bytes (-1 if unreadable), None unresolved. Its
@@ -93,7 +99,13 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
     spec = value.strip()
     engine, sep, voice = spec.partition(":")
     voice = voice.strip()
+    speaker = None
+    if engine == "piper" and "@" in voice:
+        named, _, after = voice.rpartition("@")
+        if "/" not in after and os.sep not in after:  # else an @ inside a path
+            voice, speaker = named, after
     ok = (engine in ENGINES and (voice if sep else engine == "espeak-ng")
+          and speaker != "" and not (engine == "espeak-ng" and "@" in voice)
           and not any(c.isspace() for c in spec))
     if not ok:
         raise ScenarioError(f"key {dotted!r}: must be an argv list or a preset ({_PRESETS}), "
@@ -101,7 +113,7 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
     path = None
     if engine == "piper" and (voice.endswith(".onnx") or "/" in voice or os.sep in voice):
         path = (base / Path(voice).expanduser()).resolve()
-    return TtsPreset(spec=spec, engine=engine, voice=voice or None, path=path)
+    return TtsPreset(spec=spec, engine=engine, voice=voice or None, path=path, speaker=speaker)
 
 
 # --- lookup ----------------------------------------------------------------------------------
@@ -165,14 +177,136 @@ def resolve_preset(preset: TtsPreset) -> TtsPreset:
         for need in (preset.path, preset.path.with_name(preset.path.name + ".json")):
             if not need.is_file():
                 raise ScenarioError(f"{where}: piper voice file not found: {need}")
-        return replace(preset, model=preset.path)
+        return _with_speaker(replace(preset, model=preset.path))
     assert preset.voice is not None  # parse_preset: a piper preset always names a voice
     dirs = search_dirs()
     model = find_voice(preset.voice, dirs)
     if model is None:
         raise ScenarioError(f"{where}: piper voice {preset.voice!r} not found in "
                             f"{', '.join(str(d) for d in dirs)} (run: annai voices)")
-    return replace(preset, model=model)
+    return _with_speaker(replace(preset, model=model))
+
+
+# --- speakers --------------------------------------------------------------------------------
+
+def speakers(config: dict[str, Any]) -> list[tuple[int, str]]:
+    """A voice's speakers as (id, name), by id: ``speaker_id_map``'s names, else bare ids
+    (``num_speakers`` of them). A single-speaker voice has one, ``(0, "")``."""
+    count = config.get("num_speakers")
+    count = count if isinstance(count, int) and count > 0 else 1
+    named = config.get("speaker_id_map")
+    by_id: dict[int, str] = {}
+    if isinstance(named, dict):
+        for name, sid in named.items():
+            if isinstance(sid, int) and 0 <= sid < count:
+                by_id.setdefault(sid, str(name))
+    return [(i, by_id.get(i, "")) for i in range(count)]
+
+
+def _speaker_list(found: list[tuple[int, str]], limit: int) -> str:
+    shown = ", ".join(f"{i} {name}".rstrip() for i, name in found[:limit])
+    more = len(found) - limit
+    return shown + (f" (and {more} more)" if more > 0 else "")
+
+
+def _with_speaker(preset: TtsPreset) -> TtsPreset:
+    """The resolved voice's speaker id (a name in ``speaker_id_map`` wins over an id that
+    looks the same), checked against its json, and the json checked against the model."""
+    where = "audio: key 'tts'"
+    assert preset.model is not None and preset.config is not None
+    found = speakers(_config(preset.model))
+    count = len(found)
+    if count > 1:
+        inputs = onnx_inputs(preset.model)
+        if inputs is not None and "sid" not in inputs:
+            raise ScenarioError(
+                f"{where}: {preset.config} says num_speakers is {count}, but {preset.model} "
+                f"has no 'sid' input (it is a single-speaker model); set \"num_speakers\": 1 "
+                f"in {preset.config.name}")
+    want = preset.speaker
+    if want is None:
+        return replace(preset, speaker_id=0 if count > 1 else None)
+    names = {name: i for i, name in found if name}
+    if want in names:
+        sid = names[want]
+    elif want.isdigit() and want.isascii():
+        sid = int(want)
+        if sid >= count:
+            ids = "id 0" if count == 1 else f"ids 0-{count - 1}"
+            raise ScenarioError(
+                f"{where}: speaker {sid} is out of range: {preset.spec} has {count} "
+                f"speaker{'s' * (count != 1)} ({ids})"
+                + (f": {_speaker_list(found, SHOW_SPEAKERS)}" if count > 1 else ""))
+    else:
+        raise ScenarioError(f"{where}: unknown speaker {want!r} for {preset.spec}; its {count} "
+                            f"speaker{'s' * (count != 1)}: {_speaker_list(found, SHOW_SPEAKERS)}")
+    return replace(preset, speaker_id=sid if count > 1 else None)
+
+
+# --- onnx graph inputs (a minimal protobuf reader) -------------------------------------------
+
+def _varint(f) -> int:
+    shift = result = 0
+    while True:
+        b = f.read(1)
+        if not b:
+            raise EOFError
+        result |= (b[0] & 0x7F) << shift
+        if not b[0] & 0x80:
+            return result
+        shift += 7
+        if shift > 63:
+            raise ValueError("bad varint")
+
+
+def _fields(f, end: int):
+    """``(field number, start, length)`` of each length-delimited field up to ``end``; the
+    others are skipped, and so are payloads the caller does not read (weights are seeked
+    past, never read)."""
+    while f.tell() < end:
+        key = _varint(f)
+        number, wire = key >> 3, key & 7
+        if wire == 0:
+            _varint(f)
+        elif wire in (1, 5):
+            f.seek(8 if wire == 1 else 4, os.SEEK_CUR)
+        elif wire == 2:
+            length = _varint(f)
+            start = f.tell()
+            if start + length > end:
+                raise EOFError
+            yield number, start, length
+            f.seek(start + length)
+        else:
+            raise ValueError(f"wire type {wire}")
+
+
+def onnx_inputs(model: Path) -> list[str] | None:
+    """The names of an ONNX model's graph inputs (``ModelProto.graph`` = 7,
+    ``GraphProto.input`` = 11, ``ValueInfoProto.name`` = 1), or None when the file cannot be
+    read as one. Reads a few KB and seeks past the rest, so a 100 MB model takes
+    milliseconds; annai needs no onnx runtime for this."""
+    try:
+        with model.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(0)
+            for number, start, length in _fields(f, size):
+                if number != 7:
+                    continue
+                names = []
+                for gnum, gstart, glen in _fields(f, start + length):
+                    if gnum != 11:
+                        continue
+                    for vnum, vstart, vlen in _fields(f, gstart + glen):
+                        if vnum == 1:
+                            f.seek(vstart)
+                            names.append(f.read(vlen).decode())
+                            break
+                    f.seek(gstart + glen)
+                return names
+    except (OSError, EOFError, ValueError, UnicodeDecodeError):
+        return None
+    return None
 
 
 # --- listing ---------------------------------------------------------------------------------

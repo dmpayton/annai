@@ -534,3 +534,151 @@ def test_voices_marks_shadowed_copies(env, monkeypatch):
     assert "(shadowed)" in rows[1] and "zz" in rows[1]
     assert "(shadowed)" in rows[2]  # v in b
     assert "shadowed" not in rows[3]  # w
+
+
+# --- speakers (@<speaker>) and the sid check -------------------------------------------------
+
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _pb_field(num: int, payload: bytes) -> bytes:
+    return _pb_varint(num << 3 | 2) + _pb_varint(len(payload)) + payload
+
+
+def fake_onnx(inputs: list[str]) -> bytes:
+    """A minimal ONNX ModelProto: ir_version, a graph with a node, an initializer and the
+    named inputs (only what the scanner reads is real)."""
+    graph = (_pb_field(1, b"\x0a\x01x" * 3)  # a node
+             + _pb_field(5, b"\x00" * 300)  # an initializer's bytes
+             + b"".join(_pb_field(11, _pb_field(1, name.encode()) + _pb_field(2, b"\x0a\x00"))
+                        for name in inputs)
+             + _pb_field(12, _pb_field(1, b"output")))
+    return _pb_varint(1 << 3 | 0) + _pb_varint(8) + _pb_field(7, graph)
+
+
+ARCTIC = {"awb": 0, "rms": 1, "slt": 2, "ksp": 3}
+SPEAKS = ["input", "input_lengths", "scales", "sid"]
+SILENT = ["input", "input_lengths", "scales"]
+
+
+def multi_voice(root: Path, name: str, speakers: dict[str, int] | int, inputs=SPEAKS) -> Path:
+    """A voice whose json lists ``speakers`` (a name -> id map, or just a count)."""
+    count = speakers if isinstance(speakers, int) else len(speakers)
+    config = {"language": {"code": "en_US"}, "audio": {"quality": "medium"},
+              "num_speakers": count,
+              "speaker_id_map": {} if isinstance(speakers, int) else speakers}
+    return put_voice(root, name, onnx=fake_onnx(inputs), config=config)
+
+
+def test_onnx_inputs_reads_the_graph_input_names(tmp_path):
+    path = tmp_path / "m.onnx"
+    path.write_bytes(fake_onnx(SPEAKS))
+    assert voices.onnx_inputs(path) == SPEAKS
+    path.write_bytes(b"model")  # not an onnx graph: unknown, never an error
+    assert voices.onnx_inputs(path) is None
+    path.write_bytes(fake_onnx(SPEAKS)[:-20])  # truncated
+    assert voices.onnx_inputs(path) is None
+    assert voices.onnx_inputs(tmp_path / "missing.onnx") is None
+
+
+def test_parse_speakers():
+    p = parse_preset("piper:en_US-arctic-medium@slt", "tts", BASE)
+    assert (p.spec, p.voice, p.speaker) == ("piper:en_US-arctic-medium@slt",
+                                            "en_US-arctic-medium", "slt")
+    assert parse_preset("piper:amy", "tts", BASE).speaker is None
+    path = parse_preset("piper:voices/amy.onnx@2", "tts", BASE)
+    assert (path.path, path.speaker) == (Path("/proj/voices/amy.onnx"), "2")
+    odd = parse_preset("piper:voices/a@b/amy.onnx", "tts", BASE)  # an @ inside a path
+    assert (odd.path, odd.speaker) == (Path("/proj/voices/a@b/amy.onnx"), None)
+    for bad in ("piper:amy@", "piper:@slt", "espeak-ng:en-us@x"):
+        with pytest.raises(ScenarioError, match="must be an argv list or a preset"):
+            parse_preset(bad, "tts", BASE)
+
+
+def speak_with(env, tts: str):
+    fake_bin(env / "bin", "piper")
+    sc = load_scenario(write(env, {"voice": "captions", "tts": tts}))
+    return effective_settings(sc).audio.tts
+
+
+def test_speaker_by_name_or_id_passes_speaker_to_piper(env):
+    model = multi_voice(env / "xdg" / "piper-voices", "arctic", ARCTIC)
+    tts = speak_with(env, "piper:arctic@slt")
+    assert tts.argv() == ("piper", "--model", str(model), "--output_file", "{out}",
+                          "--speaker", "2")
+    assert speak_with(env, "piper:arctic@3").argv()[-2:] == ("--speaker", "3")
+    assert speak_with(env, "piper:arctic").argv()[-2:] == ("--speaker", "0")  # the first
+
+
+def test_a_name_wins_over_an_id_that_looks_the_same(env):
+    multi_voice(env / "xdg" / "piper-voices", "aru", {"03": 0, "06": 1, "01": 2})
+    assert speak_with(env, "piper:aru@01").argv()[-1] == "2"
+    assert speak_with(env, "piper:aru@1").argv()[-1] == "1"
+
+
+def test_single_speaker_voice_gets_no_speaker_flag(env):
+    put_voice(env / "xdg" / "piper-voices", "amy")
+    assert "--speaker" not in speak_with(env, "piper:amy").argv()
+    assert "--speaker" not in speak_with(env, "piper:amy@0").argv()
+    with pytest.raises(ScenarioError, match=re.escape(
+            "audio: key 'tts': speaker 1 is out of range: piper:amy@1 has 1 speaker (id 0)")):
+        speak_with(env, "piper:amy@1")
+
+
+def test_unknown_speaker_lists_up_to_20(env):
+    many = {f"p{i:03}": i for i in range(25)}
+    multi_voice(env / "xdg" / "piper-voices", "lots", many)
+    with pytest.raises(ScenarioError) as info:
+        speak_with(env, "piper:lots@bob")
+    msg = str(info.value)
+    assert msg.startswith("audio: key 'tts': unknown speaker 'bob' for piper:lots@bob; "
+                          "its 25 speakers: 0 p000, 1 p001, ")
+    assert "19 p019" in msg and "20 p020" not in msg
+    assert msg.endswith("19 p019 (and 5 more)")
+    with pytest.raises(ScenarioError, match=re.escape(
+            "speaker 25 is out of range: piper:lots@25 has 25 speakers (ids 0-24): 0 p000")):
+        speak_with(env, "piper:lots@25")
+    multi_voice(env / "xdg" / "piper-voices", "few", ARCTIC)
+    with pytest.raises(ScenarioError) as few:
+        speak_with(env, "piper:few@bob")
+    assert str(few.value).endswith("its 4 speakers: 0 awb, 1 rms, 2 slt, 3 ksp")
+
+
+def test_speakers_without_names_are_ids(env):
+    multi_voice(env / "xdg" / "piper-voices", "anon", 3)
+    assert speak_with(env, "piper:anon@2").argv()[-1] == "2"
+    with pytest.raises(ScenarioError, match=re.escape("its 3 speakers: 0, 1, 2")):
+        speak_with(env, "piper:anon@x")
+
+
+def test_json_speakers_without_a_sid_input_is_a_clear_load_error(env):
+    model = multi_voice(env / "xdg" / "piper-voices", "bad", ARCTIC, inputs=SILENT)
+    config = f"{model}.json"
+    with pytest.raises(ScenarioError) as info:
+        speak_with(env, "piper:bad")
+    msg = str(info.value)
+    assert msg.startswith(f"audio: key 'tts': {config} says num_speakers is 4, but ")
+    assert "has no 'sid' input" in msg and '"num_speakers": 1' in msg
+    # a model the scanner cannot read is not judged
+    (env / "xdg" / "piper-voices" / "bad.onnx").write_bytes(b"model")
+    assert speak_with(env, "piper:bad").argv()[-1] == "0"
+
+
+def test_speaker_is_in_the_compose_fingerprint_and_voice_cache_key_only(env, monkeypatch):
+    multi_voice(env / "v", "arctic", ARCTIC)
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "v"))
+    fake_bin(env / "bin", "piper")
+    one = load_scenario(write(env, {"voice": "captions", "tts": "piper:arctic@slt"}))
+    compose, record = compose_fingerprint(one, "a"), record_fingerprint(one, "a")
+    ident = tts_command(effective_settings(one).audio.tts)[1]
+    two = load_scenario(write(env, {"voice": "captions", "tts": "piper:arctic@awb"}))
+    assert compose_fingerprint(two, "a") != compose
+    assert record_fingerprint(two, "a") == record
+    assert tts_command(effective_settings(two).audio.tts)[1] != ident
