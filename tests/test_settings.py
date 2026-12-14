@@ -901,6 +901,14 @@ def test_parse_zoom_errors(raw, match):
     assert str(info.value) == match
 
 
+def test_zoom_on_written_unquoted_in_yaml(tmp_path):
+    # YAML 1.1 parses a bare ``on:`` key as the boolean True.
+    raw = yaml.safe_load("zoom:\n  on: [hover, click]\n")
+    assert True in raw["zoom"]
+    tree = parse_blocks(raw, tmp_path, "style", ["style.zoom"])
+    assert tree == {"style.zoom": {"on": ("click", "hover")}}
+
+
 def test_zoom_on_is_a_set_in_canonical_order():
     tree = parse_blocks({"zoom": {"on": ["hover", "click"]}}, BASE, "style", ZOOM)
     assert resolve(tree).zoom.on == ("click", "hover")
