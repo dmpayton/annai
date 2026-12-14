@@ -113,7 +113,9 @@ def fakes(monkeypatch):
 
     def fake_scene_clip(video, tl, captions, style, look=DEFAULT_SETTINGS, stage=None):
         calls["looks"][video.stem] = look
-        return FakeClip(tl.end - tl.start, tl.viewport)
+        calls.setdefault("stages", []).append(stage)
+        # a staged clip is canvas-sized; pass-through, the canvas is the recording
+        return FakeClip(tl.end - tl.start, stage.geo.canvas if stage else tl.viewport)
 
     def fake_write(clips, out, *, bitrate):
         calls["write"].append((clips, out, bitrate))
@@ -405,6 +407,7 @@ def stills(monkeypatch, fakes):
 
     monkeypatch.setattr(builder, "image_clip", fake_image_clip)
     monkeypatch.setattr(builder, "fit_image", fake_fit)
+    monkeypatch.setattr(builder, "_exact", lambda png, size: png)  # fake renders write no PNG
     return calls
 
 
@@ -780,3 +783,150 @@ def test_build_lists_every_scene_recorded_at_another_scale(tmp_path, fakes):
                               r"b \(scale 1\)\. Re-record them: annai record t\.yaml a b$"):
         build(doubled)
     assert fakes["render"] == 0
+
+
+# --- the canvas: cards, captions and the stage ---------------------------------------------
+
+def test_exact_keeps_a_png_of_the_canvas_size_and_resizes_others(tmp_path):
+    png = tmp_path / "c.png"
+    Image.new("RGB", (40, 30), (0, 0, 255)).save(png)
+    assert builder._exact(png, (40, 30)) == png
+    arr = builder._exact(png, (41, 30))
+    assert arr.shape == (30, 41, 3) and tuple(arr[15, 20]) == (0, 0, 255)
+
+
+def test_card_job_for_defaults_equals_the_golden_key(tmp_path, fakes, stills):
+    from compat_fixture import GOLDEN_RENDER, project
+    sc = load_scenario(project(tmp_path, state=True))
+    for scene in ("inbox", "compose"):
+        (sc.root / "clips" / "compat" / f"{scene}.webm").write_bytes(b"x")
+    build(sc)
+    keys = {j.key for j in fakes["jobs"]}
+    assert GOLDEN_RENDER["intro"] in keys
+
+
+def test_build_passes_the_geometry_to_every_clip(tmp_path, monkeypatch, fakes, stills):
+    seen = []
+
+    def fake_scene_clip(video, tl, captions, style, look=None, stage=None):
+        seen.append(stage)
+        return FakeClip(2.0, stage.geo.canvas)
+
+    monkeypatch.setattr(builder, "scene_clip", fake_scene_clip)
+    real = stills["image"]
+
+    def fake_image_clip(image, duration, captions, frame, look=DEFAULT_SETTINGS, stage=None,
+                        scale=1.0):
+        real.append((image, duration, captions, frame))
+        seen.append(stage)
+        return FakeClip(duration, stage.geo.canvas)
+
+    monkeypatch.setattr(builder, "image_clip", fake_image_clip)
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}, "p": {"still": "pic.png"}},
+              viewport="64x48", output={"size": "128x96"}, intro={"card": "Hi"})
+    record(sc, "a")
+    with pytest.warns(UserWarning, match="upscales"):
+        build(sc)
+    assert len(seen) == 3 and all(s is not None for s in seen)
+    card, scene, still = seen
+    assert scene.geo.canvas == (128, 96) and scene.geo.page == (64, 48)
+    assert still.geo == scene.geo
+    assert card.geo.canvas == (128, 96) and card.geo.passthrough  # cards fill the canvas
+    # card and caption jobs render at the canvas CSS size with device scale u
+    assert [(j.viewport, j.scale) for j in fakes["jobs"]] == [((64, 48), 2.0)]
+    assert [frame for _, _, _, frame in real] == [(128, 96), (64, 48)]  # the card, the page
+
+
+def test_build_captions_render_at_the_canvas_css_width(tmp_path, fakes):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="64x48",
+              output={"size": "720p", "aspect": "9:16"})
+    record(sc, "a", captions=[(0.2, "Hi")])
+    with pytest.warns(UserWarning, match="upscales"):
+        build(sc)
+    (job,) = fakes["jobs"]
+    # canvas 720x1280, u = 720 / 48 = 15: CSS 48x85 (round(1280 / 15) = 85)
+    assert job.viewport == (48, 85) and job.scale == 15.0
+    assert "body { width: 48px; }" in job.html
+
+
+def test_upscale_warning_text(tmp_path, monkeypatch, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="1280x720",
+              output={"size": "1080p"})
+    record(sc, "a")
+    monkeypatch.setattr(builder, "scene_clip", lambda *a, **k: FakeClip(2.0, (1920, 1080)))
+    with pytest.warns(UserWarning) as caught:
+        build(sc)
+    texts = [str(w.message) for w in caught]
+    assert texts.count("output 1920x1080 upscales the 1280x720 recording; set output.scale: 2") == 1
+
+
+def test_no_upscale_warning_when_downscaling(tmp_path, monkeypatch, fakes, stills):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="1280x720",
+              output={"size": "720p", "aspect": "9:16"})
+    record(sc, "a")
+    monkeypatch.setattr(builder, "scene_clip", lambda *a, **k: FakeClip(2.0, (720, 1280)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build(sc)
+
+
+def test_card_resized_to_the_canvas_and_frame_sizes_match(tmp_path, monkeypatch):
+    """1366x768 into 1080p: u = 1.40625, the card renders at 1365x768 CSS (1919.5 px), is
+    resized to exactly 1920x1080, and every clip the writer gets is 1920x1080."""
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}], "caption": "Hello"}},
+              viewport="1366x768", output={"size": "1080p"}, intro={"card": "Hi", "hold": 1})
+    path = clip_path(sc, "a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ColorClip((1366, 768), color=(200, 200, 200), duration=0.4).write_videofile(
+        str(path), fps=25, codec="libvpx", audio=False, logger=None)
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=0.4, steps=[], captions=[],
+                           cursor=[(0.1, 10.0, 10.0)], clicks=[], highlights=[]),
+                  timeline_path(sc, "a"))
+    real_render = builder.render_all
+    rendered = {}
+
+    def seeded(jobs, cache, executable):  # what Chromium writes: CSS size times the scale
+        jobs = list(jobs)
+        cache.mkdir(parents=True, exist_ok=True)
+        for job in jobs:
+            w, h = (int(v * job.scale) for v in job.viewport)  # truncated: a pixel short
+            rendered[job.transparent] = (job.viewport, job.scale, (w, h))
+            if job.transparent:
+                Image.new("RGBA", (w // 2, h // 8), (0, 0, 0, 255)).save(cache / f"{job.key}.png")
+            else:
+                Image.new("RGB", (w, h), (0, 0, 255)).save(cache / f"{job.key}.png")
+        return real_render(jobs, cache, executable)
+
+    sizes = []
+    real_write = builder.write_video
+
+    def write(clips, out, *, bitrate):
+        sizes.extend(tuple(c.size) for c in clips)
+        return real_write(clips, out, bitrate=bitrate)
+
+    monkeypatch.setattr(builder, "render_all", seeded)
+    monkeypatch.setattr(builder, "write_video", write)
+    with pytest.warns(UserWarning, match="upscales the 1366x768 recording"):
+        out = build(sc)
+    assert rendered[False] == ((1365, 768), 1.40625, (1919, 1080))
+    assert sizes == [(1920, 1080), (1920, 1080)]
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    assert "1920x1080" in info
+
+
+def test_staged_clip_of_another_size_is_a_build_error(tmp_path, monkeypatch, fakes):
+    from annai.compose import FrameSizeError
+
+    def wrong(video, tl, captions, style, look=None, stage=None):
+        raise FrameSizeError((32, 24), stage.geo.page)
+
+    monkeypatch.setattr(builder, "scene_clip", wrong)
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="64x48",
+              output={"size": "64x64"})
+    record(sc, "a")
+    with pytest.raises(BuildError, match=r"^scene a: clip frames are 32x24, scenario viewport is "
+                                         r"64x48\. Re-record it: annai record t\.yaml a$"):
+        build(sc)

@@ -173,3 +173,49 @@ def test_styled_cards_render(tmp_path):
     # 3. html: card shows the page as is.
     c = _card_png(tmp_path, {"html": "page.html"}, "html")
     assert all(abs(c[180, 320] - (0, 255, 0)) <= 3), c[180, 320]
+
+
+def test_vertical_output_letterboxes_the_page(tmp_path, base_url, monkeypatch):
+    """Two recorded scenes into ``output: {size: 720p, aspect: "9:16"}``: a 720x1280 mp4 with
+    the 640x360 page contained (720x404), centred, black above and below, the caption on the
+    bottom bar."""
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
+    path = tmp_path / "v.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360", "output": {"size": "720p", "aspect": "9:16"},
+        "scenes": {
+            "home": {"start": "/index.html", "hold": "1s",
+                     "steps": [{"click": ".button", "caption": "Press the button"}]},
+            "form": {"start": "/form.html", "hold": "1s", "steps": [{"hold": "1s"}]},
+        }}, sort_keys=False))
+    sc = load_scenario(path)
+    for name in ("home", "form"):
+        record_scene(sc, name)
+    with pytest.warns(UserWarning, match=r"output 720x1280 upscales the 640x360 recording; "
+                                         r"set output\.scale: 2"):
+        out = build(sc)
+
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    assert "720x1280" in info
+    tl = load_timeline(timeline_path(sc, "home"))
+    t = (tl.end - tl.start) - 0.8  # the first scene's final hold, before its fade-out
+    proc = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", str(out),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True)
+    frame = np.frombuffer(proc.stdout, np.uint8).reshape(1280, 720, 3)
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path)) / "vertical.png"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep)
+
+    top, bottom = (1280 - 404) // 2, (1280 - 404) // 2 + 404  # 438 and 842
+    assert frame[: top - 4].max() < 24  # black above the page
+    assert frame[bottom + 4: bottom + 150].max() < 24  # black below it, above the caption
+    page = frame[top + 4: bottom - 4]
+    assert np.median(page) > 200  # the white page, centred and full width
+    assert frame[640, 4].min() > 200 and frame[640, 715].min() > 200
+    caption = frame[bottom + 150:]
+    assert (caption.max(axis=2) > 200).any() and (caption.reshape(-1, 3) < 60).all(axis=1).any()

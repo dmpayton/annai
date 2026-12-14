@@ -3,6 +3,7 @@
 import bisect
 import os
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,9 +32,9 @@ from annai.sprites import (
 )
 from annai.timeline import Highlight, Timeline
 
-if TYPE_CHECKING:  # declared by later tasks; StageInputs names them now
+if TYPE_CHECKING:  # stage and overlay import this module
     from annai.overlay import OverlayPlan
-    from annai.stage import Geometry
+    from annai.stage import Geometry, Stage
 
 FPS = 25
 TICK = 0.04  # one frame; pointer samples are this far apart during a glide
@@ -59,7 +60,7 @@ class StageInputs:
     - ``plan``, ``rects``: the scene's overlay plan and camera rects, when the builder already
       computed them, so they are not computed twice.
 
-    Accepted and not read yet: the fields are declared now so the signatures stay put."""
+    ``plan`` and ``rects`` are read when set; ``scene_clip`` computes them otherwise."""
     geo: "Geometry | None" = None
     backgrounds: "tuple[tuple[float, np.ndarray], ...]" = ()
     force_staged: bool = False
@@ -205,9 +206,9 @@ def _caption_layers(captions: list[Span], viewport: tuple[int, int], length: flo
         clip = (clip.with_start(start).with_duration(end - start)
                 .with_position(caption_position(clip.size, viewport, position=look.position,
                                                 margin=look.margin, u=u)))
-        fade = min(caption_fade, (end - start) / 2)
-        if fade > 0:
-            clip = clip.with_effects([vfx.CrossFadeIn(fade), vfx.CrossFadeOut(fade)])
+        seconds = min(caption_fade, (end - start) / 2)
+        if seconds > 0:
+            clip = clip.with_effects([vfx.CrossFadeIn(seconds), vfx.CrossFadeOut(seconds)])
         layers.append(clip)
     return layers
 
@@ -219,14 +220,52 @@ def _relative_cursor(tl: Timeline) -> list[Sample]:
     return points
 
 
+def fade(clip: VideoClip, seconds: float) -> VideoClip:
+    """``clip`` faded in from and out to black over ``seconds`` (0: hard cuts)."""
+    if seconds <= 0:
+        return clip
+    return clip.with_effects([vfx.FadeIn(seconds), vfx.FadeOut(seconds)])
+
+
 def _faded(layers: list[VideoClip], size: tuple[int, int], duration: float,
-           fade: float) -> CompositeVideoClip:
-    """Composite ``layers`` over black, faded in and out over ``fade`` s (0: hard cuts)."""
+           seconds: float) -> VideoClip:
+    """Composite ``layers`` over black, faded in and out over ``seconds`` (0: hard cuts)."""
     # An opaque background colour: the composite gets no mask to compute per frame.
     comp = CompositeVideoClip(layers, size=size, bg_color=(0, 0, 0)).with_duration(duration)
-    if fade <= 0:
-        return comp
-    return comp.with_effects([vfx.FadeIn(fade), vfx.FadeOut(fade)])
+    return fade(comp, seconds)
+
+
+class FrameSizeError(ValueError):
+    """The recording's frames are not the page size the stage expects."""
+
+    def __init__(self, size: tuple[int, int], expected: tuple[int, int]):
+        super().__init__(f"clip frames are {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
+        self.size, self.expected = size, expected
+
+
+def _passthrough(stage: StageInputs | None) -> bool:
+    """The old compositing graph: no stage, or a pass-through geometry not forced through it."""
+    return stage is None or stage.geo is None or (stage.geo.passthrough and not stage.force_staged)
+
+
+def _rgba(png: Path) -> np.ndarray:
+    with Image.open(png) as img:
+        return np.asarray(img.convert("RGBA"), dtype=np.uint8).copy()
+
+
+@cache
+def _black(size: tuple[int, int]) -> np.ndarray:
+    """A black canvas, shared read-only by every stage of that size."""
+    arr = np.zeros((size[1], size[0], 3), np.uint8)
+    arr.flags.writeable = False
+    return arr
+
+
+def _staged(geo: "Geometry", stage: StageInputs, plan: "OverlayPlan",
+            rects: "np.ndarray | None") -> "Stage":
+    from annai.stage import Stage
+    backgrounds = list(stage.backgrounds) or [(0.0, _black(tuple(geo.canvas)))]
+    return Stage(geo, backgrounds, plan, rects)
 
 
 def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style,
@@ -234,14 +273,36 @@ def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style,
     """The recording cut to ``[tl.start, tl.end]`` with ring, captions, ripples, cursor and fades.
 
     ``captions`` holds caption PNG spans relative to ``tl.start`` (see ``caption_spans``).
-    ``look`` is the scene's resolved settings; ``stage`` is not read yet (pass-through).
+    ``look`` is the scene's resolved settings. ``stage`` None or pass-through: the MoviePy
+    graph of before; otherwise one ``Stage`` frame path onto the canvas (spec 8.2).
     """
     source = VideoFileClip(str(video), audio=False)
     try:
-        return _scene_clip(source, video, tl, captions, style, look)
+        if _passthrough(stage):
+            return _scene_clip(source, video, tl, captions, style, look)
+        return _staged_scene(source, video, tl, captions, style, look, stage)
     except BaseException:
         source.close()
         raise
+
+
+def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
+                  style: Style, look: Settings, stage: StageInputs) -> VideoClip:
+    from annai.stage import scene_plan, staged_clip
+    geo = stage.geo
+    end = min(tl.end, source.duration)
+    if end <= tl.start:
+        raise ValueError(f"{video}: timeline start {tl.start} is past the clip end {end}")
+    if tuple(source.size) != tuple(geo.page):
+        raise FrameSizeError(tuple(source.size), geo.page)
+    plan, rects = stage.plan, stage.rects
+    if plan is None:
+        accent = parse_color(safe_accent(style))
+        arrays = [(s, e, _rgba(png)) for s, e, png in captions]
+        plan, rects = scene_plan(tl, None, arrays, look, accent, geo)
+    clip = staged_clip(source, tl, _staged(geo, stage, plan, rects))
+    clip.clips = [source]  # close_clip closes the recording with the clip
+    return fade(clip, look.timing.fade)
 
 
 def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
@@ -315,17 +376,29 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
                stage: StageInputs | None = None, scale: float = 1.0) -> VideoClip:
     """A still (card render or image) shown for ``duration`` with its captions and fades.
 
-    ``frame`` is the frame size in px (the CSS viewport times ``output.scale``); ``scale``
-    is the device scale the caption PNGs were rendered at. ``look`` is the resolved settings;
-    ``stage`` is not read yet (pass-through)."""
+    ``frame`` is the image's size in px (a still: the page, the CSS viewport times
+    ``output.scale``; a card: the canvas); ``scale`` is the device scale the caption PNGs were
+    rendered at. ``look`` is the resolved settings. With a staged ``stage`` the page-size image
+    goes through a ``Stage`` onto the canvas, with its captions and no page overlay."""
     if not isinstance(image, np.ndarray):
         arr = fit_image(Path(image), frame)
     elif image.ndim == 2:
         arr = np.repeat(image[:, :, None], 3, axis=2)
     else:
         arr = image[:, :, :3]
-    base = ImageClip(arr).with_duration(duration)
     t = look.timing
+    if not _passthrough(stage):
+        from annai.overlay import OverlayPlan, caption_stills
+        geo = stage.geo
+        if arr.shape[:2] != (geo.page[1], geo.page[0]):
+            raise FrameSizeError((arr.shape[1], arr.shape[0]), geo.page)
+        arrays = [(s, e, _rgba(png)) for s, e, png in captions]
+        plan = OverlayPlan(length=duration, captions=caption_stills(arrays, look, geo, duration))
+        st = _staged(geo, stage, plan, None)
+        page = np.ascontiguousarray(arr)
+        return fade(VideoClip(frame_function=lambda time: st.frame(page, time), duration=duration),
+                    t.fade)
+    base = ImageClip(arr).with_duration(duration)
     return _faded([base, *_caption_layers(captions, frame, duration, t.caption_fade, look.caption,
                                           u=scale)],
                   frame, duration, t.fade)

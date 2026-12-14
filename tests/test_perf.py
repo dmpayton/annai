@@ -143,3 +143,30 @@ def test_spotlight_gate():
     ms = median_ms(lambda: apply_spotlight(frame, (900, 500, 700, 300), 0.55, 16, SPOT_RADIUS,
                                                     out_buf=buf))
     assert ms <= 8.0, f"spotlight median {ms:.2f} ms per 2560x1440 frame"
+
+
+def test_stage_frame_gate():
+    """A 2560x1440 page into a 1920x1080 canvas with the spotlight, three sprites (ring, ripple,
+    cursor) and a caption: the staged per-frame cost."""
+    from annai.compose import scaled
+    from annai.settings import resolve
+    from annai.stage import Stage, layout, scene_plan
+
+    look = resolve({"output": {"scale": 2, "size": "1080p"},
+                    "style.highlight": {"spotlight": True}})
+    geo = layout(look, (1280, 720), 2)
+    assert geo.page == (2560, 1440) and geo.canvas == (1920, 1080) and not geo.passthrough
+    tl = Timeline(viewport=(1280, 720), start=0.0, end=4.0, steps=[], captions=[], scale=2,
+                  cursor=[(round(0.04 * i, 3), 300.0 + 4 * i, 200.0 + 2 * i) for i in range(60)],
+                  clicks=[(1.0, 500.0, 300.0)],
+                  highlights=[Highlight(boxes=[(0.5, 450.0, 250.0, 300.0, 120.0)], until=3.5)])
+    caption = np.zeros((150, 1400, 4), np.uint8)
+    caption[24:-24, 24:-24] = (20, 16, 24, 220)
+    plan, rects = scene_plan(tl, None, [(0.0, 4.0, caption)], look, (37, 99, 235), geo)
+    t = 1.05
+    assert len(plan.page_blits(t)) == 3 and plan.spot(t) and plan.caption_blits(t)
+    stage = Stage(geo, [(0.0, np.zeros((1080, 1920, 3), np.uint8))], plan, rects)
+    rng = np.random.default_rng(0)
+    page = rng.integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
+    ms = median_ms(lambda: stage.frame(page, t))
+    assert ms <= 25.0, f"Stage.frame median {ms:.2f} ms (2560x1440 -> 1920x1080)"

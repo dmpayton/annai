@@ -5,16 +5,23 @@ import re
 import warnings
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
+
 from annai.browser import executable
 from annai.cache import (
     clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
 )
-from annai.compose import caption_spans, close_clip, fit_image, image_clip, scene_clip, write_video
+from annai.compose import (
+    FrameSizeError, StageInputs, caption_spans, close_clip, fit_image, image_clip, scene_clip,
+    write_video,
+)
 from annai.models import Card, Scenario, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
 )
 from annai.settings import effective_settings
+from annai.stage import full_canvas, layout, upscale_warning
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -57,6 +64,16 @@ def _prune_renders(cache: Path, used: set[Path]) -> None:
             png.unlink(missing_ok=True)
 
 
+def _exact(png: Path, size: tuple[int, int]) -> Path | np.ndarray:
+    """A rendered card at exactly ``size``: the PNG itself when it already is (as with
+    defaults), else resized (a fractional UI scale can leave Chromium's PNG a pixel off)."""
+    with Image.open(png) as img:
+        if img.size == size:
+            return png
+        rgb = img.convert("RGB").resize(size, Image.LANCZOS)
+    return np.asarray(rgb, dtype=np.uint8).copy()
+
+
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
@@ -78,26 +95,37 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     blur = (*sc.site.blur, *sc.blur)
     # output.scale: recordings and renders are at device scale ``scale``, so every clip's
     # frames are ``frame`` px. With scale 1 the jobs, keys and sizes are what they always were.
-    scale = effective_settings(sc).output.scale
-    frame = (viewport[0] * scale, viewport[1] * scale)
+    video_look = effective_settings(sc)
+    scale = video_look.output.scale
+    frame = (viewport[0] * scale, viewport[1] * scale)  # the page: every recording's frame size
+    # The canvas (output.size / aspect) and where the page sits on it, video-wide. Cards and
+    # captions are canvas-space: they render at the canvas CSS size with device scale u.
+    geo = layout(video_look, viewport, scale)
+    u = geo.u
+    canvas_css = (round(geo.canvas[0] / u), round(geo.canvas[1] / u))
+    page_stage = StageInputs(geo=geo)
+    card_stage = StageInputs(geo=full_canvas(geo))
+    upscaled = upscale_warning(geo, scale)
+    if upscaled:
+        warnings.warn(upscaled, stacklevel=2)
     jobs: dict[tuple, RenderJob] = {}
 
     def caption_job(html: str) -> RenderJob:
         """One job per distinct page: the HTML already holds the text and the scene's look."""
-        return jobs.setdefault(("caption", html, viewport, scale), RenderJob(
-            html=html, file=None, viewport=viewport, element="#wrap", transparent=True,
-            scale=scale))
+        return jobs.setdefault(("caption", html, canvas_css, u), RenderJob(
+            html=html, file=None, viewport=canvas_css, element="#wrap", transparent=True,
+            scale=u))
 
     def card_job(card: Card) -> RenderJob:
         if card.html is not None:
             # Rendered as is, like an HTML still (but no blur). The cache key hashes this
             # file's path and bytes only: assets it loads by relative URL are not tracked.
-            return RenderJob(html=None, file=card.html, viewport=viewport, element=None,
-                             transparent=False, scale=scale)
+            return RenderJob(html=None, file=card.html, viewport=canvas_css, element=None,
+                             transparent=False, scale=u)
         # The HTML embeds every input (accent, colours, font, background image and logo as
         # data URIs, the template's text), so RenderJob.key changes whenever the card would.
-        return RenderJob(html=render_card(card, card_look(sc, card), viewport), file=None,
-                         viewport=viewport, element=None, transparent=False, scale=scale)
+        return RenderJob(html=render_card(card, card_look(sc, card), canvas_css), file=None,
+                         viewport=canvas_css, element=None, transparent=False, scale=u)
 
     def still_job(still: Path) -> RenderJob | None:
         suffix = still.suffix.lower()
@@ -132,7 +160,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     resized.append((name, tl.viewport))
                 elif tl.scale != scale:
                     rescaled.append((name, tl.scale))
-                spans = [(start, end, caption_html(text, style, viewport, looks[name].caption))
+                spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption))
                          for start, end, text in caption_spans(tl, sc.scenes[name])]
                 for _, _, page in spans:
                     caption_job(page)
@@ -143,7 +171,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 job = still_job(scene.still)
                 if job is not None:
                     jobs[("still", name)] = job
-                page = (caption_html(scene.caption, style, viewport, looks[name].caption)
+                page = (caption_html(scene.caption, style, canvas_css, looks[name].caption)
                         if scene.caption else None)
                 if page is not None:
                     caption_job(page)
@@ -167,23 +195,33 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for name, kind, data in plans:
             if kind == "card":
                 job, hold = data
-                clips.append(image_clip(pngs[job], hold, [], frame, looks[name], scale=scale))
+                clips.append(image_clip(_exact(pngs[job], geo.canvas), hold, [], geo.canvas,
+                                        looks[name], card_stage, scale=u))
             elif kind == "video":
                 tl, spans = data
                 captions = [(s, e, pngs[caption_job(page)]) for s, e, page in spans]
-                clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name])
-                clips.append(clip)
-                if tuple(clip.size) != frame:
+
+                def wrong_size(got) -> BuildError:
                     expected = (f"scenario viewport is {_size(viewport)}" if scale == 1 else
                                 f"expected {_size(frame)} (viewport {_size(viewport)} at scale {scale})")
-                    raise BuildError(
-                        f"scene {name}: clip frames are {_size(clip.size)}, {expected}. "
+                    return BuildError(
+                        f"scene {name}: clip frames are {_size(got)}, {expected}. "
                         f"Re-record it: annai record {sc.path.name} {name}")
+
+                try:
+                    clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name],
+                                      page_stage)
+                except FrameSizeError as e:  # staged: checked against the page before drawing
+                    raise wrong_size(e.size) from None
+                clips.append(clip)
+                if tuple(clip.size) != geo.canvas:  # pass-through: the canvas is the page
+                    raise wrong_size(clip.size)
             else:
                 scene, hold, job, page = data
                 captions = [(0.0, hold, pngs[caption_job(page)])] if page is not None else []
                 image = pngs[job] if job is not None else fit_image(scene.still, frame)
-                clips.append(image_clip(image, hold, captions, frame, looks[name], scale=scale))
+                clips.append(image_clip(image, hold, captions, frame, looks[name], page_stage,
+                                        scale=u))
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")

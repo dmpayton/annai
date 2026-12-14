@@ -720,3 +720,128 @@ def test_scale_two_caption_sits_at_the_bottom_of_the_2x_frame(grey_mp4_2x, tmp_p
         assert is_grey(f[60, 64])
     finally:
         compose.close_clip(clip)
+
+
+# --- staged path ---------------------------------------------------------------------------
+
+VP_EQ = (160, 120)
+
+
+@pytest.fixture(scope="module")
+def pattern_mp4(tmp_path_factory):
+    """A 160x120 clip with texture and motion, near-lossless."""
+    from moviepy import VideoClip
+
+    yy, xx = np.mgrid[0:VP_EQ[1], 0:VP_EQ[0]]
+
+    def frame(t):
+        r = (xx * 1.5 + t * 40) % 256
+        g = (yy * 2.0) % 256
+        b = ((xx + yy) * 0.8 + 60) % 256
+        return np.stack([r, g, b], axis=2).astype(np.uint8)
+
+    path = tmp_path_factory.mktemp("staged") / "pattern.mp4"
+    VideoClip(frame_function=frame, duration=2.0).write_videofile(
+        str(path), fps=25, codec="libx264", audio=False, logger=None,
+        ffmpeg_params=["-pix_fmt", "yuv444p", "-crf", "0"])
+    return path
+
+
+def caption_rgba(path):
+    img = Image.new("RGBA", (100, 40), (0, 0, 0, 0))
+    img.paste((20, 16, 24, 220), (24, 10, 76, 30))
+    img.paste((255, 255, 255, 255), (30, 18, 70, 21))
+    img.save(path)
+    return path
+
+
+def equivalence_timeline():
+    # The cursor stays in the top half; the caption sits at the bottom (D10 stacking differs).
+    cursor = [(round(0.1 + 0.04 * i, 3), 10.0 + 3.0 * i, 6.0 + 0.6 * i) for i in range(35)]
+    return tl(viewport=VP_EQ, start=0.0, end=2.0, cursor=cursor, clicks=[(0.7, 70.0, 20.0)],
+              highlights=[Highlight(boxes=[(0.3, 60.0, 30.0, 40.0, 20.0),
+                                           (1.0, 64.0, 32.0, 40.0, 20.0)], until=1.8)])
+
+
+def test_staged_identity_matches_pass_through(pattern_mp4, tmp_path):
+    from annai.settings import HighlightLook
+    from annai.stage import layout
+
+    look = Settings(highlight=HighlightLook(spotlight=True))
+    caps = [(0.1, 1.9, caption_rgba(tmp_path / "cap.png"))]
+    geo = layout(look, VP_EQ, 1)
+    assert geo.passthrough
+    plain = scene_clip(pattern_mp4, equivalence_timeline(), caps, Style(), look)
+    staged = scene_clip(pattern_mp4, equivalence_timeline(), caps, Style(), look,
+                        compose.StageInputs(geo=geo, force_staged=True))
+    try:
+        assert isinstance(plain, compose.CompositeVideoClip)
+        assert not isinstance(staged, compose.CompositeVideoClip)  # one numpy frame path
+        assert tuple(staged.size) == tuple(plain.size) == VP_EQ
+        assert staged.duration == pytest.approx(plain.duration)
+        for t in (0.2, 0.8, 1.6):
+            a = plain.get_frame(t).astype(int)
+            b = staged.get_frame(t).astype(int)
+            mae = np.abs(a - b).mean()
+            assert mae <= 1, (t, mae)
+            assert np.abs(a - b).max() <= 3, (t, np.abs(a - b).max())
+    finally:
+        compose.close_clip(plain)
+        compose.close_clip(staged)
+
+
+def test_pass_through_when_geo_is_pass_through(grey_mp4):
+    from annai.stage import layout
+    from annai.settings import DEFAULT_SETTINGS
+    clip = scene_clip(grey_mp4, tl(), [], Style(), DEFAULT_SETTINGS,
+                      compose.StageInputs(geo=layout(DEFAULT_SETTINGS, VP, 1)))
+    try:
+        assert isinstance(clip, compose.CompositeVideoClip)  # the old graph
+        assert tuple(clip.size) == VP
+    finally:
+        compose.close_clip(clip)
+
+
+def test_staged_scene_in_a_wider_canvas(grey_mp4):
+    from annai.settings import resolve
+    from annai.stage import layout
+    look = resolve({"output": {"size": "128x48"}})
+    geo = layout(look, VP, 1)
+    clip = scene_clip(grey_mp4, tl(), [], Style(), look, compose.StageInputs(geo=geo))
+    try:
+        assert tuple(clip.size) == (128, 48)
+        f = clip.get_frame(1.0)
+        assert f[24, 5].max() < 5 and f[24, 122].max() < 5  # pillars
+        assert is_grey(f[24, 64])
+        assert clip.get_frame(0).max() < 10  # faded in from black
+    finally:
+        compose.close_clip(clip)
+
+
+def test_staged_scene_rejects_frames_of_another_size(grey_mp4):
+    from annai.settings import resolve
+    from annai.stage import layout
+    look = resolve({"output": {"size": "256x96"}})
+    geo = layout(look, (128, 96), 1)  # the clip is 64x48
+    with pytest.raises(compose.FrameSizeError) as err:
+        scene_clip(grey_mp4, tl(viewport=(128, 96)), [], Style(), look, compose.StageInputs(geo=geo))
+    assert err.value.size == VP
+
+
+def test_staged_still_in_a_square_canvas(red_png):
+    from annai.settings import resolve
+    from annai.stage import layout
+    look = resolve({"output": {"size": "64x64"}})
+    geo = layout(look, VP, 1)
+    page = np.full((VP[1], VP[0], 3), 200, np.uint8)
+    clip = image_clip(page, 2.0, [(0.0, 2.0, red_png)], VP, look, compose.StageInputs(geo=geo))
+    try:
+        assert tuple(clip.size) == (64, 64)
+        f = clip.get_frame(1.0)
+        assert f[2, 32].max() < 5  # the bar above the page
+        assert is_grey(f[20, 5], tol=80) and f[20, 5, 0] == f[20, 5, 1]
+        x, y = caption_position((40, 40), (64, 64))
+        r, g, b = (int(v) for v in f[min(y + 20, 63), x + 20])
+        assert r > 200 and g < 40 and b < 40  # the caption on the canvas
+    finally:
+        compose.close_clip(clip)

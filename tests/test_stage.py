@@ -86,3 +86,101 @@ def test_not_passthrough_when_the_canvas_differs():
 def test_ui_scale():
     assert layout(at(size="1080p"), (1366, 768), 1).u == 1.40625
     assert layout(at(size="1080p"), VP, 1).u == 1.5
+
+
+# --- Stage: the staged frame path ------------------------------------------------------------
+
+import numpy as np  # noqa: E402
+
+from annai.overlay import OverlayPlan, plan_overlay  # noqa: E402
+from annai.stage import Stage, scene_plan  # noqa: E402
+from annai.settings import CaptionLook, Settings  # noqa: E402
+from annai.timeline import Highlight, Timeline  # noqa: E402
+
+
+def red_page(size=VP):
+    return np.broadcast_to(np.array((255, 0, 0), np.uint8), (size[1], size[0], 3)).copy()
+
+
+def black(geo):
+    return np.zeros((geo.canvas[1], geo.canvas[0], 3), np.uint8)
+
+
+def test_stage_letterboxes_a_red_page_in_a_square_canvas():
+    geo = layout(at(size="720p", aspect="1:1"), VP, 1)
+    x, y, w, h = geo.content
+    assert (x, w) == (0, 720) and h == 404 and y == (720 - 404) // 2  # 405 rounds to even
+    out = Stage(geo, [(0.0, black(geo))], OverlayPlan()).frame(red_page(), 0.5)
+    assert out.shape == (720, 720, 3)
+    assert not out[: y - 1].any() and not out[y + h + 1:].any()  # black bars
+    inner = out[y + 2: y + h - 2, 2: w - 2].reshape(-1, 3)
+    assert (inner == (255, 0, 0)).all()
+
+
+def test_stage_pillarboxes_and_uses_the_background():
+    geo = layout(at(size="1920x720"), VP, 1)
+    blue = black(geo)
+    blue[..., 2] = 200
+    out = Stage(geo, [(0.0, blue)], OverlayPlan()).frame(red_page(), 0.0)
+    assert tuple(out[360, 100]) == (0, 0, 200) and tuple(out[360, 1800]) == (0, 0, 200)
+    assert tuple(out[360, 960]) == (255, 0, 0)
+
+
+def test_stage_picks_the_background_by_time():
+    geo = layout(at(size="1920x720"), VP, 1)
+    one, two = black(geo), black(geo)
+    two[..., 1] = 90
+    stage = Stage(geo, [(0.0, one), (1.0, two)], OverlayPlan())
+    assert tuple(stage.frame(red_page(), 0.5)[10, 10]) == (0, 0, 0)
+    assert tuple(stage.frame(red_page(), 1.0)[10, 10]) == (0, 90, 0)
+    assert tuple(stage.frame(red_page(), 3.0)[10, 10]) == (0, 90, 0)
+
+
+def test_stage_asserts_background_size():
+    geo = layout(at(size="1920x720"), VP, 1)
+    with pytest.raises(AssertionError):
+        Stage(geo, [(0.0, np.zeros((720, 1280, 3), np.uint8))], OverlayPlan())
+
+
+def test_stage_draws_the_caption_at_the_canvas_bottom():
+    geo = layout(at(size="720p", aspect="9:16"), VP, 1)
+    cap = np.zeros((40, 200, 4), np.uint8)
+    cap[...] = (0, 255, 0, 255)
+    look = Settings(caption=CaptionLook(margin=10))
+    tl = Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[], cursor=[], clicks=[],
+                  highlights=[])
+    plan, rects = scene_plan(tl, None, [(0.0, 2.0, cap)], look, (0, 0, 255), geo)
+    assert rects is None
+    out = Stage(geo, [(0.0, black(geo))], plan).frame(red_page(), 1.0)
+    W, H = geo.canvas
+    bottom = H - round(10 * geo.u) + round(24 * geo.u)  # the PNG's bottom edge
+    assert tuple(out[bottom - 20, W // 2]) == (0, 255, 0)
+    page_bottom = geo.content[1] + geo.content[3]
+    assert bottom - 40 > page_bottom  # below the page, on the bar
+
+
+def test_scene_plan_is_deterministic():
+    geo = layout(at(size="1080p"), VP, 1)
+    tl = Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[],
+                  cursor=[(0.1, 20.0, 10.0)], clicks=[(0.5, 20.0, 10.0)],
+                  highlights=[Highlight(boxes=[(0.2, 50.0, 50.0, 40.0, 20.0)], until=1.0)])
+    a, _ = scene_plan(tl, None, [], DEFAULT_SETTINGS, (1, 2, 3), geo)
+    b, _ = scene_plan(tl, None, [], DEFAULT_SETTINGS, (1, 2, 3), geo)
+    for t in (0.3, 0.55, 1.2):
+        assert [(x.x, x.y) for x in a.page_blits(t)] == [(x.x, x.y) for x in b.page_blits(t)]
+
+
+def test_resize_into_matches_one_resize():
+    from PIL import Image
+
+    from annai.spotlight import _raw_bytes
+    from annai.stage import resize_into
+    rng = np.random.default_rng(1)
+    page = rng.integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    img = Image.fromarray(page)
+    for size, box in [((960, 540), (0.0, 0.0, 1280.0, 720.0)), ((1080, 608), (0.0, 0.0, 1280.0, 720.0)),
+                      ((500, 300), (100.5, 50.25, 900.0, 530.0)), ((40, 30), (0.0, 0.0, 1280.0, 720.0))]:
+        dst = np.empty((size[1], size[0], 3), np.uint8)
+        resize_into(img, box, dst, _raw_bytes)
+        ref = np.asarray(img.resize(size, Image.BILINEAR, box=box)).astype(int)
+        assert np.abs(dst.astype(int) - ref).max() <= 1  # weights from a shifted origin
