@@ -226,6 +226,8 @@ def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
         if any(isinstance(a, bool) or not isinstance(a, (str, int, float)) for a in value):
             raise _fail(dotted, "must be a list of strings")
         args = tuple(str(a) for a in value)
+        if not all(args):
+            raise _fail(dotted, "must be a list of non-empty strings")
         found = [name for a in args for name in _PLACEHOLDER.findall(a)]
         for name in found:
             if name not in placeholders:
@@ -326,6 +328,9 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "voice_volume": Key(number(0, 2), 1.0, "compose"),
         # The voice of scenes and cards that set none: speak their captions, or silence.
         "voice": Key(voice_mode(), False, "compose"),
+        # The TTS command, an argv run without a shell: {out} the wav to write, {text} the
+        # text (else on stdin). Hashed by argv only: the engine and its model are not (D22).
+        "tts": Key(argv(("out", "text"), ("out",)), None, "compose"),
     },
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
@@ -542,6 +547,7 @@ class AudioLook:
     duck: float = 0.35
     voice_volume: float = 1.0
     voice: Literal["captions", False] = False
+    tts: tuple[str, ...] | None = None
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set

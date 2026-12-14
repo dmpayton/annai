@@ -45,6 +45,11 @@ def clip_dir(sc: Scenario) -> Path:
     return sc.root / "clips" / sc.name
 
 
+def voice_dir(sc: Scenario) -> Path:
+    """Where spoken captions are cached: ``<sha256(argv, text)>.wav`` (spec 9.2)."""
+    return clip_dir(sc) / "voice"
+
+
 def clip_path(sc: Scenario, scene: str) -> Path:
     return clip_dir(sc) / f"{scene}.webm"
 

@@ -1,7 +1,9 @@
 import json
 import re
 import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import imageio_ffmpeg
 import numpy as np
@@ -15,7 +17,7 @@ from annai.builder import BuildError, build, parse_size, video_bitrate
 from annai.cache import (
     clip_path, compose_fingerprint, manifest_path, read_manifest, read_sidecar, record_fingerprint,
     sidecar_path,
-    status, timeline_path, write_sidecar,
+    status, timeline_path, voice_dir, write_sidecar,
 )
 from annai.models import load_scenario
 from annai.settings import DEFAULT_SETTINGS
@@ -1328,3 +1330,199 @@ def test_build_with_voice_and_music_end_to_end_closes_every_audio_file(tmp_path,
     # 0.4 fade + 1.5 voice + 0.3 > 1.0 - 0.9 tail: frozen to 0.4 + 1.5 + 0.3 + 0.9
     assert float(sec) == pytest.approx(3.1, abs=0.1)
     assert status(sc) == {"a": "ok"}
+
+
+# --- caption narration (TTS) --------------------------------------------------------------------
+
+FAKE_TTS = str(Path(__file__).parent / "fixtures" / "tts" / "fake_tts.py")
+TTS = [sys.executable, FAKE_TTS, "--out", "{out}"]
+SPOKEN = 0.5  # s, every fake_tts clip
+
+
+@pytest.fixture
+def tts_log(tmp_path, monkeypatch):
+    log = tmp_path / "tts.log"
+    monkeypatch.setenv("FAKE_TTS_LOG", str(log))
+    monkeypatch.delenv("FAKE_TTS_MODE", raising=False)
+
+    def calls():
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return calls
+
+
+@pytest.fixture
+def narrated(voiced, monkeypatch, tts_log):
+    """``voiced`` with the real voice lengths (the fake TTS writes real wavs)."""
+    from annai.audio import voice_duration
+    monkeypatch.setattr(builder, "voice_duration", voice_duration)
+    return voiced
+
+
+def captioned(tmp_path, times, *, tail=0.9, end=4.0, scene_extra=None, **extra):
+    """Scene ``a``: a go step, then one caption step per time in ``times`` (texts C1, C2...)."""
+    steps = [{"go": "/a"}, *({"caption": f"C{i}"} for i in range(1, len(times) + 1))]
+    sc = make(tmp_path, {"a": {"steps": steps, **(scene_extra or {})}},
+              audio={"tts": TTS, **extra.pop("audio", {})}, **extra)
+    record(sc, "a")
+    timeline_with(sc, "a", end, tail=tail,
+                  steps=[(1, 0.0), *((i, t) for i, t in enumerate(times, start=2))])
+    return sc
+
+
+def test_build_speaks_each_caption_after_the_fade(tmp_path, narrated, tts_log):
+    sc = captioned(tmp_path, [0.0, 1.5], scene_extra={"voice": "captions"},
+                   audio={"voice_volume": 0.7})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build(sc)
+    assert [c["text"] for c in tts_log()] == ["C1", "C2"]
+    assert narrated["freezes"] == {"a": []}
+    [(w1, s1, v1), (w2, s2, v2)] = narrated["tracks"]
+    assert (s1, s2) == (pytest.approx(0.4), pytest.approx(1.5))  # max(caption start, fade)
+    assert v1 == v2 == 0.7 and w1 != w2
+    assert narrated["spans"] == [[(pytest.approx(0.4), pytest.approx(0.9)),
+                                  (pytest.approx(1.5), pytest.approx(2.0))]]
+    voice = voice_dir(sc)
+    assert sorted(p.name for p in voice.iterdir()) == sorted([w1, w2])
+
+
+def test_build_speaks_a_repeated_caption_once_and_places_voices_unmapped(tmp_path, narrated,
+                                                                          tts_log):
+    # C1 at 0.2 and 0.3 overrun the next caption: freezes, and the starts come back already
+    # mapped (each waits for the previous speech plus the gap).
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}, {"caption": "Same"}, {"caption": "Same"}],
+                               "voice": "captions"}},
+              audio={"tts": TTS})
+    record(sc, "a")
+    timeline_with(sc, "a", 4.0, tail=0.9, steps=[(1, 0.0), (2, 0.2), (3, 2.0)])
+    build(sc)
+    assert len(tts_log()) == 1  # the same text is spoken once
+    starts = [s for _, s, _ in narrated["tracks"]]
+    assert starts == [pytest.approx(0.4), pytest.approx(2.0)]
+
+
+def test_build_caption_voices_follow_the_scenes_before(tmp_path, narrated, stills):
+    sc = make(tmp_path, {"s": {"still": "s.png"},  # scenes play in name order: s, then v
+                         "v": {"steps": [{"go": "/v"}, {"caption": "C1"}]}},
+              audio={"tts": TTS, "voice": "captions"})
+    record(sc, "v")
+    timeline_with(sc, "v", 4.0, tail=0.9, steps=[(1, 0.0), (2, 1.0)])
+    build(sc)
+    # the silent still (no caption: nothing to say) lasts 3 s; C1 at 3 + 1.0
+    assert [s for _, s, _ in narrated["tracks"]] == [pytest.approx(4.0)]
+
+
+def test_build_caption_overrun_freezes_and_warns_with_the_step(tmp_path, narrated):
+    sc = captioned(tmp_path, [1.0, 1.1, 1.2], scene_extra={"voice": "captions"})
+    with pytest.warns(UserWarning) as got:
+        build(sc)
+    freezes = narrated["freezes"]["a"]
+    assert len(freezes) == 2 and sum(m for _, m in freezes) > 1.0
+    texts = [str(w.message) for w in got]
+    assert any(t.startswith("scene 'a', step 2: voice overruns by ") for t in texts), texts
+    assert any(t.startswith("scene 'a', step 3: voice overruns by ") for t in texts), texts
+    starts = [s for _, s, _ in narrated["tracks"]]
+    assert starts == sorted(starts) and starts[1] >= starts[0] + SPOKEN + 0.25 - 1e-9
+
+
+def test_build_still_caption_is_spoken_and_holds_longer(tmp_path, narrated, stills, tts_log):
+    sc = make(tmp_path, {"s": {"still": "s.png", "caption": "A still", "hold": "0.5s"}},
+              audio={"tts": TTS, "voice": "captions"}, intro={"card": "Hi"})
+    build(sc)
+    assert [c["text"] for c in tts_log()] == ["A still"]  # the card has no caption: silent
+    card, still = stills["image"]
+    assert still[1] == pytest.approx(0.4 + SPOKEN + 0.3 + 0.4)
+    assert [s for _, s, _ in narrated["tracks"]] == [pytest.approx(card[1] + 0.4)]
+
+
+def test_build_voice_false_scene_runs_no_tts(tmp_path, narrated, tts_log):
+    sc = captioned(tmp_path, [0.0], scene_extra={"voice": False}, audio={"voice": "captions"})
+    build(sc)
+    assert tts_log() == [] and narrated["tracks"] == []
+
+
+def test_build_rebuild_runs_no_tts_and_prunes_unused_wavs(tmp_path, narrated, tts_log):
+    sc = captioned(tmp_path, [0.0, 1.5], scene_extra={"voice": "captions"})
+    voice_dir(sc).mkdir(parents=True)
+    (voice_dir(sc) / ("0" * 64 + ".wav")).write_bytes(b"old")
+    (voice_dir(sc) / ".dead.part.wav").write_bytes(b"part")
+    build(sc)
+    kept = sorted(p.name for p in voice_dir(sc).iterdir())
+    assert len(kept) == 2 and "0" * 64 + ".wav" not in kept and ".dead.part.wav" not in kept
+    build(sc)
+    assert len(tts_log()) == 2  # the second build ran no TTS
+    assert sorted(p.name for p in voice_dir(sc).iterdir()) == kept
+
+
+def test_build_failure_prunes_no_wavs(tmp_path, narrated, monkeypatch):
+    sc = captioned(tmp_path, [0.0], scene_extra={"voice": "captions"})
+    voice_dir(sc).mkdir(parents=True)
+    (voice_dir(sc) / "keep.wav").write_bytes(b"x")
+    monkeypatch.setattr(builder, "write_manifest", lambda *a, **k: 1 / 0)
+    with pytest.raises(BuildError):
+        build(sc)
+    assert (voice_dir(sc) / "keep.wav").exists()
+
+
+def test_build_tts_failure_is_a_build_error_with_the_stderr_tail(tmp_path, narrated,
+                                                                  monkeypatch):
+    monkeypatch.setenv("FAKE_TTS_MODE", "fail")
+    sc = captioned(tmp_path, [0.0], scene_extra={"voice": "captions"})
+    with pytest.raises(BuildError) as err:
+        build(sc)
+    msg = str(err.value)
+    assert msg.startswith("tts failed for 'C1': exit 3:") and "engine line 7" in msg
+
+
+def test_build_tts_timeout_is_a_build_error(tmp_path, narrated, monkeypatch):
+    import annai.audio as audio_mod
+    monkeypatch.setattr(audio_mod, "TTS_TIMEOUT", 1)
+    monkeypatch.setenv("FAKE_TTS_MODE", "sleep")
+    sc = captioned(tmp_path, [0.0], scene_extra={"voice": "captions"})
+    with pytest.raises(BuildError, match=r"tts failed for 'C1': timed out after 1 s"):
+        build(sc)
+
+
+def audio_onsets(path, level=0.05):
+    """Times (s) where the mp4's audio goes from silence to sound (48 kHz mono decode)."""
+    raw = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+         "-ar", "48000", "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    loud = np.abs(np.frombuffer(raw, "<f4")) > level
+    # sound within 10 ms counts as one run
+    idx = np.flatnonzero(loud)
+    starts = idx[np.concatenate(([True], np.diff(idx) > 480))]
+    return [float(i) / 48000 for i in starts]
+
+
+def test_build_narrated_end_to_end(tmp_path, monkeypatch, tts_log):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}, {"caption": "Hello"},
+                                         {"caption": "World"}], "voice": "captions"}},
+              viewport="64x48", audio={"tts": TTS})
+    grey_webm(clip_path(sc, "a"), duration=3.0)
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    timeline_with(sc, "a", 3.0, tail=0.5, steps=[(1, 0.0), (2, 0.0), (3, 1.5)])
+    render_dir(sc).mkdir(parents=True)
+    for text in ("Hello", "World"):  # cached captions: no Chromium
+        job = RenderJob(caption_html(text, sc.site.style, VP), None, VP, "#wrap", True)
+        Image.new("RGBA", (VP[0], 20), (0, 0, 0, 255)).save(render_dir(sc) / f"{job.key}.png")
+    monkeypatch.setattr(render, "sync_playwright", lambda: (_ for _ in ()).throw(AssertionError))
+    placed = []
+    real_track = builder.voice_track
+
+    def track(path, start, volume):
+        placed.append(start)
+        return real_track(path, start, volume)
+
+    monkeypatch.setattr(builder, "voice_track", track)
+    out = build(sc)
+    info = probe(out)
+    assert re.search(r"Audio: aac.*48000 Hz", info), info
+    assert placed == [pytest.approx(0.4), pytest.approx(1.5)]
+    onsets = audio_onsets(out)
+    assert len(onsets) == 2
+    for heard, want in zip(onsets, placed):
+        assert heard == pytest.approx(want, abs=1 / 25)  # within one frame
+    assert status(sc) == {"a": "ok"}
+    build(sc)  # unchanged: no TTS, no Chromium
+    assert len(tts_log()) == 2

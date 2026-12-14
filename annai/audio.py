@@ -4,7 +4,12 @@ and voiceovers, with the picture freezes that keep them in sync (spec 9.3).
 Everything here is vectorised over the audio sample times MoviePy asks for (a scalar ``t``
 or an array of them); no per-sample Python."""
 
+import hashlib
+import json
 import math
+import os
+import re
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -24,6 +29,7 @@ END_FADE = 0.05  # s, the fade at the end of music played once that ends before 
 VOICE_PAD = 0.3  # s, after a voice ends before the scene's tail (a file voice, or on a still)
 CAPTION_GAP = 0.25  # s, between a spoken caption and the next caption
 WARN_FREEZE = 1.0  # s, a scene whose freezes total more than this warns
+TTS_TIMEOUT = 120  # s, per TTS call
 
 # (source time, extra seconds): the frame at ``source time`` is held ``extra`` seconds longer.
 Freeze = tuple[float, float]
@@ -104,6 +110,16 @@ def mix(tracks: list[AudioClip], duration: float | None = None) -> AudioClip | N
     return out.with_duration(duration) if duration is not None else out
 
 
+def _close_file(clip: AudioFileClip) -> None:
+    """Close an ``AudioFileClip``. MoviePy leaves ffmpeg's pipes open when ffmpeg has already
+    exited (a short file decoded at once, such as a spoken caption): close them too."""
+    proc = getattr(getattr(clip, "reader", None), "proc", None)
+    clip.close()
+    for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if pipe is not None:
+            pipe.close()
+
+
 def close_audio(clip: AudioClip | None) -> None:
     """Close the files behind a track from ``music_track`` or ``mix``."""
     if clip is None:
@@ -112,7 +128,7 @@ def close_audio(clip: AudioClip | None) -> None:
         close_audio(child)
     source = getattr(clip, "_annai_source", None)
     if source is not None:
-        source.close()
+        _close_file(source)
     clip.close()
 
 
@@ -124,7 +140,7 @@ def voice_duration(path: Path) -> float:
     try:
         return float(clip.duration)
     finally:
-        clip.close()
+        _close_file(clip)
 
 
 def voice_track(path: Path, start: float, volume: float) -> AudioClip:
@@ -283,3 +299,66 @@ def overrun_warning(scene: str, step: int, seconds: float, existing_hold: float 
     hold = _tenths_up(over + (existing_hold or 0.0))
     return (f"scene {scene!r}, step {step}: voice overruns by {over:g} s (frozen picture); "
             f"add 'hold: {hold:g}s' to step {step} for a live picture (needs a re-record)")
+
+
+# --- TTS --------------------------------------------------------------------------------------
+
+class TTSError(Exception):
+    """The TTS command failed, timed out or wrote nothing (the builder makes it a BuildError)."""
+
+
+_TTS_PLACEHOLDER = re.compile(r"\{(out|text)\}")
+_WAV_HEADER = 44  # bytes: a wav no larger holds no audio
+
+
+def tts_key(argv: list[str], text: str) -> str:
+    """The cache name of ``text`` spoken by ``argv``: sha256 of the JSON pair. The engine and
+    its model are not part of it (decision D22): delete the voice cache after upgrading them."""
+    return hashlib.sha256(json.dumps([list(argv), text]).encode()).hexdigest()
+
+
+def expand(arg: str, out: str, text: str) -> str:
+    """One argument with ``{out}`` and ``{text}`` replaced in one pass, so a path or text that
+    itself contains ``{text}`` is never substituted again."""
+    return _TTS_PLACEHOLDER.sub(lambda m: out if m.group(1) == "out" else text, arg)
+
+
+def _tail(stderr: str | bytes | None, lines: int = 5) -> str:
+    """``": "`` and the last ``lines`` lines of a command's stderr, or nothing when it is empty."""
+    if isinstance(stderr, bytes):  # TimeoutExpired may carry bytes even with text=True
+        stderr = stderr.decode(errors="replace")
+    tail = "\n".join((stderr or "").strip().splitlines()[-lines:])
+    return f": {tail}" if tail else ""
+
+
+def speak(argv: list[str], text: str, cache: Path) -> Path:
+    """``text`` spoken to ``cache/<tts_key>.wav`` by the user's command (never through a shell),
+    or that file as is when it exists. ``{out}`` in ``argv`` is the wav to write; ``{text}``
+    the text, else the text goes to stdin. The command writes to a hidden part file that is
+    renamed once it exits 0 with a non-empty wav; any failure raises ``TTSError`` with the
+    last lines of its stderr and leaves no file behind."""
+    key = tts_key(argv, text)
+    wav = cache / f"{key}.wav"
+    if wav.exists():
+        return wav
+    cache.mkdir(parents=True, exist_ok=True)
+    part = cache / f".{key}.part.wav"
+    args = [expand(a, str(part), text) for a in argv]
+    stdin = None if any("{text}" in a for a in argv) else text
+    failed = f"tts failed for {text[:40]!r}"
+    try:
+        try:
+            proc = subprocess.run(args, input=stdin, capture_output=True, text=True,
+                                  timeout=TTS_TIMEOUT, shell=False)
+        except subprocess.TimeoutExpired as e:
+            raise TTSError(f"{failed}: timed out after {TTS_TIMEOUT:g} s{_tail(e.stderr)}") from None
+        except OSError as e:
+            raise TTSError(f"{failed}: cannot run {argv[0]!r}: {e.strerror or e}") from None
+        if proc.returncode != 0:
+            raise TTSError(f"{failed}: exit {proc.returncode}{_tail(proc.stderr)}")
+        if not part.is_file() or part.stat().st_size <= _WAV_HEADER:
+            raise TTSError(f"{failed}: exit 0: empty output{_tail(proc.stderr)}")
+        os.replace(part, wav)
+    finally:
+        part.unlink(missing_ok=True)
+    return wav

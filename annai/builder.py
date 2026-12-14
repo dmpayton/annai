@@ -9,13 +9,14 @@ import numpy as np
 from PIL import Image
 
 from annai.audio import (
-    AUDIO_BITRATE, VOICE_PAD, WARN_FREEZE, Freeze, calm_frames, close_audio, extra, mapped, mix,
-    music_track, overrun_warning, plan_file_voice, voice_duration, voice_track,
+    AUDIO_BITRATE, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames, close_audio, extra,
+    mapped, mix, music_track, overrun_warning, plan_caption_voice, plan_file_voice, speak,
+    voice_duration, voice_track,
 )
 from annai.browser import executable
 from annai.cache import (
     clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
-    write_manifest,
+    voice_dir, write_manifest,
 )
 from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
@@ -72,11 +73,12 @@ def video_bitrate(max_bytes: int, duration: float, audio_bps: int = 0) -> int:
     return bps
 
 
-def _prune_renders(cache: Path, used: set[Path]) -> None:
-    """After a successful build, drop cached PNGs it did not use (old captions, cards)."""
+def _prune_renders(cache: Path, used: set[Path], pattern: str = "*.png") -> None:
+    """After a successful build, drop cached files it did not use: PNGs (old captions,
+    cards), or with ``pattern="*.wav"`` spoken captions (part files left by a crash too)."""
     if not cache.is_dir():
         return
-    for png in cache.glob("*.png"):
+    for png in cache.glob(pattern):
         if png not in used:
             png.unlink(missing_ok=True)
 
@@ -113,6 +115,12 @@ def _step_hold(scene: Scene, index: int) -> float | None:
     if step.hold is not None:
         return step.hold
     return step.arg if step.verb == "hold" else None
+
+
+def _step_at(tl, at: float) -> int:
+    """The step (1-based) whose window holds clip time ``at``: the last one started by then."""
+    steps = [i for i, t in tl.steps if t - tl.start <= at + 1e-9]
+    return steps[-1] if steps else (tl.steps[0][0] if tl.steps else 1)
 
 
 def _voiced_hold(hold: float, fade: float, voice: float) -> float:
@@ -232,18 +240,33 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         # Each scene's and card's voice (its own, else audio.voice) and the file lengths,
         # read with the file closed at once.
         voice_of = {name: scene_voice(sc, name) for name in states}
+        tts = video_look.audio.tts
         for name, voice in voice_of.items():
-            if voice == "captions":  # rejected at load until audio.tts exists
+            if voice == "captions" and tts is None:  # rejected at load; the scenario changed
                 raise BuildError(f"scene {name}: voice: 'captions' needs audio.tts")
         seconds = {name: voice_duration(v) for name, v in voice_of.items() if isinstance(v, Path)}
+        spoken: dict[str, tuple[Path, float]] = {}  # caption text -> (wav, seconds)
+
+        def say(text: str) -> tuple[Path, float]:
+            """A caption spoken by ``audio.tts`` (cached), once per distinct text per build."""
+            if text not in spoken:
+                wav = speak(list(tts), text, voice_dir(sc))
+                spoken[text] = (wav, voice_duration(wav))
+            return spoken[text]
+
+        said: dict[str, list[tuple[float, float, str]]] = {}  # scene -> the captions it speaks
+        # voiced scene or card -> its voice segments: (file, start in the clip's OUTPUT time,
+        # seconds). Starts are final: freezes are already counted in.
+        parts: dict[str, list[tuple[Path, float, float]]] = {}
         for name in states:
             timing = looks[name].timing
             if name in ("_intro", "_outro"):
                 card = sc.intro if name == "_intro" else sc.outro
                 job = jobs[("card", name)] = card_job(card)
                 hold = card.hold or timing.card_hold
-                if name in seconds:
+                if name in seconds:  # a card has no captions: ``captions`` leaves it silent
                     hold = _voiced_hold(hold, timing.fade, seconds[name])
+                    parts[name] = [(voice_of[name], timing.fade, seconds[name])]
                 plans.append((name, "card", (job, hold)))
             elif recorded(sc, name):
                 tl = load_timeline(timeline_path(sc, name))
@@ -253,8 +276,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     resized.append((name, tl.viewport))
                 elif tl.scale != scale:
                     rescaled.append((name, tl.scale))
+                texts = caption_spans(tl, sc.scenes[name])
                 spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption))
-                         for start, end, text in caption_spans(tl, sc.scenes[name])]
+                         for start, end, text in texts]
+                if voice_of[name] == "captions" and texts:
+                    said[name] = texts
+                    for _, _, text in texts:  # before Chromium starts: a failure is quick
+                        say(text)
                 for _, _, page in spans:
                     caption_job(page)
                 plans.append((name, "video", (tl, spans, segments(name, tl))))
@@ -263,6 +291,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 hold = scene.hold if scene.hold is not None else timing.still_hold
                 if name in seconds:
                     hold = _voiced_hold(hold, timing.fade, seconds[name])
+                    parts[name] = [(voice_of[name], timing.fade, seconds[name])]
+                elif voice_of[name] == "captions" and scene.caption:
+                    wav, length = say(scene.caption)
+                    hold = _voiced_hold(hold, timing.fade, length)
+                    parts[name] = [(wav, timing.fade, length)]
                 job = still_job(scene.still)
                 if job is not None:
                     jobs[("still", name)] = job
@@ -297,13 +330,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         # against the timeline's own tail (never the current settle: spec 9.3).
         accent = parse_color(safe_accent(style))
         freezes: dict[str, list[Freeze]] = {}
-        voice_at: dict[str, float] = {}  # voiced scene or card -> voice start, source time
         for name, kind, data in plans:
             if kind != "video":
-                if name in seconds:
-                    voice_at[name] = looks[name].timing.fade
                 continue
-            if name not in seconds and not _may_zoom(looks[name], sc.scenes[name]):
+            voiced = name in seconds or name in said
+            if not voiced and not _may_zoom(looks[name], sc.scenes[name]):
                 continue
             tl, spans, _ = data
             end = min(tl.end, clip_duration(clip_path(sc, name)))
@@ -313,26 +344,45 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             plan, rects = scene_plans[name] = scene_plan(
                 tl.model_copy(update={"end": end}), sc.scenes[name], arrays, looks[name], accent,
                 geo)
-            if name not in seconds:
+            if not voiced:
                 continue
             length = end - tl.start
-            freezes[name], voice_at[name] = plan_file_voice(
-                length, timeline_tail(tl), looks[name].timing.fade, seconds[name],
-                calm_frames(plan, rects, length))
-            if extra(freezes[name]) > WARN_FREEZE:
-                scene = sc.scenes[name]
+            fade = looks[name].timing.fade
+            calm = calm_frames(plan, rects, length)
+            scene = sc.scenes[name]
+            if name in seconds:
+                freezes[name], at = plan_file_voice(length, timeline_tail(tl), fade,
+                                                    seconds[name], calm)
+                parts[name] = [(voice_of[name], mapped(at, freezes[name]), seconds[name])]
                 last = len(scene.steps)  # a file voice's freezes are the last step's to fix
-                warnings.warn(overrun_warning(name, last, extra(freezes[name]),
-                                              _step_hold(scene, last)), UserWarning, stacklevel=2)
+                by_step = {last: extra(freezes[name])}
+            else:
+                texts = [span for span in said[name] if span[0] < length]
+                if not texts:
+                    continue
+                voices_of = [say(text) for _, _, text in texts]
+                # The starts come back as output times (each waits for the speech before):
+                # placed as they are, never mapped again.
+                freezes[name], starts = plan_caption_voice(
+                    texts, [d for _, d in voices_of], length, timeline_tail(tl), fade, calm)
+                parts[name] = [(wav, at, d) for (wav, d), at in zip(voices_of, starts)]
+                by_step = {}
+                for at, more in freezes[name]:
+                    step = _step_at(tl, at)
+                    by_step[step] = by_step.get(step, 0.0) + more
+            if extra(freezes[name]) > WARN_FREEZE:
+                for step, more in sorted(by_step.items()):
+                    warnings.warn(overrun_warning(name, step, more, _step_hold(scene, step)),
+                                  UserWarning, stacklevel=2)
         forced = not geo.passthrough or any(r is not None for _, r in scene_plans.values())
         card_stage = StageInputs(geo=full_canvas(geo), force_staged=forced)
         voice_spans = []  # (start, end) in the video, for ducking
         for name, kind, data in plans:
             offset = sum(c.duration for c in clips)
-            if name in voice_at:
-                start = offset + mapped(voice_at[name], freezes.get(name, []))
-                voices.append(voice_track(voice_of[name], start, video_look.audio.voice_volume))
-                voice_spans.append((start, start + seconds[name]))
+            for path, at, length in parts.get(name, ()):
+                start = offset + at
+                voices.append(voice_track(path, start, video_look.audio.voice_volume))
+                voice_spans.append((start, start + length))
             if kind == "card":
                 job, hold = data
                 clips.append(image_clip(_exact(pngs[job], geo.canvas), hold, [], geo.canvas,
@@ -385,8 +435,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             if fmt not in formats:  # an earlier build's output that is no longer wanted
                 stale_out.unlink(missing_ok=True)
         _prune_renders(render_dir(sc), set(pngs.values()))
+        _prune_renders(voice_dir(sc), {wav for wav, _ in spoken.values()}, "*.wav")
     except BuildError:
         raise
+    except TTSError as e:
+        raise BuildError(str(e)) from e
     except RenderError as e:
         raise BuildError(str(e)) from e
     except Exception as e:

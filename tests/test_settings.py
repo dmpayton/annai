@@ -158,6 +158,9 @@ def test_argv():
     fails(p, ["piper"], "needs the placeholder '{out}'")
     fails(p, ["piper", "{out}", "{voice}"], "unknown placeholder '{voice}'")
     fails(p, ["piper", "{out}", True], "must be a list of strings")
+    fails(p, ["piper", "{out}", {"a": 1}], "must be a list of strings")
+    fails(p, ["piper", "{out}", None], "must be a list of strings")
+    fails(p, ["piper", "", "{out}"], "must be a list of non-empty strings")
 
 
 def test_length_px_or_percent():
@@ -323,7 +326,7 @@ DEFAULTS_YAML: dict = {
     "output": {"scale": 1, "size": None, "aspect": None, "formats": ["mp4"],
                "gif_width": None, "gif_fps": 12},
     "audio": {"music": None, "music_volume": 0.25, "music_fade": "1s", "music_loop": True,
-              "duck": 0.35, "voice_volume": 1, "voice": False},
+              "duck": 0.35, "voice_volume": 1, "voice": False, "tts": None},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -351,7 +354,12 @@ SAMPLES: dict = {
     # a file key: test_schema_sides creates it next to the scenario
     "audio.music": "bed.wav", "audio.music_volume": 0.5, "audio.music_fade": "2s",
     "audio.music_loop": False, "audio.duck": 0.6, "audio.voice_volume": 1.5,
-    "audio.voice": "captions",
+    "audio.voice": "captions", "audio.tts": ["piper", "--output_file", "{out}"],
+}
+
+# Keys whose sample needs another key to load: set in both scenarios, so only the key moves.
+CONTEXT: dict = {
+    "audio.voice": {"audio": {"tts": ["piper", "--output_file", "{out}"]}},
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -361,7 +369,6 @@ EXCEPTIONS: dict[str, str] = {
     "output.gif_width": "hashed by resolved value, and only when gif is in output.formats",
     "output.gif_fps": "hashed by resolved value, and only when gif is in output.formats",
     "output.scale": "record for recorded scenes, compose for cards/stills",
-    "audio.voice": "its only non-default, captions, needs audio.tts (a later task)",
 }
 
 
@@ -409,16 +416,15 @@ def test_explicit_defaults(tmp_path, where):
 
 @pytest.mark.parametrize("dotted", sorted(SAMPLES))
 def test_schema_sides(tmp_path, dotted):
-    if dotted == "audio.voice":  # remove once tts exists (Task 17): captions cannot load yet
-        pytest.skip(EXCEPTIONS[dotted])
     block, key = dotted.rsplit(".", 1)
     base_dir, other_dir = tmp_path / "base", tmp_path / "other"
     base_dir.mkdir()
     other_dir.mkdir()
-    before = load_scenario(write(base_dir))
+    context = CONTEXT.get(dotted, {})
+    before = load_scenario(write(base_dir, **context))
     if SCHEMA[block][key].is_file and not is_safe_color(SAMPLES[dotted]):
         (other_dir / SAMPLES[dotted]).write_bytes(b"RIFF")
-    after = load_scenario(write(other_dir, **nest(block, key, SAMPLES[dotted])))
+    after = load_scenario(write(other_dir, **deep_merge(context, nest(block, key, SAMPLES[dotted]))))
     moved = {side for side, fp in (("record", record_fingerprint), ("compose", compose_fingerprint))
              if fp(before, "a") != fp(after, "a")}
     if dotted in EXCEPTIONS:
@@ -452,6 +458,19 @@ def test_music_bytes_rebuild_not_stale(tmp_path):
 def test_audio_defaults():
     assert DEFAULT_SETTINGS.audio == AudioLook(music=None, music_volume=0.25, music_fade=1.0,
                                                music_loop=True, duck=0.35, voice_volume=1.0)
+    assert DEFAULT_SETTINGS.audio.tts is None
+
+
+def test_tts_is_an_argv_tuple_and_a_compose_input(tmp_path):
+    sc = load_scenario(write(tmp_path, audio={"tts": ["espeak-ng", "-w", "{out}", "--stdin"]}))
+    assert effective_settings(sc).audio.tts == ("espeak-ng", "-w", "{out}", "--stdin")
+    assert fingerprint_inputs(sc, "a", "compose") == (
+        {"audio.tts": ("espeak-ng", "-w", "{out}", "--stdin")}, [])
+
+
+def test_tts_in_the_site_lets_scenes_speak_captions(tmp_path):
+    path = write(tmp_path, {"audio": {"tts": ["piper", "{out}"]}}, audio={"voice": "captions"})
+    assert effective_settings(load_scenario(path)).audio.voice == "captions"
 
 
 def test_music_path_is_relative_to_the_scenario(tmp_path):
@@ -480,6 +499,12 @@ def test_music_in_the_site_is_relative_to_the_site(tmp_path):
     ({"duck": 2}, "audio: key 'duck': must be a number from 0 to 1"),
     ({"voice_volume": 2.5}, "audio: key 'voice_volume': must be a number from 0 to 2"),
     ({"volume": 1}, "unknown key 'audio.volume'"),
+    ({"tts": ["piper"]}, "audio: key 'tts': needs the placeholder '{out}'"),
+    ({"tts": ["piper", "{out}", "{voice}"]}, "audio: key 'tts': unknown placeholder '{voice}'"),
+    ({"tts": []}, "audio: key 'tts': must not be empty"),
+    ({"tts": "piper {out}"}, "audio: key 'tts': must be a list"),
+    ({"tts": ["piper", {"x": 1}, "{out}"]}, "audio: key 'tts': must be a list of strings"),
+    ({"tts": ["piper", "", "{out}"]}, "audio: key 'tts': must be a list of non-empty strings"),
 ])
 def test_audio_errors(tmp_path, raw, match):
     with pytest.raises(ScenarioError, match=re.escape(match)):

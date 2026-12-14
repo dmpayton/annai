@@ -1,5 +1,9 @@
+import hashlib
+import json
+import sys
 import wave
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -340,3 +344,95 @@ def test_voice_duration_closes_the_file(tone, monkeypatch):
     monkeypatch.setattr(audio_mod, "AudioFileClip", Counting)
     assert voice_duration(tone) == pytest.approx(2.0, abs=0.01)
     assert len(opened) == 1 and closed == opened
+
+
+# --- TTS ----------------------------------------------------------------------------------------
+
+from annai.audio import TTS_TIMEOUT, TTSError, expand, speak, tts_key  # noqa: E402
+
+FAKE_TTS = str(Path(__file__).parent / "fixtures" / "tts" / "fake_tts.py")
+STDIN_ARGV = [sys.executable, FAKE_TTS, "--out", "{out}"]
+TEXT_ARGV = [sys.executable, FAKE_TTS, "--out", "{out}", "--text", "{text}"]
+
+
+@pytest.fixture
+def tts_log(tmp_path, monkeypatch):
+    log = tmp_path / "tts.log"
+    monkeypatch.setenv("FAKE_TTS_LOG", str(log))
+    monkeypatch.delenv("FAKE_TTS_MODE", raising=False)
+
+    def calls():
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+    return calls
+
+
+def test_tts_constants_and_key():
+    assert TTS_TIMEOUT == 120
+    key = tts_key(["piper", "{out}"], "Hello")
+    assert key == hashlib.sha256(json.dumps([["piper", "{out}"], "Hello"]).encode()).hexdigest()
+    assert key != tts_key(["piper", "{out}"], "Hello!")
+    assert key != tts_key(["piper", "--x", "{out}"], "Hello")
+
+
+def test_expand_is_one_pass():
+    assert expand("{out}", "/c/a.wav", "hi") == "/c/a.wav"
+    assert expand("--text={text}", "/c/a.wav", "hi") == "--text=hi"
+    # substituted values are never substituted again
+    assert expand("{text}", "/c/a.wav", "say {out} and {text}") == "say {out} and {text}"
+    assert expand("{out}", "/c/{text}.wav", "hi") == "/c/{text}.wav"
+    assert expand("{voice}", "/c/a.wav", "hi") == "{voice}"
+
+
+def test_speak_writes_a_wav_and_caches_it(tmp_path, tts_log):
+    cache = tmp_path / "voice"
+    wav = speak(STDIN_ARGV, "Hello there", cache)
+    assert wav == cache / f"{tts_key(STDIN_ARGV, 'Hello there')}.wav"
+    assert voice_duration(wav) == pytest.approx(0.5, abs=0.01)
+    assert sorted(p.name for p in cache.iterdir()) == [wav.name]  # no part file left
+    assert speak(STDIN_ARGV, "Hello there", cache) == wav
+    assert len(tts_log()) == 1  # the second call ran nothing
+
+
+def test_speak_text_on_stdin_or_in_argv(tmp_path, tts_log):
+    speak(STDIN_ARGV, "-starts with a dash", tmp_path / "v")
+    speak(TEXT_ARGV, "In {the} argv", tmp_path / "v")
+    on_stdin, in_argv = tts_log()
+    assert on_stdin["text"] == "-starts with a dash"
+    assert "-starts with a dash" not in on_stdin["argv"]
+    assert in_argv["text"] == "In {the} argv"
+    assert in_argv["argv"][-2:] == ["--text", "In {the} argv"]
+    out = in_argv["argv"][in_argv["argv"].index("--out") + 1]
+    assert Path(out).name.startswith(".") and out.endswith(".part.wav")
+
+
+def test_speak_failure_reports_the_stderr_tail(tmp_path, tts_log, monkeypatch):
+    monkeypatch.setenv("FAKE_TTS_MODE", "fail")
+    with pytest.raises(TTSError) as err:
+        speak(STDIN_ARGV, "A caption that is rather longer than forty characters", tmp_path / "v")
+    msg = str(err.value)
+    assert msg.startswith("tts failed for 'A caption that is rather longer than for': exit 3")
+    assert "engine line 3" in msg and "engine line 7" in msg and "engine line 2" not in msg
+    assert not list((tmp_path / "v").iterdir())  # no part file, no wav
+
+
+def test_speak_empty_output_is_an_error(tmp_path, tts_log, monkeypatch):
+    monkeypatch.setenv("FAKE_TTS_MODE", "empty")
+    with pytest.raises(TTSError, match="tts failed for 'Hi': exit 0: empty output"):
+        speak(STDIN_ARGV, "Hi", tmp_path / "v")
+    assert not list((tmp_path / "v").iterdir())
+
+
+def test_speak_timeout(tmp_path, tts_log, monkeypatch):
+    import annai.audio as audio_mod
+    monkeypatch.setattr(audio_mod, "TTS_TIMEOUT", 1)
+    monkeypatch.setenv("FAKE_TTS_MODE", "sleep")
+    with pytest.raises(TTSError, match=r"tts failed for 'Hi': timed out after 1 s"):
+        speak(STDIN_ARGV, "Hi", tmp_path / "v")
+    assert not list((tmp_path / "v").iterdir())
+
+
+def test_speak_missing_program(tmp_path):
+    with pytest.raises(TTSError, match="tts failed for 'Hi': cannot run 'no-such-tts-xyz'"):
+        speak(["no-such-tts-xyz", "{out}"], "Hi", tmp_path / "v")

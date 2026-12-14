@@ -681,7 +681,7 @@ def _check_settings(sc: Scenario) -> None:
 
 def _check_voices(sc: Scenario, video: Any) -> None:
     """``voice: captions`` (in ``audio`` or on a scene or card) needs ``audio.tts``."""
-    if getattr(video.audio, "tts", None):
+    if video.audio.tts is not None:
         return
     needs = "key 'voice': 'captions' needs audio.tts"
     if video.audio.voice == "captions":
