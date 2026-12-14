@@ -728,3 +728,53 @@ def test_gif_keys_never_enter_the_record_fingerprint(tmp_path):
     assert compose_fingerprint(other, "a") != compose_fingerprint(base, "a")
     assert record_fingerprint(other, "a") == record_fingerprint(base, "a")
     assert record_fingerprint(other, "a") == record_fingerprint(build(tmp_path), "a")
+
+
+# --- voice ------------------------------------------------------------------------------------
+
+def test_voice_file_is_a_compose_input(tmp_path):
+    (tmp_path / "vo.wav").write_bytes(b"one")
+    sc = build(tmp_path, scenes_with(a={**SCENES["a"], "voice": "vo.wav"}))
+    (tmp_path / "plain").mkdir()
+    plain = build(tmp_path / "plain", SCENES)
+    assert record_fingerprint(sc, "a") == record_fingerprint(plain, "a")  # never a re-record
+    assert compose_fingerprint(sc, "a") != compose_fingerprint(plain, "a")
+    assert compose_fingerprint(sc, "b") == compose_fingerprint(plain, "b")
+    take(sc, "a"), take(sc, "b")
+    built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    (tmp_path / "vo.wav").write_bytes(b"two")  # a voice file edit: rebuild, not stale
+    assert status(sc) == {"a": "rebuild", "b": "ok"}
+
+
+def test_voice_false_hashes_like_no_voice(tmp_path):
+    a = build(tmp_path, scenes_with(a={"steps": [{"go": "/a"}, {"caption": "Hello"}],
+                                       "voice": False}))
+    (tmp_path / "plain").mkdir()
+    plain = build(tmp_path / "plain", SCENES)
+    assert compose_fingerprint(a, "a") == compose_fingerprint(plain, "a")
+    assert record_fingerprint(a, "a") == record_fingerprint(plain, "a")
+
+
+def test_card_and_still_voice_are_compose_inputs(tmp_path):
+    (tmp_path / "vo.wav").write_bytes(b"one")
+    scenes = {"a": {"steps": [{"go": "/a"}]}, "s": {"still": "s.png"}}
+    plain = build(tmp_path, scenes, intro={"card": "Hi"})
+    voiced = build(tmp_path, {**scenes, "s": {"still": "s.png", "voice": "vo.wav"}},
+                   intro={"card": "Hi", "voice": "vo.wav"})
+    for name in ("_intro", "s"):
+        assert compose_fingerprint(voiced, name) != compose_fingerprint(plain, name)
+    before = compose_fingerprint(voiced, "_intro")
+    (tmp_path / "vo.wav").write_bytes(b"two")
+    assert compose_fingerprint(voiced, "_intro") != before
+    # a card without voice keeps its fingerprint: `voice: false` hashes like no key
+    quiet = build(tmp_path, scenes, intro={"card": "Hi", "voice": False})
+    assert compose_fingerprint(quiet, "_intro") == compose_fingerprint(plain, "_intro")
+
+
+def test_card_without_voice_keeps_its_golden_compose_fingerprint(tmp_path):
+    from compat_fixture import GOLDEN_COMPOSE, project
+    sc = load_scenario(project(tmp_path))
+    assert sc.intro.voice is None
+    assert compose_fingerprint(sc, "_intro") == GOLDEN_COMPOSE["_intro"]
+    assert compose_fingerprint(sc, "_outro") == GOLDEN_COMPOSE["_outro"]

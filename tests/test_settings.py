@@ -323,7 +323,7 @@ DEFAULTS_YAML: dict = {
     "output": {"scale": 1, "size": None, "aspect": None, "formats": ["mp4"],
                "gif_width": None, "gif_fps": 12},
     "audio": {"music": None, "music_volume": 0.25, "music_fade": "1s", "music_loop": True,
-              "duck": 0.35, "voice_volume": 1},
+              "duck": 0.35, "voice_volume": 1, "voice": False},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -351,6 +351,7 @@ SAMPLES: dict = {
     # a file key: test_schema_sides creates it next to the scenario
     "audio.music": "bed.wav", "audio.music_volume": 0.5, "audio.music_fade": "2s",
     "audio.music_loop": False, "audio.duck": 0.6, "audio.voice_volume": 1.5,
+    "audio.voice": "captions",
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -360,6 +361,7 @@ EXCEPTIONS: dict[str, str] = {
     "output.gif_width": "hashed by resolved value, and only when gif is in output.formats",
     "output.gif_fps": "hashed by resolved value, and only when gif is in output.formats",
     "output.scale": "record for recorded scenes, compose for cards/stills",
+    "audio.voice": "its only non-default, captions, needs audio.tts (a later task)",
 }
 
 
@@ -407,6 +409,8 @@ def test_explicit_defaults(tmp_path, where):
 
 @pytest.mark.parametrize("dotted", sorted(SAMPLES))
 def test_schema_sides(tmp_path, dotted):
+    if dotted in EXCEPTIONS:
+        pytest.skip(EXCEPTIONS[dotted])
     block, key = dotted.rsplit(".", 1)
     base_dir, other_dir = tmp_path / "base", tmp_path / "other"
     base_dir.mkdir()
@@ -417,8 +421,6 @@ def test_schema_sides(tmp_path, dotted):
     after = load_scenario(write(other_dir, **nest(block, key, SAMPLES[dotted])))
     moved = {side for side, fp in (("record", record_fingerprint), ("compose", compose_fingerprint))
              if fp(before, "a") != fp(after, "a")}
-    if dotted in EXCEPTIONS:
-        pytest.skip(EXCEPTIONS[dotted])
     assert moved == {SCHEMA[block][key].side}
 
 

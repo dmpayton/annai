@@ -142,3 +142,164 @@ def test_music_played_once_fades_at_its_own_end(tone):
         assert peak(track, 1.9, 1.94) > 0.3  # only the last ~50 ms
     finally:
         close_audio(track)
+
+
+# --- voice: freezes ---------------------------------------------------------------------------
+
+from annai.audio import (  # noqa: E402
+    calm_frames, extra, freeze_map, freeze_point, mapped, overrun_warning, plan_caption_voice,
+    plan_file_voice, voice_duration,
+)
+from annai.compose import FPS, TICK  # noqa: E402
+from annai.overlay import OverlayPlan, _Moving, _Still  # noqa: E402
+
+
+def test_freeze_map_and_mapped_round_trip_with_two_freezes():
+    freezes = [(1.0, 0.5), (2.0, 1.0)]
+    src = freeze_map(freezes)
+    assert extra(freezes) == pytest.approx(1.5)
+    # output -> source: held at 1.0 for 0.5 s, then at 2.0 (output 2.5) for 1 s
+    out = np.array([0.0, 0.9, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 3.4, 3.5, 4.0])
+    assert src(out) == pytest.approx([0.0, 0.9, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.5])
+    assert isinstance(src(1.2), float) and src(1.2) == pytest.approx(1.0)
+    # source -> output, and back, away from the held instants
+    for t in (0.3, 1.4, 2.7, 3.9):
+        assert src(mapped(t, freezes)) == pytest.approx(t)
+    assert mapped(1.0, freezes) == pytest.approx(1.0)  # the held frame starts its hold
+    assert mapped(1.5, freezes) == pytest.approx(2.0)
+    assert mapped(2.5, freezes) == pytest.approx(4.0)
+    assert freeze_map([])(np.array([0.5, 1.5])) == pytest.approx([0.5, 1.5])
+    assert mapped(1.5, []) == 1.5 and extra([]) == 0
+
+
+def test_freeze_point_picks_the_latest_calm_frame_else_one_frame_before():
+    calm = np.zeros(100, bool)
+    calm[[10, 20, 30, 60]] = True
+    assert freeze_point(calm, 2.0, 0.0) == pytest.approx(30 / FPS)  # 60 is past the deadline
+    assert freeze_point(calm, 1.2, 0.0) == pytest.approx(20 / FPS)  # [earliest, deadline)
+    assert freeze_point(calm, 3.0, 1.0) == pytest.approx(60 / FPS)
+    assert freeze_point(calm, 1.0, 0.85) == pytest.approx(1.0 - 1 / FPS)  # none calm in range
+    assert freeze_point(calm, 0.8, 0.8) == pytest.approx(0.8 - 1 / FPS)
+
+
+def test_plan_file_voice_shorter_voice_does_not_freeze():
+    calm = np.ones(250, bool)
+    assert plan_file_voice(10.0, 0.9, 0.4, 5.0, calm) == ([], 0.4)
+    # exactly fits: fade + voice + 0.3 == length - tail
+    assert plan_file_voice(10.0, 0.9, 0.4, 8.4, calm) == ([], 0.4)
+
+
+def test_plan_file_voice_longer_voice_freezes_once_at_a_calm_frame():
+    calm = np.zeros(250, bool)
+    calm[[50, 180, 230]] = True  # 2.0 s, 7.2 s, 9.2 s (past length - tail = 9.1)
+    freezes, start = plan_file_voice(10.0, 0.9, 0.4, 10.0, calm)
+    assert start == 0.4
+    [(at, more)] = freezes
+    assert at == pytest.approx(7.2)
+    assert more == pytest.approx(0.4 + 10.0 + 0.3 - 9.1)
+
+
+def test_plan_file_voice_uses_the_given_tail():
+    """The builder passes timeline_tail(tl): a 1.5 s tail plans against 1.5, whatever settle says."""
+    calm = np.ones(250, bool)
+    freezes, _ = plan_file_voice(10.0, 1.5, 0.4, 8.0, calm)  # 8.7 > 8.5
+    assert extra(freezes) == pytest.approx(0.2)
+    assert plan_file_voice(10.0, 0.9, 0.4, 8.0, calm)[0] == []  # 8.7 <= 9.1
+
+
+def test_plan_caption_voice_without_overrun():
+    calm = np.ones(250, bool)
+    spans = [(0.0, 3.0, "a"), (3.0, 6.0, "b")]
+    assert plan_caption_voice(spans, [2.0, 2.0], 10.0, 0.9, 0.4, calm) == ([], [0.4, 3.0])
+
+
+def test_plan_caption_voice_one_overrun_freezes_before_the_next_caption():
+    calm = np.zeros(250, bool)
+    calm[[40, 60]] = True  # 1.6 s, 2.4 s
+    spans = [(1.0, 3.0, "a"), (3.0, 6.0, "b")]
+    freezes, starts = plan_caption_voice(spans, [2.5, 1.0], 10.0, 0.9, 0.4, calm)
+    assert starts == [1.0, 3.0]
+    [(at, more)] = freezes
+    assert at == pytest.approx(2.4)  # the latest calm frame in [1.0, 3.0)
+    assert more == pytest.approx(1.0 + 2.5 + 0.25 - 3.0)
+    assert mapped(starts[1], freezes) == pytest.approx(3.0 + more)  # b is heard after the freeze
+
+
+def test_plan_caption_voice_overruns_are_cumulative_and_the_last_runs_into_the_tail():
+    calm = np.ones(250, bool)
+    spans = [(1.0, 3.0, "a"), (3.0, 9.1, "b")]
+    freezes, starts = plan_caption_voice(spans, [2.5, 6.5], 10.0, 0.9, 0.4, calm)
+    assert len(freezes) == 2
+    (a_at, a_more), (b_at, b_more) = freezes
+    assert 1.0 <= a_at < 3.0 and 3.0 <= b_at < 9.1
+    assert a_more == pytest.approx(0.75)
+    assert b_more == pytest.approx(3.0 + 6.5 + 0.25 - 9.1)  # into length - tail
+    # b starts after a's freeze; the picture after both is later by both
+    assert mapped(starts[1], freezes) == pytest.approx(3.0 + a_more)
+    assert mapped(9.1, freezes) == pytest.approx(9.1 + a_more + b_more)
+
+
+def test_plan_caption_voice_a_caption_at_zero_is_spoken_from_the_fade():
+    calm = np.ones(250, bool)
+    freezes, starts = plan_caption_voice([(0.0, 4.0, "a")], [1.0], 10.0, 0.9, 0.4, calm)
+    assert starts == [0.4] and freezes == []
+
+
+def test_overrun_warning_text():
+    assert overrun_warning("add_task", 3, 2.4, None) == (
+        "scene 'add_task', step 3: voice overruns by 2.4 s (frozen picture); add 'hold: 2.4s' "
+        "to step 3 for a live picture (needs a re-record)")
+    assert overrun_warning("add_task", 3, 2.4, 1.0).endswith(
+        "add 'hold: 3.4s' to step 3 for a live picture (needs a re-record)")
+    # rounded up to 0.1 s
+    assert "add 'hold: 2.5s'" in overrun_warning("x", 1, 2.41, None)
+    assert "add 'hold: 2.4s'" in overrun_warning("x", 1, 2.4000000001, None)
+
+
+def test_calm_frames_pointer_ripple_caption_fade_and_camera():
+    plan = OverlayPlan(length=4.0)
+    sprite = np.zeros((2, 2, 4), np.uint8)
+    # a glide sampled every tick over [1.0, 1.4]
+    points = [(round(1.0 + i * TICK, 3), 10.0 + i, 10.0) for i in range(11)]
+    plan.cursor = _Moving(sprite, points, 1.0, 4.0, 0, 0, hold_gap=2 * TICK)
+    plan.ripples = [_Still(sprite, 0, 0, 2.0, 2.35)]
+    plan.captions = [_Still(sprite, 0, 0, 3.0, 4.0, fade=0.15)]
+    rects = np.tile([0.0, 0.0, 64.0, 48.0], (100, 1))
+    rects[75:80, 2] = [60, 56, 52, 48, 44]  # the camera moves over frames 75-79
+    calm = calm_frames(plan, rects, 4.0)
+    assert calm.shape == (100,) and calm.dtype == bool
+    frame = lambda t: round(t * FPS)  # noqa: E731
+    assert calm[frame(0.5)] and calm[frame(1.6)] and calm[frame(2.6)]
+    assert not calm[frame(1.2)] and not calm[frame(0.92)]  # within 2 ticks of a sample
+    assert not calm[frame(2.2)]  # ripple showing
+    assert not calm[frame(3.04)] and calm[frame(3.4)]  # caption fade-in, then shown
+    assert not calm[77] and not calm[74]  # camera moving (and the conservative edge)
+    assert calm_frames(OverlayPlan(length=1.0), None, 1.0).all()
+
+
+def test_calm_frames_spotlight_fade():
+    from annai.compose import RingRun
+    plan = OverlayPlan(length=4.0, spot_runs=[RingRun(1.0, 3.0, 10, 10, [(1.0, 5.0, 5.0)])],
+                       spot_pad=2, dim=0.5)
+    plan.spot_runs[0].chain = (1.0, 3.0)
+    calm = calm_frames(plan, None, 4.0)
+    assert not calm[round(1.1 * FPS)] and calm[round(2.0 * FPS)] and not calm[round(2.9 * FPS)]
+
+
+def test_voice_duration_closes_the_file(tone, monkeypatch):
+    import annai.audio as audio_mod
+    opened, closed = [], []
+    real = audio_mod.AudioFileClip
+
+    class Counting(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            opened.append(self)
+
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(audio_mod, "AudioFileClip", Counting)
+    assert voice_duration(tone) == pytest.approx(2.0, abs=0.01)
+    assert len(opened) == 1 and closed == opened

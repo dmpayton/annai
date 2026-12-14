@@ -1151,3 +1151,180 @@ def test_build_max_size_too_small_for_the_audio(tmp_path, fakes, monkeypatch):
     record(sc, "a"), record(sc, "b")
     with pytest.raises(BuildError, match="--max-size too small for the audio track"):
         build(sc, max_size=50_000)
+
+
+# --- voice ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def voiced(monkeypatch, fakes):
+    """Fake voice files (``seconds`` per file name), scene clips that grow with their freezes,
+    and capture of the voice tracks, the music's duck spans and the scene plans."""
+    from annai.audio import extra
+    calls = {"seconds": {}, "tracks": [], "spans": [], "freezes": {}, "stages": {}, "plans": []}
+
+    def fake_scene_clip(video, tl, captions, style, look=DEFAULT_SETTINGS, stage=None,
+                        freezes=()):
+        calls["freezes"][video.stem] = list(freezes)
+        calls["stages"][video.stem] = stage
+        return FakeClip(tl.end - tl.start + extra(list(freezes)),
+                        stage.geo.canvas if stage else tl.viewport)
+
+    def fake_track(path, start, volume):
+        calls["tracks"].append((path.name, start, volume))
+        return None
+
+    def fake_music(look, duration, voice_spans):
+        calls["spans"].append(list(voice_spans))
+        return None
+
+    real_plan = builder.scene_plan
+
+    def counting_plan(*args, **kw):
+        calls["plans"].append(args[1])
+        return real_plan(*args, **kw)
+
+    monkeypatch.setattr(builder, "scene_clip", fake_scene_clip)
+    monkeypatch.setattr(builder, "voice_duration", lambda path: calls["seconds"][path.name])
+    monkeypatch.setattr(builder, "voice_track", fake_track)
+    monkeypatch.setattr(builder, "music_track", fake_music)
+    monkeypatch.setattr(builder, "scene_plan", counting_plan)
+    monkeypatch.setattr(builder, "mix", lambda tracks, duration=None: None)
+    fake_outputs(monkeypatch, [])
+    return calls
+
+
+def voice_files(root, *names):
+    for name in names:
+        (root / name).write_bytes(b"RIFF")
+
+
+def timeline_with(sc, scene, end, tail=None, steps=((1, 0.0),)):
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=end, steps=list(steps),
+                           captions=[], cursor=[], clicks=[], highlights=[], tail=tail),
+                  timeline_path(sc, scene))
+
+
+def test_build_places_a_short_voice_after_the_fade_without_freezes(tmp_path, voiced):
+    voice_files(tmp_path, "vo.wav")
+    voiced["seconds"]["vo.wav"] = 1.0
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]},
+                         "b": {"steps": [{"go": "/b"}], "voice": "vo.wav"}},
+              audio={"voice_volume": 0.8})
+    record(sc, "a", duration=2.0), record(sc, "b", duration=3.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build(sc)
+    assert voiced["freezes"] == {"a": [], "b": []}
+    assert voiced["tracks"] == [("vo.wav", pytest.approx(2.4), 0.8)]  # after a, at b's fade
+    assert voiced["spans"] == [[(pytest.approx(2.4), pytest.approx(3.4))]]
+
+
+def test_build_freezes_a_long_voice_and_warns_with_the_hold(tmp_path, voiced):
+    voice_files(tmp_path, "vo.wav")
+    voiced["seconds"]["vo.wav"] = 5.0
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}, {"hold": "1s"}], "voice": "vo.wav"}})
+    record(sc, "a")
+    timeline_with(sc, "a", 4.0, tail=0.9, steps=[(1, 0.0), (2, 1.0)])
+    with pytest.warns(UserWarning) as got:
+        build(sc)
+    [(at, more)] = voiced["freezes"]["a"]
+    assert more == pytest.approx(0.4 + 5.0 + 0.3 - (4.0 - 0.9))
+    assert at < 4.0 - 0.9
+    texts = [str(w.message) for w in got]
+    assert ("scene 'a', step 2: voice overruns by 2.6 s (frozen picture); add 'hold: 3.6s' to "
+            "step 2 for a live picture (needs a re-record)") in texts
+    # the scene is planned once, and that plan goes on to scene_clip
+    assert len(voiced["plans"]) == 1 and voiced["stages"]["a"].plan is not None
+
+
+def test_build_small_freeze_does_not_warn(tmp_path, voiced):
+    voice_files(tmp_path, "vo.wav")
+    voiced["seconds"]["vo.wav"] = 3.0
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}], "voice": "vo.wav"}})
+    record(sc, "a")
+    timeline_with(sc, "a", 4.0, tail=0.9)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build(sc)
+    assert extra_of(voiced["freezes"]["a"]) == pytest.approx(0.6)
+
+
+def extra_of(freezes):
+    return sum(m for _, m in freezes)
+
+
+def test_build_plans_against_the_timeline_tail_not_settle(tmp_path, voiced):
+    voice_files(tmp_path, "vo.wav")
+    voiced["seconds"]["vo.wav"] = 8.0
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}], "voice": "vo.wav"}},
+              timing={"settle": "0.5s"})
+    record(sc, "a")
+    timeline_with(sc, "a", 10.0, tail=1.5)
+    build(sc)
+    assert extra_of(voiced["freezes"]["a"]) == pytest.approx(0.4 + 8.0 + 0.3 - 8.5)
+
+
+def test_build_still_with_a_long_voice_holds_longer(tmp_path, voiced, stills):
+    voice_files(tmp_path, "vo.wav")
+    voiced["seconds"]["vo.wav"] = 6.0
+    sc = make(tmp_path, {"s": {"still": "s.png", "hold": "3s", "voice": "vo.wav"}})
+    build(sc)
+    [(_, duration, _, _)] = stills["image"]
+    assert duration >= 0.4 + 6.3 + 0.4 - 1e-9
+    assert voiced["tracks"] == [("vo.wav", pytest.approx(0.4), 1.0)]
+
+
+def test_build_card_voice_and_audio_voice_false(tmp_path, voiced, stills):
+    voice_files(tmp_path, "intro.wav", "vo.wav")
+    voiced["seconds"].update({"intro.wav": 4.0, "vo.wav": 1.0})
+    sc = make(tmp_path, {"s": {"still": "s.png", "voice": False},
+                         "t": {"still": "t.png", "hold": "2.5s", "voice": "vo.wav"}},
+              intro={"card": "Hi", "voice": "intro.wav"}, audio={"voice": False})
+    build(sc)
+    durations = [d for _, d, _, _ in stills["image"]]
+    assert durations[0] == pytest.approx(0.4 + 4.0 + 0.3 + 0.4)  # the card's hold grew
+    assert durations[1] == pytest.approx(3.0)  # silent still: the default hold
+    assert durations[2] == pytest.approx(2.5)  # 0.4 + 1 + 0.3 + 0.4 fits in its own hold
+    assert voiced["tracks"] == [("intro.wav", pytest.approx(0.4), 1.0),
+                                ("vo.wav", pytest.approx(durations[0] + 3.0 + 0.4), 1.0)]
+
+
+def test_build_without_voices_passes_no_freezes(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a"), record(sc, "b")
+    build(sc)  # the fakes' scene_clip takes no freezes: none are passed
+    assert len(fakes["write"]) == 1
+
+
+def test_build_with_voice_and_music_end_to_end_closes_every_audio_file(tmp_path, monkeypatch):
+    import annai.audio as audio_mod
+    opened, closed = [], []
+    real = audio_mod.AudioFileClip
+
+    class Counting(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            opened.append(self)
+
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(audio_mod, "AudioFileClip", Counting)
+    write_tone(tmp_path / "bed.wav", seconds=1.0)
+    write_tone(tmp_path / "vo.wav", seconds=1.5)
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}], "voice": "vo.wav"}}, viewport="64x48",
+              audio={"music": "bed.wav"})
+    grey_webm(clip_path(sc, "a"), duration=1.0)
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    make_timeline(sc, "a", 0.0, 1.0)
+    monkeypatch.setattr(render, "sync_playwright", lambda: (_ for _ in ()).throw(AssertionError))
+    with pytest.warns(UserWarning, match="voice overruns by"):
+        out = build(sc)
+    assert len(opened) >= 3 and {id(c) for c in closed} >= {id(c) for c in opened}
+    info = probe(out)
+    assert re.search(r"Audio: aac.*48000 Hz", info), info
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+    # 0.4 fade + 1.5 voice + 0.3 > 1.0 - 0.9 tail: frozen to 0.4 + 1.5 + 0.3 + 0.9
+    assert float(sec) == pytest.approx(3.1, abs=0.1)
+    assert status(sc) == {"a": "ok"}

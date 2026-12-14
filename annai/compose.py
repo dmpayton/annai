@@ -20,7 +20,7 @@ from moviepy import (
 )
 from PIL import Image, ImageOps
 
-from annai.audio import AUDIO_BITRATE, AUDIO_FPS
+from annai.audio import AUDIO_BITRATE, AUDIO_FPS, Freeze, extra, freeze_map
 from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
 from annai.settings import DEFAULT_SETTINGS, CaptionLook, Settings
@@ -226,6 +226,15 @@ def _relative_cursor(tl: Timeline) -> list[Sample]:
     return points
 
 
+def frozen(clip: VideoClip, freezes: list[Freeze]) -> VideoClip:
+    """``clip`` with the voice freezes (spec 9.3): each freeze's frame held for its extra
+    seconds, everything after it later by as much. Applied to the composed clip, before the
+    fades, so the overlay freezes with the page. No freezes: ``clip`` itself."""
+    if not freezes:
+        return clip
+    return clip.time_transform(freeze_map(freezes)).with_duration(clip.duration + extra(freezes))
+
+
 def fade(clip: VideoClip, seconds: float) -> VideoClip:
     """``clip`` faded in from and out to black over ``seconds`` (0: hard cuts)."""
     if seconds <= 0:
@@ -234,11 +243,12 @@ def fade(clip: VideoClip, seconds: float) -> VideoClip:
 
 
 def _faded(layers: list[VideoClip], size: tuple[int, int], duration: float,
-           seconds: float) -> VideoClip:
-    """Composite ``layers`` over black, faded in and out over ``seconds`` (0: hard cuts)."""
+           seconds: float, freezes: list[Freeze] = []) -> VideoClip:
+    """Composite ``layers`` over black, frozen (``frozen``), then faded in and out over
+    ``seconds`` (0: hard cuts)."""
     # An opaque background colour: the composite gets no mask to compute per frame.
     comp = CompositeVideoClip(layers, size=size, bg_color=(0, 0, 0)).with_duration(duration)
-    return fade(comp, seconds)
+    return fade(frozen(comp, freezes), seconds)
 
 
 class FrameSizeError(ValueError):
@@ -285,25 +295,28 @@ def _staged(geo: "Geometry", stage: StageInputs, plan: "OverlayPlan",
 
 
 def scene_clip(video: Path, tl: Timeline, captions: list[Span], style: Style,
-               look: Settings = DEFAULT_SETTINGS, stage: StageInputs | None = None) -> VideoClip:
+               look: Settings = DEFAULT_SETTINGS, stage: StageInputs | None = None,
+               freezes: list[Freeze] = []) -> VideoClip:
     """The recording cut to ``[tl.start, tl.end]`` with ring, captions, ripples, cursor and fades.
 
     ``captions`` holds caption PNG spans relative to ``tl.start`` (see ``caption_spans``).
     ``look`` is the scene's resolved settings. ``stage`` None or pass-through: the MoviePy
     graph of before; otherwise one ``Stage`` frame path onto the canvas (spec 8.2).
+    ``freezes`` (source time, extra s) hold frames for a voice (spec 9.3), before the fades.
     """
     source = VideoFileClip(str(video), audio=False)
     try:
         if _passthrough(stage):
-            return _scene_clip(source, video, tl, captions, style, look)
-        return _staged_scene(source, video, tl, captions, style, look, stage)
+            return _scene_clip(source, video, tl, captions, style, look, freezes)
+        return _staged_scene(source, video, tl, captions, style, look, stage, freezes)
     except BaseException:
         source.close()
         raise
 
 
 def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
-                  style: Style, look: Settings, stage: StageInputs) -> VideoClip:
+                  style: Style, look: Settings, stage: StageInputs,
+                  freezes: list[Freeze] = []) -> VideoClip:
     from annai.stage import scene_plan, staged_clip
     geo = stage.geo
     end = min(tl.end, source.duration)
@@ -322,11 +335,11 @@ def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: li
                                  geo)
     clip = staged_clip(source, tl, _staged(geo, stage, plan, rects))
     clip.clips = [source]  # close_clip closes the recording with the clip
-    return fade(clip, look.timing.fade)
+    return fade(frozen(clip, freezes), look.timing.fade)
 
 
 def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list[Span],
-                style: Style, look: Settings) -> CompositeVideoClip:
+                style: Style, look: Settings, freezes: list[Freeze] = []) -> CompositeVideoClip:
     end = min(tl.end, source.duration)
     if end <= tl.start:
         raise ValueError(f"{video}: timeline start {tl.start} is past the clip end {end}")
@@ -378,7 +391,7 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
         layers.append(_moving(cursor_sprite(cursor.style, cursor.size, scale), points, points[0][0], length,
                               hx, hy, hold_gap=2 * TICK))
 
-    return _faded(layers, base.size, length, timing.fade)
+    return _faded(layers, base.size, length, timing.fade, freezes)
 
 
 def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
@@ -393,13 +406,15 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
 
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
                frame: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
-               stage: StageInputs | None = None, scale: float = 1.0) -> VideoClip:
+               stage: StageInputs | None = None, scale: float = 1.0,
+               freezes: list[Freeze] = []) -> VideoClip:
     """A still (card render or image) shown for ``duration`` with its captions and fades.
 
     ``frame`` is the image's size in px (a still: the page, the CSS viewport times
     ``output.scale``; a card: the canvas); ``scale`` is the device scale the caption PNGs were
     rendered at. ``look`` is the resolved settings. With a staged ``stage`` the page-size image
-    goes through a ``Stage`` onto the canvas, with its captions and no page overlay."""
+    goes through a ``Stage`` onto the canvas, with its captions and no page overlay.
+    ``freezes`` as for ``scene_clip`` (the builder lengthens a voiced still's hold instead)."""
     if not isinstance(image, np.ndarray):
         arr = fit_image(Path(image), frame)
     elif image.ndim == 2:
@@ -416,12 +431,12 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
         plan = OverlayPlan(length=duration, captions=caption_stills(arrays, look, geo, duration))
         st = _staged(geo, stage, plan, None)
         page = np.ascontiguousarray(arr)
-        return fade(VideoClip(frame_function=lambda time: st.frame(page, time), duration=duration),
-                    t.fade)
+        clip = VideoClip(frame_function=lambda time: st.frame(page, time), duration=duration)
+        return fade(frozen(clip, freezes), t.fade)
     base = ImageClip(arr).with_duration(duration)
     return _faded([base, *_caption_layers(captions, frame, duration, t.caption_fade, look.caption,
                                           u=scale)],
-                  frame, duration, t.fade)
+                  frame, duration, t.fade, freezes)
 
 
 # --- output ------------------------------------------------------------------

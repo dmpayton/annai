@@ -159,6 +159,15 @@ def existing_file() -> Parser:
     return parse
 
 
+def voice_mode() -> Parser:
+    """``audio.voice``: the keyword ``captions`` or ``false`` (files are per scene or card)."""
+    def parse(value: Any, dotted: str, base: Path) -> str | bool:
+        if value is False or value == "captions":
+            return value
+        raise _fail(dotted, "must be 'captions' or false")
+    return parse
+
+
 def text() -> Parser:
     def parse(value: Any, dotted: str, base: Path) -> str:
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -315,6 +324,8 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "music_loop": Key(boolean(), True, "compose"),
         "duck": Key(number(0, 1), 0.35, "compose"),  # music level under a voice; 1: no ducking
         "voice_volume": Key(number(0, 2), 1.0, "compose"),
+        # The voice of scenes and cards that set none: speak their captions, or silence.
+        "voice": Key(voice_mode(), False, "compose"),
     },
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
@@ -530,6 +541,7 @@ class AudioLook:
     music_loop: bool = True
     duck: float = 0.35
     voice_volume: float = 1.0
+    voice: Literal["captions", False] = False
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set
@@ -634,6 +646,15 @@ def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     if template is None:
         return settings
     return replace(settings, caption=replace(settings.caption, template=template))
+
+
+def scene_voice(sc: "Scenario", scene: str) -> "Path | Literal['captions', False]":
+    """A scene's or card's voice: its own ``voice``, else ``audio.voice``."""
+    own = (sc.intro if scene == "_intro" else sc.outro if scene == "_outro"
+           else sc.scenes[scene])
+    if own is not None and own.voice is not None:
+        return own.voice
+    return effective_settings(sc, None).audio.voice
 
 
 # Keys hashed through a derived input instead of by value (the canvas, see cache.py).

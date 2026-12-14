@@ -619,3 +619,58 @@ def test_zoom_up_to_a_raised_max_scale_accepted(tmp_path):
     steps = _steps(tmp_path, [{"zoom": 4}, {"click": "a", "zoom": 3.5}],
                    style={"zoom": {"max_scale": 4}})
     assert [steps[0].arg, steps[1].zoom] == [4.0, 3.5]
+
+
+# --- voice ------------------------------------------------------------------------------------
+
+def test_scene_and_card_voice_file_resolves_against_the_scenario(tmp_path):
+    (tmp_path / "vo").mkdir()
+    (tmp_path / "vo" / "a.wav").write_bytes(b"x")
+    (tmp_path / "vo" / "intro.wav").write_bytes(b"x")
+    sc = load_scenario(make_scenario(
+        tmp_path, {"a": {"steps": [{"go": "/"}], "voice": "vo/a.wav"},
+                   "b": {"still": "b.png", "voice": False}, "c": {"steps": [{"go": "/"}]}},
+        intro={"card": "Hi", "voice": "vo/intro.wav"}))
+    assert sc.scenes["a"].voice == (tmp_path / "vo" / "a.wav").resolve()
+    assert sc.scenes["b"].voice is False
+    assert sc.scenes["c"].voice is None
+    assert sc.intro.voice == (tmp_path / "vo" / "intro.wav").resolve()
+
+
+def test_a_file_named_captions_is_written_dot_slash(tmp_path):
+    (tmp_path / "captions").write_bytes(b"x")
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"steps": [{"go": "/"}], "voice": "./captions"}}))
+    assert sc.scenes["a"].voice == (tmp_path / "captions").resolve()
+
+
+@pytest.mark.parametrize("value,match", [
+    ("nope.wav", "scene 'a': key 'voice': file not found"),
+    (True, "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    (3, "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    ("", "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    ("captions", "scene 'a': key 'voice': 'captions' needs audio.tts"),
+])
+def test_scene_voice_errors(tmp_path, value, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"steps": [{"go": "/"}], "voice": value}}))
+
+
+def test_card_voice_errors(tmp_path):
+    with pytest.raises(ScenarioError, match="intro: key 'voice': file not found"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    intro={"card": "Hi", "voice": "nope.wav"}))
+    with pytest.raises(ScenarioError, match="outro: key 'voice': 'captions' needs audio.tts"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    outro={"card": "Bye", "voice": "captions"}))
+
+
+def test_audio_voice_default_and_captions_without_tts(tmp_path):
+    from annai.settings import effective_settings
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}}, audio={"voice": False}))
+    assert effective_settings(sc).audio.voice is False
+    with pytest.raises(ScenarioError, match="audio: key 'voice': 'captions' needs audio.tts"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    audio={"voice": "captions"}))
+    with pytest.raises(ScenarioError, match="audio: key 'voice': must be 'captions' or false"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    audio={"voice": "vo.wav"}))

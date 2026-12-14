@@ -25,8 +25,9 @@ SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur"
 # The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
-SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style")
-CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html")
+SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style", "voice")
+CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html",
+             "voice")
 SITE_KEYS = {
     "base_url": None, "blur": None,
     "auth": ("hook",), "browser": ("executable",), "style": STYLE_KEYS,
@@ -245,6 +246,9 @@ class Scene(BaseModel):
     caption: str | None = None
     hold: float | None = None
     style: dict = {}  # a settings Tree restricted to settings.SCENE_STYLE_BLOCKS
+    # A voiceover file (resolved, exists at load), "captions" (speak the captions) or False
+    # (silent); None: audio.voice decides.
+    voice: Path | Literal["captions", False] | None = None
 
 
 class Card(BaseModel):
@@ -262,6 +266,7 @@ class Card(BaseModel):
     logo: Path | Literal[False] | None = None
     hold: float | None = None
     html: Path | None = None
+    voice: Path | Literal["captions", False] | None = None  # as Scene.voice
 
 
 class Style(BaseModel):
@@ -369,6 +374,16 @@ def _existing(value: Any, base: Path, key: str) -> Path:
     if not path.is_file():
         raise ScenarioError(f"key {key!r}: file not found: {path}")
     return path
+
+
+def _voice(value: Any, base: Path) -> Path | Literal["captions", False] | None:
+    """A scene's or card's ``voice``: a file path (must exist), the keyword ``captions`` (a file
+    named so is written ``./captions``), or ``false``."""
+    if value is None or value is False or value == "captions":
+        return value
+    if not isinstance(value, str) or not value.strip():
+        raise ScenarioError("key 'voice': must be a file path, 'captions' or false")
+    return _existing(value, base, "voice")
 
 
 def _logo(value: Any, base: Path) -> Path | Literal[False] | None:
@@ -505,6 +520,8 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
         fields["logo"] = _logo(raw.get("logo"), root)
         if has_html:
             fields["html"] = _existing(raw["html"], root, "html")
+        if raw.get("voice") is not None:
+            fields["voice"] = _voice(raw["voice"], root)
         if raw.get("hold") is not None:
             try:
                 hold = parse_duration(raw["hold"])
@@ -570,6 +587,10 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         except ScenarioError as exc:
             raise ScenarioError(f"scene {name!r}: {exc}") from None
     style = _parse_scene_style(name, raw.get("style"), root)
+    try:
+        voice = _voice(raw.get("voice"), root)
+    except ScenarioError as exc:
+        raise ScenarioError(f"scene {name!r}: {exc}") from None
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -585,6 +606,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             caption=caption,
             hold=hold,
             style=style,
+            voice=voice,
         )
     except (ValueError, ValidationError) as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
@@ -646,6 +668,7 @@ def _check_settings(sc: Scenario) -> None:
     from annai.settings import effective_settings  # annai.settings imports this module
 
     video = effective_settings(sc)
+    _check_voices(sc, video)
     for name, scene in sc.scenes.items():
         settings = video
         if scene.style:
@@ -654,6 +677,21 @@ def _check_settings(sc: Scenario) -> None:
             except ScenarioError as exc:
                 raise ScenarioError(f"scene {name!r}: {exc}") from None
         _check_zooms(name, scene, settings.zoom.max_scale)
+
+
+def _check_voices(sc: Scenario, video: Any) -> None:
+    """``voice: captions`` (in ``audio`` or on a scene or card) needs ``audio.tts``."""
+    if getattr(video.audio, "tts", None):
+        return
+    needs = "key 'voice': 'captions' needs audio.tts"
+    if video.audio.voice == "captions":
+        raise ScenarioError(f"audio: {needs}")
+    for which, card in (("intro", sc.intro), ("outro", sc.outro)):
+        if card is not None and card.voice == "captions":
+            raise ScenarioError(f"{which}: {needs}")
+    for name, scene in sc.scenes.items():
+        if scene.voice == "captions":
+            raise ScenarioError(f"scene {name!r}: {needs}")
 
 
 def _check_zooms(name: str, scene: Scene, max_scale: float) -> None:

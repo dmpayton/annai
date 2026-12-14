@@ -8,7 +8,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from annai.audio import AUDIO_BITRATE, close_audio, mix, music_track
+from annai.audio import (
+    AUDIO_BITRATE, VOICE_PAD, WARN_FREEZE, Freeze, calm_frames, close_audio, extra, mapped, mix,
+    music_track, overrun_warning, plan_file_voice, voice_duration, voice_track,
+)
 from annai.browser import executable
 from annai.cache import (
     clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
@@ -18,17 +21,17 @@ from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
     image_clip, scene_clip, write_outputs, write_video,
 )
-from annai.models import Card, Scenario, effective_style
+from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
     safe_accent, still_html,
 )
-from annai.settings import effective_settings, gif_size_for
+from annai.settings import effective_settings, gif_size_for, scene_voice
 from annai.sprites import parse_color
 from annai.stage import (
     draws_frame, frame_html, full_canvas, layout, scene_plan, upscale_warning, url_segments,
 )
-from annai.timeline import load_timeline
+from annai.timeline import load_timeline, timeline_tail
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
 
@@ -102,6 +105,19 @@ def _canvas_array(png: Path, size: tuple[int, int]) -> np.ndarray:
 def _may_zoom(look, scene) -> bool:
     """Whether a scene can have a camera: automatic zoom on, or a step with a zoom."""
     return look.zoom.auto or any(step.zoom_value is not None for step in scene.steps)
+
+
+def _step_hold(scene: Scene, index: int) -> float | None:
+    """The ``hold`` step ``index`` (1-based) already has: its ``hold:`` key, or a hold step's."""
+    step = scene.steps[index - 1]
+    if step.hold is not None:
+        return step.hold
+    return step.arg if step.verb == "hold" else None
+
+
+def _voiced_hold(hold: float, fade: float, voice: float) -> float:
+    """A card's or still's hold, long enough for its voice (spec 9.3): no freeze, no warning."""
+    return max(hold, fade + voice + VOICE_PAD + fade)
 
 
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
@@ -205,6 +221,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     out = output_path(sc)
     clips = []
     audio = None
+    voices = []  # voice tracks; closed with ``audio`` once mixed, else on their own
     try:
         # Planning reads files (timelines, stills, card templates, logos) that may have
         # changed since load, so it sits inside the try: any failure is a BuildError.
@@ -212,12 +229,22 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         resized = []  # recorded scenes whose timeline viewport is not the scenario's
         rescaled = []  # recorded scenes filmed at another device scale than output.scale
         looks = {name: effective_settings(sc, name) for name in states}
+        # Each scene's and card's voice (its own, else audio.voice) and the file lengths,
+        # read with the file closed at once.
+        voice_of = {name: scene_voice(sc, name) for name in states}
+        for name, voice in voice_of.items():
+            if voice == "captions":  # rejected at load until audio.tts exists
+                raise BuildError(f"scene {name}: voice: 'captions' needs audio.tts")
+        seconds = {name: voice_duration(v) for name, v in voice_of.items() if isinstance(v, Path)}
         for name in states:
             timing = looks[name].timing
             if name in ("_intro", "_outro"):
                 card = sc.intro if name == "_intro" else sc.outro
                 job = jobs[("card", name)] = card_job(card)
-                plans.append((name, "card", (job, card.hold or timing.card_hold)))
+                hold = card.hold or timing.card_hold
+                if name in seconds:
+                    hold = _voiced_hold(hold, timing.fade, seconds[name])
+                plans.append((name, "card", (job, hold)))
             elif recorded(sc, name):
                 tl = load_timeline(timeline_path(sc, name))
                 if tl is None:  # status() checked this; the file changed since
@@ -234,6 +261,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             else:
                 scene = sc.scenes[name]
                 hold = scene.hold if scene.hold is not None else timing.still_hold
+                if name in seconds:
+                    hold = _voiced_hold(hold, timing.fade, seconds[name])
                 job = still_job(scene.still)
                 if job is not None:
                     jobs[("still", name)] = job
@@ -261,23 +290,49 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for key, job in jobs.items():
             if key[0] == "frame" and pngs[job] not in frames:
                 frames[pngs[job]] = _canvas_array(pngs[job], geo.canvas)
-        # The overlay plan and camera of every scene that may zoom, over what is filmed (the
-        # timeline cut to the recording's end, as scene_clip cuts it). Other scenes have no
-        # camera: scene_clip plans them itself, so a build without zoom reads nothing more.
+        # The overlay plan and camera of every scene that may zoom or has a voice, over what is
+        # filmed (the timeline cut to the recording's end, as scene_clip cuts it). Other scenes
+        # have no camera: scene_clip plans them itself, so a build without zoom or voice reads
+        # nothing more. A voiced scene's freezes are planned on the same plan, at calm frames,
+        # against the timeline's own tail (never the current settle: spec 9.3).
         accent = parse_color(safe_accent(style))
+        freezes: dict[str, list[Freeze]] = {}
+        voice_at: dict[str, float] = {}  # voiced scene or card -> voice start, source time
         for name, kind, data in plans:
-            if kind != "video" or not _may_zoom(looks[name], sc.scenes[name]):
+            if kind != "video":
+                if name in seconds:
+                    voice_at[name] = looks[name].timing.fade
+                continue
+            if name not in seconds and not _may_zoom(looks[name], sc.scenes[name]):
                 continue
             tl, spans, _ = data
             end = min(tl.end, clip_duration(clip_path(sc, name)))
             if end <= tl.start:
                 continue  # scene_clip reports it
             arrays = [(s, e, caption_array(pngs[caption_job(page)])) for s, e, page in spans]
-            scene_plans[name] = scene_plan(tl.model_copy(update={"end": end}), sc.scenes[name],
-                                           arrays, looks[name], accent, geo)
+            plan, rects = scene_plans[name] = scene_plan(
+                tl.model_copy(update={"end": end}), sc.scenes[name], arrays, looks[name], accent,
+                geo)
+            if name not in seconds:
+                continue
+            length = end - tl.start
+            freezes[name], voice_at[name] = plan_file_voice(
+                length, timeline_tail(tl), looks[name].timing.fade, seconds[name],
+                calm_frames(plan, rects, length))
+            if extra(freezes[name]) > WARN_FREEZE:
+                scene = sc.scenes[name]
+                last = len(scene.steps)  # a file voice's freezes are the last step's to fix
+                warnings.warn(overrun_warning(name, last, extra(freezes[name]),
+                                              _step_hold(scene, last)), UserWarning, stacklevel=2)
         forced = not geo.passthrough or any(r is not None for _, r in scene_plans.values())
         card_stage = StageInputs(geo=full_canvas(geo), force_staged=forced)
+        voice_spans = []  # (start, end) in the video, for ducking
         for name, kind, data in plans:
+            offset = sum(c.duration for c in clips)
+            if name in voice_at:
+                start = offset + mapped(voice_at[name], freezes.get(name, []))
+                voices.append(voice_track(voice_of[name], start, video_look.audio.voice_volume))
+                voice_spans.append((start, start + seconds[name]))
             if kind == "card":
                 job, hold = data
                 clips.append(image_clip(_exact(pngs[job], geo.canvas), hold, [], geo.canvas,
@@ -293,9 +348,11 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                         f"scene {name}: clip frames are {_size(got)}, {expected}. "
                         f"Re-record it: annai record {sc.path.name} {name}")
 
+                # Only voiced scenes take freezes: every other call is as before.
+                frozen = {"freezes": freezes[name]} if freezes.get(name) else {}
                 try:
                     clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name],
-                                      stage_for(segs, pngs, name))
+                                      stage_for(segs, pngs, name), **frozen)
                 except FrameSizeError as e:  # staged: checked against the page before drawing
                     raise wrong_size(e.size) from None
                 clips.append(clip)
@@ -310,8 +367,9 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")
-        # The soundtrack: music under the whole video (no voices yet, so nothing ducks).
-        audio = mix([music_track(video_look.audio, total, [])])
+        # The soundtrack: music under the whole video, ducked under the voices.
+        audio = mix([music_track(video_look.audio, total, voice_spans), *voices], total)
+        voices = []  # closed with the mix
         bitrate = (video_bitrate(max_size, total, AUDIO_BITRATE if audio is not None else 0)
                    if max_size else None)
         done, clips = clips, []  # write_video closes what it is given
@@ -337,4 +395,6 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for clip in clips:
             close_clip(clip)
         close_audio(audio)
+        for track in voices:
+            close_audio(track)
     return out

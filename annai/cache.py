@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from annai.models import Scenario, effective_style, is_image_background
-from annai.settings import DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for
+from annai.settings import (
+    DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
+)
 from annai.stage import canvas_size, draws_frame
 from annai.timeline import load_timeline
 
@@ -32,9 +34,9 @@ _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
 # settings.fingerprint_inputs, and only when they differ from the defaults.
-NEW_SCENE_FIELDS: tuple[str, ...] = ("style",)
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice")
 NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
-NEW_CARD_FIELDS: tuple[str, ...] = ()
+NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
 # The Style keys the card dump has always hashed; new flat style keys are settings inputs.
 _CARD_STYLE_KEYS = {"caption_font", "accent", "logo", "card_template"}
 
@@ -205,6 +207,11 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     parts.append(_json(list(COMPOSE_ASSETS)))
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
+    voice = scene_voice(sc, scene)
+    if voice is not False:  # a file (its bytes too) or captions; silence hashes as before
+        parts.append(_json(["voice", _portable(voice, sc.root)]))
+        if isinstance(voice, Path):
+            files.append(voice)
     look = effective_settings(sc, scene)
     if draws_frame(look, sc.viewport):  # the frame template draws every page's background
         files.append(_ASSETS / FRAME_ASSET)

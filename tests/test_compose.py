@@ -1099,3 +1099,58 @@ def test_transcode_is_an_argv_list_without_a_shell(tmp_path, monkeypatch):
     assert isinstance(seen["cmd"], list) and not seen["kw"].get("shell")
     assert str(src) in seen["cmd"] and str(dst) == seen["cmd"][-1]
     assert "libopus" in seen["cmd"] and "libvpx-vp9" in seen["cmd"]
+
+
+# --- voice freezes ----------------------------------------------------------------------------
+
+def cursor_x(frame, y=17):
+    """The leftmost white column of the cursor's body on row ``y`` (None: not there)."""
+    cols = np.flatnonzero(frame[y, :, :].min(axis=1) > 230)
+    return int(cols[0]) if len(cols) else None
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_freeze_holds_the_frame_and_the_cursor_resumes(grey_mp4, staged):
+    from annai.settings import DEFAULT_SETTINGS
+    from annai.stage import layout
+    stage = (compose.StageInputs(geo=layout(DEFAULT_SETTINGS, VP, 1), force_staged=True)
+             if staged else None)
+    glide = [(round(0.2 + i * TICK, 3), 10.0 + i, 10.0) for i in range(36)]  # x 10 -> 45
+    t = tl(cursor=glide)
+    plain = scene_clip(grey_mp4, t, [], Style(), stage=stage)
+    frozen = scene_clip(grey_mp4, t, [], Style(), stage=stage, freezes=[(0.8, 0.5)])
+    try:
+        assert frozen.duration == pytest.approx(plain.duration + 0.5, abs=0.05)
+        held = plain.get_frame(0.8).copy()
+        for out in (0.8, 0.96, 1.12, 1.28):  # the freeze: the same frame throughout
+            assert np.array_equal(frozen.get_frame(out), held)
+        x_hold = cursor_x(held)
+        assert x_hold is not None
+        after = frozen.get_frame(1.5)  # source 1.0: the glide goes on from where it stopped
+        assert np.array_equal(after, plain.get_frame(1.0))
+        assert cursor_x(after) > x_hold
+        # the fade-out is at the new end, not at the old one
+        assert frozen.get_frame(frozen.duration - 0.01).max() < 40
+        assert is_grey(frozen.get_frame(plain.duration - 0.01)[2, 2])
+    finally:
+        compose.close_clip(plain), compose.close_clip(frozen)
+
+
+def test_image_clip_freeze_extends_it(red_png):
+    clip = image_clip(np.full((48, 64, 3), 128, np.uint8), 2.0, [(0.0, 2.0, red_png)], VP,
+                      freezes=[(1.0, 1.0)])
+    try:
+        assert clip.duration == pytest.approx(3.0)
+        assert np.array_equal(clip.get_frame(1.5), clip.get_frame(1.0))
+    finally:
+        compose.close_clip(clip)
+
+
+def test_no_freezes_is_the_same_clip_graph(grey_mp4):
+    a = scene_clip(grey_mp4, tl(), [], Style())
+    b = scene_clip(grey_mp4, tl(), [], Style(), freezes=[])
+    try:
+        assert a.duration == b.duration
+        assert np.array_equal(a.get_frame(1.0), b.get_frame(1.0))
+    finally:
+        compose.close_clip(a), compose.close_clip(b)
