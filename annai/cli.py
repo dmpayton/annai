@@ -142,18 +142,28 @@ def build_cmd(
 @app.command(name="voices")
 def voices_cmd(
     names: Annotated[Optional[list[str]], typer.Argument(
-        help="Piper voices to download (with --get), e.g. en_US-amy-medium or "
-             "hub:<slug>.")] = None,
+        help="Voices to show, or to download with --get: e.g. en_US-amy-medium, "
+             "piper:en_US-amy-medium or hub:<slug>.")] = None,
     get: Annotated[bool, typer.Option(
         "--get", help="Download the named voices: piper voices from Hugging Face "
                       "(rhasspy/piper-voices), hub:<slug> voices via piperhub.org. "
                       "ANNAI_OFFLINE=1 refuses.")] = False,
 ) -> None:
-    """List the installed TTS engines and voices, or download piper voices with --get."""
+    """List the installed TTS engines and voices, show the named voices, or download them
+    with --get."""
     if not get:
-        if names:
-            raise _fail("naming voices downloads them: annai voices --get NAME [NAME...]", 2)
-        voice_lookup.report(typer.echo)
+        if not names:
+            voice_lookup.report(typer.echo)
+            return
+        for index, name in enumerate(names):
+            if index:
+                typer.echo("")
+            try:
+                voice_lookup.details(name, typer.echo)
+            except ValueError as exc:
+                raise _fail(str(exc), 2) from None
+            except voice_lookup.VoiceError as exc:
+                raise _fail(str(exc), 1) from None
         return
     if not names:
         raise _fail("--get needs at least one voice name, e.g. en_US-amy-medium", 2)

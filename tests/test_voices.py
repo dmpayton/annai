@@ -300,10 +300,10 @@ def test_voices_lists_piper_voices_by_dir_and_engines(env, monkeypatch):
     assert re.search(r"piper\s+installed", out)
     assert re.search(r"espeak-ng\s+not found", out)
     assert str(env / "mine") in out and str(env / "usr") in out
-    assert re.search(r"en_US-amy-medium\s+en_US\s+medium\s+3\.0 MB\s+\.", out)
+    assert re.search(r"en_US-amy-medium\s+en_US\s+medium\s+1 spk\s+3\.0 MB\s+\.", out)
     assert re.search(r"de_DE-thorsten-high\s+de_DE\s+high\s+.*de/de_DE/thorsten/high", out)
     assert out.index(str(env / "mine")) < out.index("en_US-amy-medium") < out.index(str(env / "usr"))
-    assert f"annai voices --get NAME downloads to {env / 'mine'}" in out
+    assert f"annai voices --get NAME (or hub:SLUG) downloads to {env / 'mine'};" in out
     assert "espeak-ng voices" not in out
 
 
@@ -319,10 +319,6 @@ def test_voices_lists_espeak_voices_when_installed(env):
     assert "no piper voices" in result.output.lower()
 
 
-def test_voices_names_need_get(env):
-    result = runner.invoke(cli.app, ["voices", "en_US-amy-medium"])
-    assert result.exit_code == 2
-    assert "--get" in result.output
 
 
 # --- annai voices --get (a local server, never the network) ----------------------------------
@@ -1122,3 +1118,69 @@ def test_hub_source_records_the_catalog_metadata(env, phub):
     assert runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"]).exit_code == 0
     meta = json.loads(_hub_files(env, "arctic-english-us-medium")[2].read_text())
     assert (meta["quality"], meta["lang"], meta["speakers"]) == ("high", "en", 2)
+
+
+# --- annai voices <name>, and the listing's speakers and hub section -------------------------
+
+def test_voice_details_with_speakers_paged_to_50(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    model = multi_voice(env / "mine", "en_US-libritts-high", {f"p{i}": i for i in range(60)})
+    result = runner.invoke(cli.app, ["voices", "piper:en_US-libritts-high@p3"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0] == "piper:en_US-libritts-high"
+    assert re.fullmatch(r"\s+path\s+" + re.escape(str(model)), lines[1])
+    assert re.search(r"language\s+en_US", result.output) and re.search(r"quality\s+medium", result.output)
+    assert re.search(r"speakers\s+60", result.output)
+    rows = [line for line in lines if re.fullmatch(r"\s+\d+\s+p\d+", line)]
+    assert len(rows) == 50 and rows[0].split() == ["0", "p0"] and rows[-1].split() == ["49", "p49"]
+    assert lines[-1].strip() == "(the first 50 of 60)"
+    bare = runner.invoke(cli.app, ["voices", "en_US-libritts-high"])
+    assert bare.exit_code == 0 and bare.output == result.output
+
+
+def test_voice_details_single_speaker_and_hub_licence(env, monkeypatch):
+    put_voice(env / "xdg" / "piper-voices", "amy")
+    one = runner.invoke(cli.app, ["voices", "amy"])
+    assert one.exit_code == 0, one.output
+    assert re.search(r"speakers\s+1$", one.output, re.M) and "licence" not in one.output
+    onnx = put_hub_voice(env / "xdg" / "piper-voices", "evil-voice")
+    onnx.with_name("evil-voice.source.json").write_text(json.dumps(
+        {"license": f"MIT{ESC}", "page": "https://piperhub.org/model/evil-voice/"}))
+    hub = runner.invoke(cli.app, ["voices", "hub:evil-voice"])
+    assert hub.exit_code == 0, hub.output
+    assert hub.output.splitlines()[0] == "hub:evil-voice"
+    assert re.search(r"licence\s+MIT\[2J\]0;pwned$", hub.output, re.M)
+    assert "\x1b" not in hub.output and "piperhub.org/model/evil-voice/" in hub.output
+
+
+def test_voice_details_speaker_names_are_cleaned(env):
+    multi_voice(env / "xdg" / "piper-voices", "evil", {f"a{ESC}": 0, "b": 1})
+    result = runner.invoke(cli.app, ["voices", "evil"])
+    assert result.exit_code == 0 and "\x1b" not in result.output and "a[2J]0;pwned" in result.output
+
+
+def test_voice_details_of_a_voice_not_installed(env):
+    for name, get in (("en_US-amy-medium", "en_US-amy-medium"), ("hub:x-y", "hub:x-y")):
+        result = runner.invoke(cli.app, ["voices", name])
+        assert result.exit_code == 1
+        assert f"(run: annai voices --get {get})" in result.output
+    bad = runner.invoke(cli.app, ["voices", "hub:Bad"])
+    assert bad.exit_code == 2
+
+
+def test_voices_lists_speakers_and_hub_voices(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    multi_voice(env / "mine", "arctic", ARCTIC)
+    put_voice(env / "mine", "amy", onnx=b"x" * 3_000_000)
+    onnx = put_hub_voice(env / "mine", "glados-voice")
+    onnx.with_name("glados-voice.source.json").write_text(json.dumps({"license": "MIT"}))
+    put_hub_voice(env / "usr", "other-voice")
+    out = runner.invoke(cli.app, ["voices"]).output
+    assert re.search(r"amy\s+en_US\s+medium\s+1 spk\s+3\.0 MB\s+\.", out)
+    assert re.search(r"arctic\s+en_US\s+medium\s+4 spk", out)
+    piper_part, hub_part = out.split("PiperHub voices", 1)
+    assert "glados-voice" not in piper_part
+    assert re.search(r"glados-voice\s+en_US\s+medium\s+1 spk\s+[\d.]+ MB\s+MIT", hub_part)
+    assert re.search(r"other-voice\s+.*not specified", hub_part)
+    assert str(env / "mine" / "hub") in hub_part and str(env / "usr" / "hub") in hub_part

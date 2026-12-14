@@ -383,6 +383,8 @@ class VoiceInfo:
     quality: str
     size: int  # bytes of the .onnx
     where: str  # its dir, relative to the search dir ("." at the top)
+    speakers: int = 1
+    licence: str = ""  # hub voices: from <slug>.source.json
 
 
 def _config(onnx: Path) -> dict[str, Any]:
@@ -393,29 +395,48 @@ def _config(onnx: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _info(onnx: Path, root: Path, hub: bool = False) -> VoiceInfo:
+    """What the listing shows of one voice (text from its json, cleaned)."""
+    stem = onnx.name[:-len(".onnx")]
+    data = _config(onnx)
+    lang, audio = data.get("language"), data.get("audio")
+    lang = lang if isinstance(lang, dict) else {}
+    audio = audio if isinstance(audio, dict) else {}
+    parts = stem.split("-")
+    licence = ""
+    if hub:
+        from annai.piperhub import source  # it imports this module
+        licence = clean(source(onnx).get("license"), 60) or "not specified"
+    return VoiceInfo(
+        name=stem,
+        language=clean(lang.get("code") or ("?" if hub else parts[0]), 20),
+        quality=clean(audio.get("quality") or (parts[-1] if len(parts) > 2 and not hub else "?"), 20),
+        size=onnx.stat().st_size,
+        where=onnx.parent.relative_to(root).as_posix(),
+        speakers=len(speakers(data)),
+        licence=licence)
+
+
 def installed_voices(root: Path) -> list[VoiceInfo]:
-    """Every complete piper voice under ``root``, in the order ``find_voice`` meets them."""
+    """Every complete piper voice under ``root`` (not ``root/hub``), in the order
+    ``find_voice`` meets them."""
     found = []
     if not root.is_dir():
         return found
     for here, files in _walk(root):
         for name in files:
             onnx = here / name
-            if not name.endswith(".onnx") or not _complete(onnx):
-                continue
-            stem = name[:-len(".onnx")]
-            data = _config(onnx)
-            lang, audio = data.get("language"), data.get("audio")
-            lang = lang if isinstance(lang, dict) else {}
-            audio = audio if isinstance(audio, dict) else {}
-            parts = stem.split("-")
-            found.append(VoiceInfo(
-                name=stem,
-                language=str(lang.get("code") or parts[0]),
-                quality=str(audio.get("quality") or (parts[-1] if len(parts) > 2 else "?")),
-                size=onnx.stat().st_size,
-                where=here.relative_to(root).as_posix()))
+            if name.endswith(".onnx") and _complete(onnx):
+                found.append(_info(onnx, root))
     return found
+
+
+def hub_voices(root: Path) -> list[VoiceInfo]:
+    """Every complete PiperHub voice in ``root/hub``, by slug."""
+    hub = root / HUB
+    if not hub.is_dir():
+        return []
+    return [_info(onnx, hub, hub=True) for onnx in sorted(hub.glob("*.onnx")) if _complete(onnx)]
 
 
 def espeak_voices() -> str | None:
@@ -434,15 +455,23 @@ def megabytes(size: int) -> str:
     return f"{size / 1e6:.1f} MB"
 
 
+def _rows(echo: Callable[[str], None], rows: list[tuple[VoiceInfo, str]]) -> None:
+    width = max((len(v.name) for v, _ in rows), default=0)
+    for v, tail in rows:
+        echo(f"    {v.name:<{width}}  {v.language:<6} {v.quality:<7} {v.speakers:>4} spk "
+             f"{megabytes(v.size):>9}  {tail}".rstrip())
+
+
 def report(echo: Callable[[str], None]) -> None:
-    """What ``annai voices`` prints: engines, piper voices per search dir, espeak-ng voices."""
+    """What ``annai voices`` prints: engines, piper voices per search dir, PiperHub voices,
+    espeak-ng voices."""
     echo("Engines:")
     for engine in ENGINES:
         path = shutil.which(engine)
         state = f"installed ({path})" if path else f"not found (install it: {INSTALL[engine]})"
         echo(f"  {engine:<10} {state}")
     echo("")
-    echo("Piper voices (audio.tts: piper:<name>), searched in this order:")
+    echo("Piper voices (audio.tts: piper:<name>[@<speaker>]), searched in this order:")
     mine = {Path(d).expanduser() for d in os.environ.get("ANNAI_VOICES", "").split(os.pathsep) if d}
     total = 0
     seen: set[str] = set()  # names found in an earlier place: later copies are shadowed
@@ -458,19 +487,74 @@ def report(echo: Callable[[str], None]) -> None:
         for v in found:
             rows.append((v, v.name in seen))
             seen.add(v.name)
-        width = max((len(v.name) for v in found), default=0)
-        for v, shadowed in sorted(rows, key=lambda r: r[0].name):  # stable: copies keep order
-            echo(f"    {v.name:<{width}}  {v.language:<6} {v.quality:<7} "
-                 f"{megabytes(v.size):>9}  {v.where}{'  (shadowed)' * shadowed}".rstrip())
+        _rows(echo, [(v, f"{v.where}{'  (shadowed)' * shadowed}")
+                     for v, shadowed in sorted(rows, key=lambda r: r[0].name)])
     if not total:
         echo("  No piper voices found.")
-    echo(f"annai voices --get NAME downloads to {download_dir()}")
+    echo("")
+    echo("PiperHub voices (audio.tts: hub:<slug>[@<speaker>]), in each dir's hub/:")
+    hubs = 0
+    seen = set()
+    for root in search_dirs():
+        found = hub_voices(root)
+        if not found:
+            continue
+        hubs += len(found)
+        echo(f"  {root / HUB}: {len(found)} voice{'s' * (len(found) != 1)}")
+        _rows(echo, [(v, f"{v.licence}{'  (shadowed)' * (v.name in seen)}") for v in found])
+        seen.update(v.name for v in found)
+    if not hubs:
+        echo("  None. Browse https://piperhub.org, then: annai voices --get hub:<slug>")
+    echo("")
+    echo(f"annai voices --get NAME (or hub:SLUG) downloads to {download_dir()}; "
+         f"annai voices NAME shows one voice")
     listing = espeak_voices()
     if listing is not None:
         echo("")
         echo("espeak-ng voices (audio.tts: espeak-ng:<name>, the Language column):")
         for line in listing.rstrip("\n").splitlines():
             echo(f"  {line}")
+
+
+SHOW_DETAIL_SPEAKERS = 50  # speakers listed by annai voices NAME
+
+
+def details(name: str, echo: Callable[[str], None]) -> None:
+    """``annai voices NAME``: one installed voice (``NAME``, ``piper:NAME`` or ``hub:SLUG``;
+    an ``@speaker`` is ignored): where it is, language, quality, licence (hub) and speakers.
+    Raises VoiceError when it is not installed, ValueError when it is not a voice name."""
+    kind, sep, voice = name.partition(":")
+    if not sep:
+        kind, voice = "piper", name
+    voice = voice.split("@", 1)[0]
+    if kind not in ("piper", "hub") or not voice or (kind == "hub" and not SLUG.fullmatch(voice)):
+        raise ValueError(f"not a voice: {name!r} (NAME, piper:NAME or hub:SLUG)")
+    hub = kind == "hub"
+    shown = f"hub:{voice}" if hub else f"piper:{voice}"
+    dirs = search_dirs()
+    model = find_hub(voice, dirs) if hub else find_voice(voice, dirs)
+    if model is None:
+        raise VoiceError(f"voice {shown} is not installed "
+                         f"(run: annai voices --get {'hub:' if hub else ''}{voice})")
+    root = model.parent
+    info = _info(model, root, hub=hub)
+    echo(shown)
+    echo(f"  path      {model}")
+    echo(f"  language  {info.language}")
+    echo(f"  quality   {info.quality}")
+    echo(f"  size      {megabytes(info.size)}")
+    if hub:
+        from annai.piperhub import page
+        echo(f"  licence   {info.licence}")
+        echo(f"  page      {page(voice)}")
+    found = speakers(_config(model))
+    echo(f"  speakers  {len(found)}")
+    if len(found) > 1:
+        width = len(str(found[-1][0]))
+        for sid, who in found[:SHOW_DETAIL_SPEAKERS]:
+            echo(f"    {sid:>{width}}  {clean(who, 60)}".rstrip())
+        if len(found) > SHOW_DETAIL_SPEAKERS:
+            echo(f"    (the first {SHOW_DETAIL_SPEAKERS} of {len(found)})")
 
 
 # --- download (annai voices --get) ----------------------------------------------------------
