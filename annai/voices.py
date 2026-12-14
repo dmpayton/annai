@@ -153,3 +153,206 @@ def resolve_preset(preset: TtsPreset) -> TtsPreset:
         raise ScenarioError(f"{where}: piper voice {preset.voice!r} not found in "
                             f"{', '.join(str(d) for d in dirs)} (run: annai voices)")
     return replace(preset, model=model)
+
+
+# --- listing ---------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class VoiceInfo:
+    name: str
+    language: str
+    quality: str
+    size: int  # bytes of the .onnx
+    where: str  # its dir, relative to the search dir ("." at the top)
+
+
+def _config(onnx: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(onnx.with_name(onnx.name + ".json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def installed_voices(root: Path) -> list[VoiceInfo]:
+    """Every complete piper voice under ``root``, sorted by name."""
+    found = []
+    if not root.is_dir():
+        return found
+    for here, files in _walk(root):
+        for name in files:
+            onnx = here / name
+            if not name.endswith(".onnx") or not _complete(onnx):
+                continue
+            stem = name[:-len(".onnx")]
+            data = _config(onnx)
+            lang = data.get("language") if isinstance(data.get("language"), dict) else {}
+            audio = data.get("audio") if isinstance(data.get("audio"), dict) else {}
+            parts = stem.split("-")
+            found.append(VoiceInfo(
+                name=stem,
+                language=str(lang.get("code") or parts[0]),
+                quality=str(audio.get("quality") or (parts[-1] if len(parts) > 2 else "?")),
+                size=onnx.stat().st_size,
+                where=here.relative_to(root).as_posix()))
+    return sorted(found, key=lambda v: (v.name, v.where))
+
+
+def espeak_voices() -> str | None:
+    """``espeak-ng --voices`` as printed, or None without espeak-ng (or when it fails)."""
+    if shutil.which("espeak-ng") is None:
+        return None
+    try:
+        done = subprocess.run(["espeak-ng", "--voices"], capture_output=True, text=True,
+                              timeout=30, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def megabytes(size: int) -> str:
+    return f"{size / 1e6:.1f} MB"
+
+
+def report(echo: Callable[[str], None]) -> None:
+    """What ``annai voices`` prints: engines, piper voices per search dir, espeak-ng voices."""
+    echo("Engines:")
+    for engine in ENGINES:
+        path = shutil.which(engine)
+        state = f"installed ({path})" if path else f"not found (install it: {INSTALL[engine]})"
+        echo(f"  {engine:<10} {state}")
+    echo("")
+    echo("Piper voices (audio.tts: piper:<name>), searched in this order:")
+    mine = {Path(d).expanduser() for d in os.environ.get("ANNAI_VOICES", "").split(os.pathsep) if d}
+    total = 0
+    for root in search_dirs():
+        note = " (ANNAI_VOICES)" if root in mine else ""
+        if not root.is_dir():
+            echo(f"  {root}{note}: not found")
+            continue
+        found = installed_voices(root)
+        total += len(found)
+        echo(f"  {root}{note}: {len(found)} voice{'s' * (len(found) != 1)}")
+        width = max((len(v.name) for v in found), default=0)
+        for v in found:
+            echo(f"    {v.name:<{width}}  {v.language:<6} {v.quality:<7} "
+                 f"{megabytes(v.size):>9}  {v.where}")
+    if not total:
+        echo("  No piper voices found.")
+    echo(f"annai voices --get NAME downloads to {download_dir()}")
+    listing = espeak_voices()
+    if listing is not None:
+        echo("")
+        echo("espeak-ng voices (audio.tts: espeak-ng:<name>, the Language column):")
+        for line in listing.rstrip("\n").splitlines():
+            echo(f"  {line}")
+
+
+# --- download (annai voices --get: the only network access in annai) --------------------------
+
+class VoiceError(Exception):
+    """A download failed: unknown name, unreachable server, bad checksum."""
+
+
+CHUNK = 1 << 20  # bytes per read
+_AGENT = {"User-Agent": "annai"}
+
+
+def _open(url: str):
+    return urllib.request.urlopen(urllib.request.Request(url, headers=_AGENT), timeout=60)
+
+
+def fetch_catalog() -> dict[str, Any]:
+    """``voices.json`` from the piper-voices repo: voice name -> its files, sizes and md5s."""
+    url = VOICES_URL + "voices.json"
+    try:
+        with _open(url) as response:
+            data = json.loads(response.read())
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise VoiceError(f"cannot fetch {url}: {getattr(exc, 'reason', exc)}") from None
+    if not isinstance(data, dict):
+        raise VoiceError(f"cannot fetch {url}: not a voice catalog")
+    return data
+
+
+def _lookup(catalog: dict[str, Any], name: str) -> dict[str, Any] | None:
+    if isinstance(catalog.get(name), dict):
+        return catalog[name]
+    for entry in catalog.values():  # an old name kept as an alias
+        if isinstance(entry, dict) and name in (entry.get("aliases") or []):
+            return entry
+    return None
+
+
+def _md5(path: Path) -> str:
+    h = hashlib.md5()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(CHUNK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _fetch(rel: str, dest: Path, size: int | None, md5: str | None,
+           echo: Callable[[str], None]) -> None:
+    """Stream ``VOICES_URL + rel`` to a hidden temp file in ``dest``'s dir, check the md5,
+    then rename it into place. Nothing is left behind on failure."""
+    url = VOICES_URL + urllib.parse.quote(rel)
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    part = Path(name)
+    h, done, shown = hashlib.md5(), 0, -1
+    try:
+        with os.fdopen(fd, "wb") as out, _open(url) as response:
+            total = size or int(response.headers.get("Content-Length") or 0)
+            for block in iter(lambda: response.read(CHUNK), b""):
+                out.write(block)
+                h.update(block)
+                done += len(block)
+                step = done * 10 // total if total else -1
+                if step != shown and total:  # every 10%
+                    shown = step
+                    echo(f"  {dest.name}  {megabytes(done)} / {megabytes(total)}")
+        if md5 and h.hexdigest() != md5:
+            raise VoiceError(f"{dest.name}: md5 mismatch (got {h.hexdigest()}, want {md5})")
+        os.replace(part, dest)
+    except (urllib.error.URLError, OSError) as exc:
+        raise VoiceError(f"cannot fetch {url}: {getattr(exc, 'reason', exc)}") from None
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def download(names: list[str], dest_dir: Path, echo: Callable[[str], None]) -> list[Path]:
+    """Download each named voice's ``.onnx`` and ``.onnx.json`` into ``dest_dir`` (flat).
+    Every name is checked against the catalog before anything is written; a file already
+    there with the right md5 is kept. Returns the ``.onnx`` paths."""
+    catalog = fetch_catalog()
+    entries = {}
+    for name in names:
+        entry = _lookup(catalog, name)
+        if entry is None:
+            close = difflib.get_close_matches(name, list(catalog), n=5, cutoff=0.6)
+            hint = f"; did you mean {', '.join(close)}?" if close else ""
+            raise VoiceError(f"unknown piper voice {name!r}{hint} "
+                             f"(the list: {VOICES_URL}voices.json)")
+        entries[name] = entry
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    got = []
+    for name, entry in entries.items():
+        files = entry.get("files") or {}
+        # the model first, then its config: a voice is found only once both are in place
+        wanted = sorted((rel for rel in files if rel.endswith((".onnx", ".onnx.json"))),
+                        key=lambda rel: rel.endswith(".json"))
+        if not any(rel.endswith(".onnx") for rel in wanted):
+            raise VoiceError(f"{name}: the catalog lists no .onnx file")
+        echo(f"{name} -> {dest_dir}")
+        for rel in wanted:
+            meta = files[rel] if isinstance(files[rel], dict) else {}
+            dest = dest_dir / rel.rsplit("/", 1)[-1]
+            md5 = meta.get("md5_digest")
+            if dest.is_file() and md5 and _md5(dest) == md5:
+                echo(f"  {dest.name}  already present")
+            else:
+                _fetch(rel, dest, meta.get("size_bytes"), md5, echo)
+            if rel.endswith(".onnx"):
+                got.append(dest)
+        echo(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
+    return got

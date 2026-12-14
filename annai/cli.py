@@ -13,6 +13,7 @@ from annai.cache import output_paths, recorded, status
 from annai.models import Scenario, ScenarioError, load_scenario
 from annai.recorder import RecordError, record_scene
 from annai.settings import effective_settings
+from annai import voices as voice_lookup
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Record scripted browser scenes and build them into an mp4.")
@@ -131,3 +132,25 @@ def build_cmd(
     for fmt, path in output_paths(sc, effective_settings(sc).output.formats).items():
         if fmt != "mp4":
             typer.echo(str(path))
+
+
+@app.command(name="voices")
+def voices_cmd(
+    names: Annotated[Optional[list[str]], typer.Argument(
+        help="Piper voices to download (with --get), e.g. en_US-amy-medium.")] = None,
+    get: Annotated[bool, typer.Option(
+        "--get", help="Download the named piper voices from Hugging Face "
+                      "(rhasspy/piper-voices). The only network access in annai.")] = False,
+) -> None:
+    """List the installed TTS engines and voices, or download piper voices with --get."""
+    if not get:
+        if names:
+            raise _fail("naming voices downloads them: annai voices --get NAME [NAME...]", 2)
+        voice_lookup.report(typer.echo)
+        return
+    if not names:
+        raise _fail("--get needs at least one voice name, e.g. en_US-amy-medium", 2)
+    try:
+        voice_lookup.download(names, voice_lookup.download_dir(), typer.echo)
+    except voice_lookup.VoiceError as exc:
+        raise _fail(str(exc), 1) from None

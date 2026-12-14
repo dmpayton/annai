@@ -251,3 +251,155 @@ def test_speak_keys_by_ident(tmp_path, monkeypatch):
     wav = speak(argv, "Hi", tmp_path / "c", ident=["preset", "piper:x", "abc"])
     assert wav.name == f"{tts_key(['preset', 'piper:x', 'abc'], 'Hi')}.wav"
     assert speak(argv, "Hi", tmp_path / "c") != wav  # keyed by argv without an ident
+
+
+# --- annai voices ----------------------------------------------------------------------------
+
+from typer.testing import CliRunner  # noqa: E402
+
+import annai.cli as cli  # noqa: E402
+
+runner = CliRunner()
+
+ESPEAK_VOICES = '''Pty Language       Age/Gender VoiceName          File                 Other Languages
+ 5  af              --/M      Afrikaans          gmw/af
+ 2  en-us           --/M      English_(America)  gmw/en-US            (en 3)
+'''
+
+
+def test_voices_lists_piper_voices_by_dir_and_engines(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    put_voice(env / "mine", "en_US-amy-medium", onnx=b"x" * 3_000_000)
+    put_voice(env / "usr" / "de" / "de_DE" / "thorsten" / "high", "de_DE-thorsten-high",
+              quality="high", lang="de_DE")
+    fake_bin(env / "bin", "piper")
+    result = runner.invoke(cli.app, ["voices"])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert re.search(r"piper\s+installed", out)
+    assert re.search(r"espeak-ng\s+not found", out)
+    assert str(env / "mine") in out and str(env / "usr") in out
+    assert re.search(r"en_US-amy-medium\s+en_US\s+medium\s+3\.0 MB\s+\.", out)
+    assert re.search(r"de_DE-thorsten-high\s+de_DE\s+high\s+.*de/de_DE/thorsten/high", out)
+    assert out.index(str(env / "mine")) < out.index("en_US-amy-medium") < out.index(str(env / "usr"))
+    assert f"annai voices --get NAME downloads to {env / 'mine'}" in out
+    assert "espeak-ng voices" not in out
+
+
+def test_voices_lists_espeak_voices_when_installed(env):
+    fake_bin(env / "bin", "espeak-ng",
+             "import sys\nassert sys.argv[1:] == ['--voices']\n"
+             f"print({ESPEAK_VOICES!r}, end='')")
+    result = runner.invoke(cli.app, ["voices"])
+    assert result.exit_code == 0, result.output
+    assert re.search(r"espeak-ng\s+installed", result.output)
+    assert re.search(r"piper\s+not found \(install it: uv tool install piper-tts\)", result.output)
+    assert "English_(America)" in result.output and "espeak-ng:<name>" in result.output
+    assert "no piper voices" in result.output.lower()
+
+
+def test_voices_names_need_get(env):
+    result = runner.invoke(cli.app, ["voices", "en_US-amy-medium"])
+    assert result.exit_code == 2
+    assert "--get" in result.output
+
+
+# --- annai voices --get (a local server, never the network) ----------------------------------
+
+import functools  # noqa: E402
+import hashlib  # noqa: E402
+import threading  # noqa: E402
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+
+class _Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """A local stand-in for the piper-voices repo: voices.json plus two voices' files, with
+    ``voices.VOICES_URL`` pointed at it. Returns (served dir, catalog)."""
+    root = tmp_path / "hub"
+    catalog = {}
+    for name, lang, quality in (("en_US-amy-medium", "en_US", "medium"),
+                                ("en_GB-alba-medium", "en_GB", "medium")):
+        family, speaker = lang.split("_")[0], name.split("-")[1]
+        rel = f"{family}/{lang}/{speaker}/{quality}"
+        files = {}
+        for suffix, body in ((".onnx", name.encode() * 50_000),
+                             (".onnx.json", json.dumps({"language": {"code": lang}}).encode()),
+                             ("MODEL_CARD", b"card")):
+            fname = suffix if suffix == "MODEL_CARD" else name + suffix
+            (root / rel).mkdir(parents=True, exist_ok=True)
+            (root / rel / fname).write_bytes(body)
+            files[f"{rel}/{fname}"] = {"size_bytes": len(body),
+                                       "md5_digest": hashlib.md5(body).hexdigest()}
+        catalog[name] = {"key": name, "name": speaker, "language": {"code": lang},
+                         "quality": quality, "files": files, "aliases": []}
+    (root / "voices.json").write_text(json.dumps(catalog))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(root)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(voices, "VOICES_URL", f"http://127.0.0.1:{server.server_port}/")
+    yield root, catalog
+    server.shutdown()
+    server.server_close()
+
+
+def test_get_downloads_into_the_first_search_dir(env, hub, monkeypatch):
+    root, _ = hub
+    monkeypatch.setenv("ANNAI_VOICES", os.pathsep.join([str(env / "mine"), str(env / "other")]))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium", "en_GB-alba-medium"])
+    assert result.exit_code == 0, result.output
+    for name, rel in (("en_US-amy-medium", "en/en_US/amy/medium"),
+                      ("en_GB-alba-medium", "en/en_GB/alba/medium")):
+        for suffix in (".onnx", ".onnx.json"):
+            got = env / "mine" / f"{name}{suffix}"
+            assert got.read_bytes() == (root / rel / f"{name}{suffix}").read_bytes()
+    assert not (env / "mine" / "MODEL_CARD").exists()
+    assert sorted(p.name for p in (env / "mine").iterdir()) == sorted(  # no part files left
+        f"{n}{s}" for n in ("en_US-amy-medium", "en_GB-alba-medium") for s in (".onnx", ".onnx.json"))
+    assert "en_US-amy-medium.onnx" in result.output and "MB" in result.output
+    assert find_voice("en_US-amy-medium", search_dirs()) == env / "mine" / "en_US-amy-medium.onnx"
+    # again: present and verified, nothing fetched
+    again = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert again.exit_code == 0 and "already" in again.output
+
+
+def test_get_defaults_to_the_xdg_dir(env, hub):
+    result = runner.invoke(cli.app, ["voices", "--get", "en_GB-alba-medium"])
+    assert result.exit_code == 0, result.output
+    assert (env / "xdg" / "piper-voices" / "en_GB-alba-medium.onnx.json").is_file()
+
+
+def test_get_unknown_name_lists_close_matches_and_fetches_nothing(env, hub):
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium", "en_US-ammy-medium"])
+    assert result.exit_code == 1
+    assert "unknown piper voice 'en_US-ammy-medium'" in result.output
+    assert "en_US-amy-medium" in result.output.split("did you mean", 1)[1]
+    assert not (env / "xdg" / "piper-voices").exists()
+
+
+def test_get_bad_md5_leaves_nothing(env, hub):
+    root, catalog = hub
+    entry = catalog["en_US-amy-medium"]
+    entry["files"]["en/en_US/amy/medium/en_US-amy-medium.onnx"]["md5_digest"] = "0" * 32
+    (root / "voices.json").write_text(json.dumps(catalog))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "md5 mismatch" in result.output
+    dest = env / "xdg" / "piper-voices"
+    assert not dest.exists() or list(dest.iterdir()) == []
+
+
+def test_get_unreachable_server_is_a_clean_error(env, monkeypatch):
+    monkeypatch.setattr(voices, "VOICES_URL", "http://127.0.0.1:9/")
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "cannot fetch" in result.output and "voices.json" in result.output
+
+
+def test_get_needs_names(env):
+    result = runner.invoke(cli.app, ["voices", "--get"])
+    assert result.exit_code == 2
