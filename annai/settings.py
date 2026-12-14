@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
 from annai.durations import parse_duration
 from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
+from annai.voices import TtsPreset, parse_preset
 
 if TYPE_CHECKING:
     from annai.models import Scenario
@@ -216,6 +217,18 @@ def choice_set(*values: str) -> Parser:
 _PLACEHOLDER = re.compile(r"\{(\w*)\}")
 
 
+def tts() -> Parser:
+    """``audio.tts``: an argv list (``argv``), or a preset string (``voices.parse_preset``:
+    ``piper:<voice>``, ``espeak-ng``, ``espeak-ng:<voice>``)."""
+    as_argv = argv(("out", "text"), ("out",))
+
+    def parse(value: Any, dotted: str, base: Path) -> "tuple[str, ...] | TtsPreset":
+        if isinstance(value, str):
+            return parse_preset(value, dotted, base)
+        return as_argv(value, dotted, base)
+    return parse
+
+
 def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
     """A command as an argv list (never run through a shell), with ``{name}`` placeholders."""
     def parse(value: Any, dotted: str, base: Path) -> tuple[str, ...]:
@@ -330,7 +343,9 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "voice": Key(voice_mode(), False, "compose"),
         # The TTS command, an argv run without a shell: {out} the wav to write, {text} the
         # text (else on stdin). Hashed by argv only: the engine and its model are not (D22).
-        "tts": Key(argv(("out", "text"), ("out",)), None, "compose"),
+        # Or a preset (piper:<voice>, espeak-ng[:<voice>]), hashed by the string and the
+        # voice's .onnx.json (fingerprint_inputs), never by a machine's path.
+        "tts": Key(tts(), None, "compose"),
     },
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
@@ -554,7 +569,7 @@ class AudioLook:
     duck: float = 0.35
     voice_volume: float = 1.0
     voice: Literal["captions", False] = False
-    tts: tuple[str, ...] | None = None
+    tts: "tuple[str, ...] | TtsPreset | None" = None
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set
@@ -702,6 +717,11 @@ def fingerprint_inputs(sc: "Scenario", scene: str, side: Side) -> tuple[dict[str
                 continue
             value = getattr(mine, field.name)
             if value == getattr(default, field.name):
+                continue
+            if isinstance(value, TtsPreset):  # the string, and the voice's .onnx.json bytes
+                inputs[f"{block}.{field.name}"] = value.spec
+                if value.config is not None:
+                    files.append(value.config)
                 continue
             inputs[f"{block}.{field.name}"] = value
             if key.is_file and isinstance(value, Path):

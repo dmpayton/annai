@@ -19,6 +19,7 @@ import numpy as np
 from moviepy import AudioClip, AudioFileClip, CompositeAudioClip, afx
 
 from annai.settings import AudioLook
+from annai.voices import TtsPreset
 from annai.timeline import FPS, TICK
 
 if TYPE_CHECKING:  # overlay imports compose, which imports this module
@@ -320,6 +321,15 @@ def tts_key(argv: list[str], text: str) -> str:
     return hashlib.sha256(json.dumps([list(argv), text]).encode()).hexdigest()
 
 
+def tts_command(tts: "tuple[str, ...] | TtsPreset") -> tuple[list[str], list[str]]:
+    """``audio.tts`` as (the argv to run, what keys its wavs in the voice cache). An argv list
+    is both; a resolved preset keys by its string and its voice's ``.onnx.json`` digest, so
+    the cache does not depend on where the voice is installed."""
+    if isinstance(tts, TtsPreset):
+        return list(tts.argv()), tts.ident()
+    return list(tts), list(tts)
+
+
 def expand(arg: str, out: str, text: str) -> str:
     """One argument with ``{out}`` and ``{text}`` replaced in one pass, so a path or text that
     itself contains ``{text}`` is never substituted again."""
@@ -373,16 +383,17 @@ def _run(args: list[str], stdin: str | None) -> tuple[int, str]:
     return proc.returncode, err
 
 
-def speak(argv: list[str], text: str, cache: Path) -> Path:
+def speak(argv: list[str], text: str, cache: Path, ident: list[str] | None = None) -> Path:
     """``text`` spoken to ``cache/<tts_key>.wav`` by the user's command (never through a shell),
     or that file as is when it exists. Runs of whitespace (newlines too) are one space first,
     and that is what is spoken and keyed. ``{out}`` in ``argv`` is the wav to write; ``{text}``
     the text (then the command gets no stdin), else the text goes to stdin, UTF-8. The command
     writes to a hidden part file unique to this call, renamed once it exits 0 with a non-empty
     wav; any failure or timeout (the command and all it started are killed) raises
-    ``TTSError`` with the last lines of its stderr and leaves no file behind."""
+    ``TTSError`` with the last lines of its stderr and leaves no file behind. The cache name
+    is keyed by ``ident`` instead of ``argv`` when given (``tts_command``)."""
     text = " ".join(text.split())
-    key = tts_key(argv, text)
+    key = tts_key(argv if ident is None else ident, text)
     wav = cache / f"{key}.wav"
     if wav.exists():
         return wav

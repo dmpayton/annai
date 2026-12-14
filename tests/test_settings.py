@@ -502,7 +502,8 @@ def test_music_in_the_site_is_relative_to_the_site(tmp_path):
     ({"tts": ["piper"]}, "audio: key 'tts': needs the placeholder '{out}'"),
     ({"tts": ["piper", "{out}", "{voice}"]}, "audio: key 'tts': unknown placeholder '{voice}'"),
     ({"tts": []}, "audio: key 'tts': must not be empty"),
-    ({"tts": "piper {out}"}, "audio: key 'tts': must be a list"),
+    ({"tts": "piper {out}"}, "audio: key 'tts': must be an argv list or a preset"),
+    ({"tts": 3}, "audio: key 'tts': must be a list"),
     ({"tts": ["piper", {"x": 1}, "{out}"]}, "audio: key 'tts': must be a list of strings"),
     ({"tts": ["piper", "", "{out}"]}, "audio: key 'tts': must be a list of non-empty strings"),
 ])

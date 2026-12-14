@@ -12,7 +12,7 @@ from PIL import Image
 from annai.audio import (
     AUDIO_BITRATE, PART_SUFFIX, TTS_TIMEOUT, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames,
     close_audio, extra, mapped, mix, music_track, overrun_warning, plan_caption_voice,
-    plan_file_voice, speak, voice_duration, voice_track,
+    plan_file_voice, speak, tts_command, voice_duration, voice_track,
 )
 from annai.browser import executable
 from annai.cache import (
@@ -257,11 +257,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 raise BuildError(f"scene {name}: voice: 'captions' needs audio.tts")
         seconds = {name: voice_duration(v) for name, v in voice_of.items() if isinstance(v, Path)}
         spoken: dict[str, tuple[Path, float]] = {}  # caption text -> (wav, seconds)
+        tts_argv, tts_ident = tts_command(tts) if tts is not None and any(
+            v == "captions" for v in voice_of.values()) else ([], None)
 
         def say(text: str) -> tuple[Path, float]:
             """A caption spoken by ``audio.tts`` (cached), once per distinct text per build."""
             if text not in spoken:
-                wav = speak(list(tts), text, voice_dir(sc))
+                wav = speak(tts_argv, text, voice_dir(sc), ident=tts_ident)
                 spoken[text] = (wav, voice_duration(wav))
             return spoken[text]
 

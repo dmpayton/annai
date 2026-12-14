@@ -687,6 +687,10 @@ def _check_voices(sc: Scenario, video: Any) -> None:
         if card is not None and card.voice == "captions":
             raise ScenarioError(f"{which}: key 'voice': cards have no captions to speak")
     if video.audio.tts is not None:
+        spoken = video.audio.voice == "captions" or any(
+            scene.voice == "captions" for scene in sc.scenes.values())
+        if spoken:
+            _resolve_tts(sc)
         return
     needs = "key 'voice': 'captions' needs audio.tts"
     if video.audio.voice == "captions":
@@ -694,6 +698,20 @@ def _check_voices(sc: Scenario, video: Any) -> None:
     for name, scene in sc.scenes.items():
         if scene.voice == "captions":
             raise ScenarioError(f"scene {name!r}: {needs}")
+
+
+def _resolve_tts(sc: Scenario) -> None:
+    """A preset ``audio.tts`` that will speak: find its voice and engine now (a load error
+    otherwise), and keep the resolved preset in the layer that set it."""
+    from annai.voices import TtsPreset, resolve_preset  # annai.voices imports this module
+
+    for tree in (sc.settings, sc.site.settings):  # the scenario's tts overrides the site's
+        value = tree.get("audio", {}).get("tts")
+        if value is None:
+            continue
+        if isinstance(value, TtsPreset) and value.model is None:
+            tree["audio"]["tts"] = resolve_preset(value)
+        return
 
 
 def _check_zooms(name: str, scene: Scene, max_scale: float) -> None:
