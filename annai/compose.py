@@ -30,14 +30,12 @@ from annai.sprites import (
     ring_sprite,
     ripple_sprites,
 )
-from annai.timeline import Highlight, Timeline
+from annai.timeline import FPS, TICK, Highlight, Timeline  # noqa: F401  (FPS, TICK re-exported)
 
 if TYPE_CHECKING:  # stage and overlay import this module
     from annai.overlay import OverlayPlan
     from annai.stage import Geometry, Stage
 
-FPS = 25
-TICK = 0.04  # one frame; pointer samples are this far apart during a glide
 # The defaults of the ``timing`` block (annai/settings.py); clips read theirs from ``look``.
 FADE = DEFAULT_SETTINGS.timing.fade
 CAPTION_FADE = DEFAULT_SETTINGS.timing.caption_fade

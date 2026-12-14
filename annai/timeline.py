@@ -9,6 +9,8 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 TIMELINE_VERSION = 1
+FPS = 25  # frames per second of every clip and of the output
+TICK = 0.04  # one frame; pointer samples are this far apart during a glide
 # Seconds added to ``begin()``'s t0, for a constant bias between logged times and
 # the video. The recorder measures where each clip's video starts (its first
 # frame; see recorder._VideoOrigin) and shifts the timeline to it. Measured with

@@ -277,3 +277,20 @@ def test_deterministic():
     sc = scene("click", "click", "hold")
     a, b = rects_for(tl, sc), rects_for(tl, sc)
     assert np.array_equal(a, b) and math.isfinite(float(a.sum()))
+
+
+def test_a_scene_whose_only_zoom_is_out_has_no_camera():
+    tl = timeline([(1, 1.0), (2, 3.0)], clicks=[(1.2, 500, 250)])
+    look = ZoomLook()  # auto off: only the explicit `zoom: out`
+    moves = zoom_moves(tl, scene("click", ("zoom", "out")), look, PAGE)
+    assert [m.kind for m in moves] == ["out"]
+    assert camera_rects(moves, look, PAGE, 10.0) is None
+
+
+@pytest.mark.parametrize("module", ["annai.camera", "annai.stage"])
+def test_camera_and_stage_do_not_import_moviepy(module):
+    import subprocess
+    import sys
+    code = f"import sys, {module}; print('moviepy' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

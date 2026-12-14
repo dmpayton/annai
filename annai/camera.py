@@ -7,10 +7,9 @@ from typing import Literal
 
 import numpy as np
 
-from annai.compose import FPS
 from annai.models import Scene, Step
 from annai.settings import ZoomLook
-from annai.timeline import Timeline
+from annai.timeline import FPS, Timeline
 
 MARGIN = 48  # CSS px around a box target; times the timeline's scale in page px
 DEAD_ZONE = 0.6  # a pan to a target inside this middle fraction of the crop is skipped
@@ -255,8 +254,10 @@ def _in_dead_zone(x: float, y: float, state: State, page: tuple[int, int]) -> bo
 def camera_rects(moves: list[Move], look: ZoomLook, page: tuple[int, int], length: float,
                  fps: int = FPS) -> np.ndarray | None:
     """The crop rect ``(x0, y0, w, h)`` over the page for each frame of a clip ``length`` s
-    long; None when there are no moves (no camera)."""
-    if not moves:
+    long; None when the camera never moves (no moves, or only moves that change nothing,
+    such as a scene whose only zoom is ``out``)."""
+    segs = _keyframes(moves, look, page)
+    if not segs:
         return None
     pw, ph = page
     n = max(1, math.ceil(length * fps - 1e-9))
@@ -264,7 +265,6 @@ def camera_rects(moves: list[Move], look: ZoomLook, page: tuple[int, int], lengt
     cx = np.full(n, pw / 2)
     cy = np.full(n, ph / 2)
     z = np.ones(n)
-    segs = _keyframes(moves, look, page)
     for k, s in enumerate(segs):
         end = segs[k + 1].t0 if k + 1 < len(segs) else math.inf
         sel = (times >= s.t0) & (times < end)
@@ -286,7 +286,10 @@ def rect_at(rects: np.ndarray, t: float, fps: int = FPS) -> tuple[float, float, 
 
 
 def is_calm(rects: np.ndarray | None, i: int) -> bool:
-    """True when the camera is not moving at frame ``i`` (same rect as its neighbours)."""
+    """True when the camera is not moving at frame ``i`` (same rect as its neighbours).
+
+    Conservative at the ends of a move: the last frame of an ease (its next frame differs)
+    and the first frame of the hold after it (its previous frame differs) read as not calm."""
     if rects is None or len(rects) < 2:
         return True
     i = min(max(i, 0), len(rects) - 1)
