@@ -2,6 +2,7 @@
 
 import math
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -9,6 +10,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from annai.durations import parse_duration
+from annai.languages import canonical_tag, parse_languages, resolve_sets
 
 VERBS = (
     "go", "click", "hover", "fill", "select", "drag", "scroll",
@@ -21,7 +23,7 @@ DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
 _SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur", "style",
-                 "timing", "output", "audio")
+                 "timing", "output", "audio", "languages")
 # The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
@@ -301,6 +303,7 @@ class Scenario(BaseModel):
     blur: list[str] = []
     style: Style = Style()
     settings: dict = {}  # a settings Tree: timing, output, audio and the style blocks
+    lang: str | None = None  # the canonical tag of the language loaded (None: no languages:)
 
     def ordered_scene_names(self) -> list[str]:
         names = list(self.scenes)
@@ -341,8 +344,12 @@ def _reject_unknown(data: dict, allowed, what: str, prefix: str = "") -> None:
         raise ScenarioError(f"{what}: unknown key {prefix + sorted(unknown)[0]!r}")
 
 
-def load_site(path: Path) -> Site:
+def load_site(path: Path, *, languages: Sequence[str] = (), lang: str | None = None) -> Site:
     data = _read_yaml(path, "site file")
+    try:
+        data = resolve_sets(data, languages, lang)
+    except ValueError as exc:
+        raise ScenarioError(f"site file {path}: {exc}") from None
     base = path.parent
     _reject_unknown(data, SITE_KEYS, f"site file {path}")
     sections = {}
@@ -612,15 +619,58 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
 
 
-def load_scenario(path: Path, *, fetch_voices: bool = False) -> Scenario:
+def _languages(data: dict, path: Path) -> list[str]:
+    """The scenario's declared languages, canonical ([] when it declares none)."""
+    if "languages" not in data:
+        return []
+    try:
+        return parse_languages(data["languages"])
+    except ValueError as exc:
+        raise ScenarioError(f"scenario {path.name}: {exc}") from None
+
+
+def scenario_languages(path: Path) -> list[str]:
+    """The canonical language tags a scenario declares ([] without ``languages:``)."""
+    path = Path(path).resolve()
+    data = _read_yaml(path, "scenario")
+    _reject_unknown(data, SCENARIO_KEYS, f"scenario {path}")
+    return _languages(data, path)
+
+
+def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | None:
+    if lang is not None:
+        try:
+            lang = canonical_tag(lang)
+        except ValueError as exc:
+            raise ScenarioError(f"scenario {path.name}: {exc}") from None
+    names = ", ".join(t.lower() for t in languages)
+    if not languages:
+        if lang is not None:
+            raise ScenarioError(f"scenario {path.name} has no top-level languages: list")
+        return None
+    if lang is None:
+        raise ScenarioError(
+            f"scenario {path.name} lists languages ({names}): load one of them with lang=")
+    if lang not in languages:
+        raise ScenarioError(f"language {lang!r} is not listed in languages: ({names})")
+    return lang
+
+
+def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = None) -> Scenario:
     path = Path(path).resolve()
     root = path.parent
     data = _read_yaml(path, "scenario")
     _reject_unknown(data, SCENARIO_KEYS, f"scenario {path}")
+    languages = _languages(data, path)
+    lang = _pick_language(languages, lang, path)
+    try:
+        data = resolve_sets({k: v for k, v in data.items() if k != "languages"}, languages, lang)
+    except ValueError as exc:
+        raise ScenarioError(f"scenario {path.name}: {exc}") from None
     site_name = data.get("site")
     if not site_name:
         raise ScenarioError("missing key 'site'")
-    site = load_site(root / "sites" / f"{site_name}.yaml")
+    site = load_site(root / "sites" / f"{site_name}.yaml", languages=languages, lang=lang)
     raw_style = data.get("style") or {}
     if not isinstance(raw_style, dict):
         raise ScenarioError(f"scenario {path}: 'style' must be a mapping")
@@ -655,6 +705,7 @@ def load_scenario(path: Path, *, fetch_voices: bool = False) -> Scenario:
             blur=data.get("blur") or [],
             style=style,
             settings=settings,
+            lang=lang,
         )
     except ValidationError as exc:
         raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None
