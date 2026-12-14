@@ -626,7 +626,7 @@ way, into the same directory, printing one line per file with its progress.
 `annai status` and `annai record` never download: status prints
 `missing voice piper:NAME (downloads on build)` above the scenes (which show
 `rebuild` until the build has spoken them). A download that fails (unknown
-voice, no network, bad checksum) is a load error that says why. Network access
+voice, no network, bad checksum) stops the build with exit 1 and says why. Network access
 is download-on-demand only: `annai voices --get`, and a build whose voice is
 missing. Set `ANNAI_OFFLINE=1` to turn it off: a missing voice is then a load
 error that lists the directories searched and says
@@ -638,11 +638,15 @@ is the last part of a voice's page URL, `https://piperhub.org/model/<slug>/`:
 lowercase letters, digits and hyphens. annai reads PiperHub's own catalog,
 `models.json` in its GitHub repository `fox3000foxy/piper-bank` (no HTML is
 scraped), cached as `<voices dir>/hub/models.json` for a day. The files come
-from the voice's Hugging Face repository only (https, huggingface.co). PiperHub
-publishes no checksums, so annai asks Hugging Face for each file's checksum
-first (the sha256 of a large file, the git sha1 of a small one, and its size)
-and checks the download against it; a file with no checksum is refused, and
-so is a voice PiperHub flags unusable. A hub voice is stored as
+from the voice's Hugging Face repository only (https, huggingface.co). Every
+download, catalog included, follows redirects only to https on Hugging Face
+(`huggingface.co`, `hf.co` and their subdomains, where its CDN lives) or
+`raw.githubusercontent.com`. PiperHub publishes no checksums, so annai asks
+Hugging Face for each file's checksum first (the sha256 of a large file, the
+git sha1 of a small one, and its size) and checks the download against it,
+never reading past that size; a file with no checksum or no size is refused,
+and so is a voice PiperHub flags unusable. If PiperHub cannot be reached, an
+older cached catalog is used, with a note. A hub voice is stored as
 `<voices dir>/hub/<slug>.onnx` and `<slug>.onnx.json` (whatever the source
 file was called), plus `<slug>.source.json` recording the page, the file URLs,
 their sha256s, the licence and the date; `hub:<slug>` is looked up only in the
@@ -650,7 +654,7 @@ their sha256s, the licence and the date; `hub:<slug>` is looked up only in the
 
 Each hub voice keeps its own licence. `--get` and the first-use download print
 it, and warn (without failing) when PiperHub lists none or it is
-non-commercial (`NC`): check it before you publish a video made with that
+non-commercial (`NC`) or limited to research or personal use: check it before you publish a video made with that
 voice. Text that comes from a catalog or a voice file is shown with control
 characters removed.
 
