@@ -1034,3 +1034,23 @@ def test_build_default_formats_keep_write_video_and_manifest(tmp_path, fakes):
     build(sc)
     assert len(fakes["write"]) == 1
     assert "outputs" not in read_manifest(sc)
+
+
+def test_build_gif_width_is_clamped_to_the_canvas(tmp_path, fakes, monkeypatch):
+    calls = []
+    fake_outputs(monkeypatch, calls)
+    sc = make(tmp_path, output={"formats": ["mp4", "gif"], "gif_width": 1920, "size": "640x360"})
+    record(sc, "a"), record(sc, "b")
+    build(sc)
+    assert calls[0][2] == 640
+
+
+def test_build_drops_outputs_no_longer_listed(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a"), record(sc, "b")
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("t.webm", "t.gif", "other.gif"):
+        (out / name).write_bytes(b"x")
+    build(sc)
+    assert sorted(p.name for p in out.iterdir() if p.suffix != ".json") == ["other.gif", "t.mp4"]

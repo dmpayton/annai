@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from annai.models import Scenario, effective_style, is_image_background
-from annai.settings import Side, effective_settings, fingerprint_inputs
+from annai.settings import DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for
 from annai.stage import canvas_size, draws_frame
 from annai.timeline import load_timeline
 
@@ -213,6 +213,10 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     canvas = canvas_size(out, sc.viewport, out.scale)
     if canvas != (sc.viewport[0] * out.scale, sc.viewport[1] * out.scale):
         parts.append(_json(["canvas", f"{canvas[0]}x{canvas[1]}"]))
+    if "gif" in out.formats:  # the gif's size and rate, by resolved value (default: nothing)
+        gif = gif_size_for(out, canvas[0])
+        if gif != gif_size_for(DEFAULT_SETTINGS.output, canvas[0]):
+            parts.append(_json(["gif", *gif]))
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.

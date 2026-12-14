@@ -351,6 +351,8 @@ SAMPLES: dict = {
 EXCEPTIONS: dict[str, str] = {
     "style.caption.position": "moves the compose fingerprint always, and the record fingerprint "
                               "only in a scene with a highlight step, a run step or a setup",
+    "output.gif_width": "hashed by resolved value, and only when gif is in output.formats",
+    "output.gif_fps": "hashed by resolved value, and only when gif is in output.formats",
     "output.scale": "record for recorded scenes, compose for cards/stills",
 }
 

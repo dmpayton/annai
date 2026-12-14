@@ -115,7 +115,7 @@ def test_scene_caption_changes_compose_not_record(tmp_path):
     assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
 
 
-def test_caption_position_matters_to_compose(tmp_path):
+def test_caption_position_matters_to_cfp(tmp_path):
     first = build(tmp_path, {"a": {"steps": [{"caption": "X"}, {"go": "/a"}, {"caption": None}]}})
     moved = build(tmp_path, {"a": {"steps": [{"caption": None}, {"go": "/a"}, {"caption": "X"}]}})
     assert compose_fingerprint(first, "a") != compose_fingerprint(moved, "a")
@@ -703,3 +703,20 @@ def test_status_manifest_without_outputs_is_mp4_only(tmp_path):
     data = json.loads(manifest_path(sc).read_text())
     assert "outputs" not in data  # an old manifest, as before this field existed
     assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def _cfp(tmp_path, **output):
+    sc = build(tmp_path, output=output) if output else build(tmp_path)
+    return compose_fingerprint(sc, "a")
+
+
+def test_gif_width_hashes_by_resolved_value(tmp_path):
+    base = _cfp(tmp_path, formats=["mp4", "gif"])
+    assert _cfp(tmp_path, formats=["mp4", "gif"], gif_width=960, gif_fps=12) == base
+    assert _cfp(tmp_path, formats=["mp4", "gif"], gif_width=640) != base
+    assert _cfp(tmp_path, formats=["mp4", "gif"], gif_fps=20) != base
+
+
+def test_gif_keys_ignored_without_gif(tmp_path):
+    base = _cfp(tmp_path, formats=["mp4", "webm"])
+    assert _cfp(tmp_path, formats=["mp4", "webm"], gif_width=640, gif_fps=20) == base

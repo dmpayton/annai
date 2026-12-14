@@ -304,6 +304,7 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "formats": Key(choice_set(*FORMATS), ("mp4",), "compose"),
         # None: min(canvas width, 960), resolved at build time (the canvas is not known here).
         "gif_width": Key(even_int(160, 1920), None, "compose"),
+        # GIF frame delays are whole centiseconds: 12 plays at 12.5 fps (5, 10, 20, 25 are exact).
         "gif_fps": Key(number(5, 25, integer=True), 12, "compose"),
     },
     "audio": {},
@@ -580,6 +581,16 @@ def resolve(tree: Tree) -> Settings:
 
 DEFAULT_SETTINGS = resolve({})
 
+GIF_DEFAULT_MAX = 960  # px: the default gif width is min(canvas width, this)
+
+
+def gif_size_for(out: OutputLook, canvas_width: int) -> tuple[int, int]:
+    """The (width, fps) the gif is written at: ``gif_width`` (default ``GIF_DEFAULT_MAX``)
+    never wider than the canvas, rounded down to even. Shared by the build and the
+    fingerprint, so writing the default out changes nothing."""
+    width = min(out.gif_width or GIF_DEFAULT_MAX, canvas_width)
+    return width // 2 * 2, out.gif_fps
+
 
 def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     """Resolved settings for a scene (or video-wide with ``None``). Not cached: tests mutate
@@ -604,7 +615,7 @@ def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
 
 
 # Keys hashed through a derived input instead of by value (the canvas, see cache.py).
-DERIVED_INPUTS = ("output.size", "output.aspect")
+DERIVED_INPUTS = ("output.size", "output.aspect", "output.gif_width", "output.gif_fps")
 
 
 def _record_extras(sc: "Scenario", scene: str, settings: Settings) -> dict[str, Any]:

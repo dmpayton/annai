@@ -22,7 +22,7 @@ from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
     safe_accent, still_html,
 )
-from annai.settings import effective_settings
+from annai.settings import effective_settings, gif_size_for
 from annai.sprites import parse_color
 from annai.stage import (
     draws_frame, frame_html, full_canvas, layout, scene_plan, upscale_warning, url_segments,
@@ -306,10 +306,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         if formats == ["mp4"]:
             write_video(done, out, bitrate=bitrate)
         else:
-            gif_width = video_look.output.gif_width or min(geo.canvas[0], 960) // 2 * 2
+            gif_width, gif_fps = gif_size_for(video_look.output, geo.canvas[0])
             write_outputs(done, output_paths(sc, formats), bitrate=bitrate,
-                          gif_width=gif_width, gif_fps=video_look.output.gif_fps)
+                          gif_width=gif_width, gif_fps=gif_fps)
         write_manifest(sc, manifest, max_size=max_size, outputs=formats)
+        for fmt, stale_out in output_paths(sc, ("webm", "gif")).items():
+            if fmt not in formats:  # an earlier build's output that is no longer wanted
+                stale_out.unlink(missing_ok=True)
         _prune_renders(render_dir(sc), set(pngs.values()))
     except BuildError:
         raise
