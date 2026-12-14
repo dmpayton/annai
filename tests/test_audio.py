@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import sys
 import wave
 from dataclasses import replace
@@ -509,3 +510,15 @@ def test_speak_part_file_is_fresh_for_engines_that_refuse_to_overwrite(tmp_path,
 def test_speak_missing_program(tmp_path):
     with pytest.raises(TTSError, match="tts failed for 'Hi': cannot run 'no-such-tts-xyz'"):
         speak(["no-such-tts-xyz", "{out}"], "Hi", tmp_path / "v")
+
+
+def test_speak_expands_a_leading_tilde_but_not_the_text(tmp_path, tts_log, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    shutil.copy(FAKE_TTS, tmp_path / "home" / "fake_tts.py")
+    argv = [sys.executable, "~/fake_tts.py", "--out", "{out}", "--text", "{text}"]
+    wav = speak(argv, "~/not a path", tmp_path / "v")
+    [call] = tts_log()
+    assert call["argv"][0] == str(tmp_path / "home" / "fake_tts.py")
+    assert call["text"] == "~/not a path"
+    assert wav.name == f"{tts_key(argv, '~/not a path')}.wav"  # keyed by the argv as written

@@ -402,7 +402,9 @@ def speak(argv: list[str], text: str, cache: Path, ident: list[str] | None = Non
     os.close(fd)
     part = Path(name)
     part.unlink()  # a random mkstemp name makes a clash negligible; engines that refuse to overwrite work
-    args = [expand(a, str(part), text) for a in argv]
+    # No shell runs the command, so a leading ~ is expanded here, before the placeholders
+    # (the text is never expanded). The cache key keeps the argv as written.
+    args = [expand(os.path.expanduser(a), str(part), text) for a in argv]
     stdin = None if any("{text}" in a for a in argv) else text
     failed = f"tts failed for {text[:40]!r}"
     try:
