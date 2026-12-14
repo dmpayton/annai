@@ -23,6 +23,7 @@ from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
     image_clip, scene_clip, write_outputs, write_video,
 )
+from annai.languages import tag_slug
 from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
@@ -57,6 +58,11 @@ def parse_size(value: str) -> int:
     if size <= 0:
         raise ValueError(f"invalid size '{value}': use e.g. 10M, 500K, 1G or bytes")
     return size
+
+
+def _lang_flag(sc: Scenario) -> str:
+    """`` --lang <tag>`` for a re-record hint when the scenario has languages, else nothing."""
+    return f" --lang {tag_slug(sc.lang)}" if sc.lang else ""
 
 
 def _size(wh) -> str:
@@ -148,7 +154,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
     if missing:
-        raise BuildError(f"missing scenes (run `annai record`): {', '.join(missing)}")
+        raise BuildError(f"missing scenes (run `annai record{_lang_flag(sc)}`): {', '.join(missing)}")
     stale = [n for n, s in states.items() if s == "stale"]
     if stale:
         msg = f"stale scenes: {', '.join(stale)}"
@@ -289,7 +295,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             elif recorded(sc, name):
                 tl = load_timeline(timeline_path(sc, name))
                 if tl is None:  # status() checked this; the file changed since
-                    raise BuildError(f"scene {name}: timeline unreadable (run `annai record`)")
+                    raise BuildError(f"scene {name}: timeline unreadable (run `annai record{_lang_flag(sc)}`)")
                 if tuple(tl.viewport) != tuple(viewport):
                     resized.append((name, tl.viewport))
                 elif tl.scale != scale:
@@ -331,13 +337,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             raise BuildError(
                 f"scenes recorded at another size than the scenario viewport {_size(viewport)}: "
                 f"{found}. Re-record them: annai record {sc.path.name} "
-                f"{' '.join(n for n, _ in resized)}")
+                f"{' '.join(n for n, _ in resized)}{_lang_flag(sc)}")
         if rescaled:
             # Before Chromium starts: the overlay would be drawn at the wrong scale.
             found = ", ".join(f"{n} (scale {was})" for n, was in rescaled)
             raise BuildError(
                 f"scenes recorded at another scale than output.scale {scale}: {found}. "
-                f"Re-record them: annai record {sc.path.name} {' '.join(n for n, _ in rescaled)}")
+                f"Re-record them: annai record {sc.path.name} {' '.join(n for n, _ in rescaled)}{_lang_flag(sc)}")
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
         for key, job in jobs.items():
             if key[0] == "frame" and pngs[job] not in frames:
@@ -415,7 +421,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                                 f"expected {_size(frame)} (viewport {_size(viewport)} at scale {scale})")
                     return BuildError(
                         f"scene {name}: clip frames are {_size(got)}, {expected}. "
-                        f"Re-record it: annai record {sc.path.name} {name}")
+                        f"Re-record it: annai record {sc.path.name} {name}{_lang_flag(sc)}")
 
                 # Only voiced scenes take freezes: every other call is as before.
                 frozen = {"freezes": freezes[name]} if freezes.get(name) else {}

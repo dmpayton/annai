@@ -417,7 +417,7 @@ def test_two_languages_record_and_build_separately(tmp_path, base_url, monkeypat
     for lang in ("en-us", "es-us"):
         assert len(list((tmp_path / "clips" / "s" / lang / "voice").glob("*.wav"))) == 1
 
-    # Editing only the Spanish caption makes only Spanish stale.
+    # Editing only the Spanish caption makes only Spanish rebuild.
     before = len(_calls(log))
     _lang_scenario(tmp_path, base_url, es_caption="Escribe tu nombre")
     st = _status(path)

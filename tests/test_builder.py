@@ -39,7 +39,7 @@ def touch_stills(root, scenes):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-def make(tmp_path, scenes=None, **extra):
+def make(tmp_path, scenes=None, lang=None, **extra):
     (tmp_path / "sites").mkdir(exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     scenes = scenes or {
@@ -49,7 +49,7 @@ def make(tmp_path, scenes=None, **extra):
     touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
-    return load_scenario(path)
+    return load_scenario(path, lang=lang)
 
 
 def make_timeline(sc, scene, start=0.0, end=2.0, captions=()):
@@ -617,6 +617,16 @@ def test_build_card_render_error_while_planning_is_build_error(tmp_path, monkeyp
     monkeypatch.setattr(builder, "render_card", boom)
     with pytest.raises(BuildError, match="^cannot read card template$"):
         build(sc)
+
+
+def test_rerecord_hint_names_the_language(tmp_path, fakes):
+    sc = make(tmp_path, viewport="64x48", languages=["en-us"], lang="en-us")
+    record(sc, "a")
+    record(sc, "b")
+    resized = make(tmp_path, viewport="32x24", languages=["en-us"], lang="en-us")
+    with pytest.warns(UserWarning, match="stale"), pytest.raises(
+            BuildError, match=r"Re-record them: annai record t\.yaml a b --lang en-us$"):
+        build(resized)
 
 
 def test_build_clip_recorded_at_other_viewport_fails_even_when_not_strict(tmp_path, fakes):

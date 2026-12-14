@@ -354,12 +354,14 @@ def test_scenario_error_in_a_later_language_records_nothing(tmp_path, monkeypatc
     monkeypatch.setattr(cli, "record_scene", lambda sc, name: pytest.fail("recorded"))
     result = runner.invoke(cli.app, ["record", str(bad_es(tmp_path))])
     assert result.exit_code == 2
+    assert "key 'caption': must be a string" in result.output
 
 
 def test_scenario_error_in_a_later_language_builds_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "build", lambda sc, **kw: pytest.fail("built"))
     result = runner.invoke(cli.app, ["build", str(bad_es(tmp_path))])
     assert result.exit_code == 2
+    assert "key 'caption': must be a string" in result.output
 
 
 def test_record_failure_stops_after_that_language(tmp_path, monkeypatch):

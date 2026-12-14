@@ -726,7 +726,7 @@ command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv (o
 the preset) and the text, and pruned after a successful build, so a rebuild with
 unchanged captions runs no TTS. For an argv list only the argv is hashed, not
 the engine or its model: after upgrading the engine or changing the voice model,
-delete `clips/<name>/voice/` to re-speak everything.
+delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
 
 ## Languages
 
@@ -777,11 +777,14 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
 - `record`, `build` and `status` run every language; `record` and `status` print
   one block per language. `--lang es-us` (repeatable) runs only the ones you name; a tag the
   scenario does not list is a usage error. A failure in one language stops the
-  command with exit 1, and languages already finished keep their outputs.
+  command with exit 1, and languages already finished keep their outputs. A
+  scenario error in any language exits 2 before anything runs.
 - Staleness is per language: editing the Spanish caption or Spanish voice
   rebuilds Spanish only, and editing a Spanish locator re-records Spanish only.
 - Each language's captions are spoken by its own `tts:`. A voice that runs long
   in one language is fixed with a per-language `hold:`.
+- Use full tags when a bare one is also a scenario key: Tongan `to` clashes with
+  `drag: {to: ...}` and fails to load, so write `to-TO`.
 - Hooks see the language as `ctx.lang` and `ANNAI_LANG` (see [Hooks](#hooks)).
 
 Non-Latin scripts: captions and cards are drawn by Chromium with the default
