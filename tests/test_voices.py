@@ -89,7 +89,7 @@ def test_parse_a_piper_voice_path_resolves_against_the_file():
 
 
 @pytest.mark.parametrize("value", ["piper", "piper:", "say:hello", "espeak-ng:", "piper {out}",
-                                   "", "  "])
+                                   "", "  ", "piper:\tamy", "piper:a my", "espeak-ng:en\u00a0us"])
 def test_parse_bad_presets(value):
     with pytest.raises(ScenarioError, match=re.escape("key 'tts': must be an argv list or a "
                                                       "preset (piper:<voice>, espeak-ng, "
@@ -209,11 +209,25 @@ def project(root: Path, voice_dir: Path, monkeypatch, config=None):
     return load_scenario(write(root, {"voice": "captions", "tts": "piper:amy"}))
 
 
-def test_preset_fingerprint_is_the_string_and_the_json_digest(env, monkeypatch):
+def test_preset_fingerprint_is_the_string_the_onnx_size_and_the_json_digest(env, monkeypatch):
     sc = project(env / "p", env / "v1", monkeypatch)
     inputs, files = fingerprint_inputs(sc, "a", "compose")
-    assert inputs == {"audio.voice": "captions", "audio.tts": "piper:amy"}
+    assert inputs == {"audio.voice": "captions", "audio.tts": ["piper:amy", 5]}  # b"model"
     assert files == [env / "v1" / "amy.onnx.json"]
+    # an unresolved (never spoken) preset is just its string
+    unspoken = load_scenario(write(env / "p", {"tts": "piper:amy"}))
+    assert fingerprint_inputs(unspoken, "a", "compose") == ({"audio.tts": "piper:amy"}, [])
+
+
+def test_preset_fingerprint_tracks_the_onnx_size(env, monkeypatch):
+    sc = project(env / "p", env / "v1", monkeypatch)
+    before = compose_fingerprint(sc, "a")
+    ident = tts_command(effective_settings(sc).audio.tts)[1]
+    (env / "v1" / "amy.onnx").write_bytes(b"MODEL")  # same size: not noticed (by design)
+    assert compose_fingerprint(sc, "a") == before
+    (env / "v1" / "amy.onnx").write_bytes(b"a bigger model")
+    assert compose_fingerprint(sc, "a") != before
+    assert tts_command(effective_settings(sc).audio.tts)[1] != ident
 
 
 def test_preset_fingerprint_is_machine_independent(env, monkeypatch):
@@ -235,7 +249,7 @@ def test_preset_voice_cache_key_ignores_the_path(env, monkeypatch):
     argv2, ident2 = tts_command(two)
     assert argv1 != argv2 and str(env / "v1" / "amy.onnx") in argv1
     assert ident1 == ident2
-    assert ident1[:2] == ["preset", "piper:amy"]
+    assert ident1[:2] == ["preset", "piper:amy"] and ident1[3] == "5"
     (env / "v2" / "amy.onnx.json").write_text("{}")
     assert tts_command(two)[1] != ident1
 
@@ -313,8 +327,30 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer  # noqa: E
 
 
 class _Quiet(SimpleHTTPRequestHandler):
+    """Serves files quietly. Tests can make it misbehave: ``truncate`` (suffixes whose body is
+    cut short of the announced Content-Length) and ``redirect`` (path -> Location)."""
+    truncate: tuple[str, ...] = ()
+    redirect: dict[str, str] = {}
+
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in self.redirect:
+            self.send_response(302)
+            self.send_header("Location", self.redirect[path])
+            self.end_headers()
+            return
+        if self.truncate and path.endswith(self.truncate):
+            body = Path(self.translate_path(path)).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body[: len(body) // 2])
+            self.close_connection = True
+            return
+        super().do_GET()
 
 
 @pytest.fixture
@@ -403,3 +439,98 @@ def test_get_unreachable_server_is_a_clean_error(env, monkeypatch):
 def test_get_needs_names(env):
     result = runner.invoke(cli.app, ["voices", "--get"])
     assert result.exit_code == 2
+
+
+def _no_files(env):
+    dest = env / "xdg" / "piper-voices"
+    return not dest.exists() or list(dest.iterdir()) == []
+
+
+def test_get_truncated_download_is_an_error_even_without_a_checksum_check(env, hub, monkeypatch):
+    monkeypatch.setattr(_Quiet, "truncate", (".onnx",))
+    _, catalog = hub
+    files = catalog["en_US-amy-medium"]["files"]
+    monkeypatch.setattr(_AnyMd5, "want", files["en/en_US/amy/medium/en_US-amy-medium.onnx"]["md5_digest"])
+    monkeypatch.setattr(voices.hashlib, "md5", _AnyMd5)  # only the length can catch it
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1, result.output
+    assert "incomplete" in result.output
+    assert _no_files(env)
+
+
+class _AnyMd5:
+    """An md5 whose digest always matches the catalog's, to isolate the length check."""
+    want = ""
+
+    def __init__(self, *a):
+        pass
+
+    def update(self, b):
+        pass
+
+    def hexdigest(self):
+        return _AnyMd5.want
+
+
+def test_get_truncated_catalog_is_a_clean_error(env, hub, monkeypatch):
+    monkeypatch.setattr(_Quiet, "truncate", ("voices.json",))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1, result.output
+    assert "cannot fetch" in result.output and "voices.json" in result.output
+
+
+def test_get_needs_an_md5_in_the_catalog(env, hub):
+    root, catalog = hub
+    del catalog["en_US-amy-medium"]["files"]["en/en_US/amy/medium/en_US-amy-medium.onnx"]["md5_digest"]
+    (root / "voices.json").write_text(json.dumps(catalog))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "lists no md5" in result.output
+    assert _no_files(env)
+
+
+def test_get_refuses_a_redirect_to_plain_http(env, hub, monkeypatch):
+    monkeypatch.setattr(_Quiet, "redirect", {"/voices.json": "http://127.0.0.1:9/voices.json"})
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "refusing a redirect to a non-https URL" in result.output
+
+
+def test_https_only_redirect_handler():
+    import urllib.request
+    handler = voices._HttpsOnly()
+    req = urllib.request.Request("https://huggingface.co/x")
+    with pytest.raises(urllib.error.URLError, match="non-https"):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://cdn.example/x")
+    ok = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn.example/x")
+    assert ok.full_url == "https://cdn.example/x"
+
+
+def test_get_into_an_unwritable_dir_is_a_clean_error(env, hub, monkeypatch):
+    locked = env / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        for dest in (locked, locked / "sub"):  # mkstemp fails; mkdir fails
+            monkeypatch.setenv("ANNAI_VOICES", str(dest))
+            result = runner.invoke(cli.app, ["voices", "--get", "en_GB-alba-medium"])
+            assert result.exit_code == 1, result.output
+            assert "cannot write" in result.output and str(dest) in result.output
+            assert result.exception is None or isinstance(result.exception, SystemExit)
+    finally:
+        locked.chmod(0o700)
+
+
+def test_voices_marks_shadowed_copies(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", os.pathsep.join([str(env / "a"), str(env / "b")]))
+    put_voice(env / "a" / "deep", "v")
+    put_voice(env / "a" / "zz", "v")
+    put_voice(env / "b", "v")
+    put_voice(env / "b", "w")
+    lines = runner.invoke(cli.app, ["voices"]).output.splitlines()
+    rows = [line for line in lines if line.strip().startswith(("v ", "w "))]
+    assert len(rows) == 4
+    assert "shadowed" not in rows[0] and rows[0].rstrip().endswith("deep")
+    assert "(shadowed)" in rows[1] and "zz" in rows[1]
+    assert "(shadowed)" in rows[2]  # v in b
+    assert "shadowed" not in rows[3]  # w

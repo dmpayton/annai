@@ -8,12 +8,12 @@ from typing import Annotated, Optional
 
 import typer
 
+from annai import voices as voice_lookup
 from annai.builder import BuildError, build, parse_size
 from annai.cache import output_paths, recorded, status
 from annai.models import Scenario, ScenarioError, load_scenario
 from annai.recorder import RecordError, record_scene
 from annai.settings import effective_settings
-from annai import voices as voice_lookup
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Record scripted browser scenes and build them into an mp4.")

@@ -867,7 +867,6 @@ def test_frame_asset_bytes_enter_the_compose_fingerprint_only_when_a_frame_is_dr
     assert [b != a for b, a in zip(before, after)] == [False, True, True, False]
 
 
-
 def test_hand_cursor_asset_enters_the_compose_fingerprint_only_for_hand_scenes(tmp_path, monkeypatch):
     from annai import cache
     assets = tmp_path / "assets"

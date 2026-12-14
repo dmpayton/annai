@@ -607,8 +607,9 @@ annai voices                              # what annai can find
 `annai voices --get NAME [NAME...]` downloads piper voices (the `.onnx` and
 `.onnx.json`) from the official `rhasspy/piper-voices` repository on Hugging
 Face into the first search directory: `ANNAI_VOICES`' first entry if set, else
-`~/.local/share/piper-voices`. It reads the repository's `voices.json`, checks
-each file's md5 and moves it into place only once complete; voices already
+`~/.local/share/piper-voices`. It reads the repository's `voices.json`, follows
+redirects only to https, checks each file's length and md5 and moves it into
+place only once complete; voices already
 there are skipped, and a misspelt name lists close matches. This is the only
 network access in annai, and it happens only when you run this command:
 recording and building stay offline.
@@ -625,10 +626,14 @@ $P -m piper.download_voices | grep '^en_US' | xargs $P -m piper.download_voices 
 
 Add `| grep -v -- -low` before `xargs` to skip the low-quality duplicates.
 
-A preset is hashed by its string and the bytes of the voice's `.onnx.json`,
-never by where the voice is installed, so the same project builds the same on
-another machine. Changing the voice (or its files) means `rebuild`, and the
-spoken captions are made again.
+A spoken preset is hashed by its string, the bytes of the voice's
+`.onnx.json` and the size of its `.onnx` (not its bytes: hashing a 60 MB model
+on every `status` would be slow), never by where the voice is installed, so the
+same project builds the same on another machine. Naming another voice, editing
+its `.onnx.json`, or replacing its `.onnx` with one of a different size means
+`rebuild`, and the spoken captions are made again. A replacement `.onnx` of
+exactly the same size, with the same `.onnx.json`, is not noticed: delete
+`clips/<name>/voice/` after such a swap.
 
 **The escape hatch: an argv list.** Any other engine, or other flags, go in a
 raw argv list, run directly without a shell, once per distinct caption text:

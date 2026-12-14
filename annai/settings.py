@@ -344,7 +344,7 @@ SCHEMA: dict[str, dict[str, Key]] = {
         # The TTS command, an argv run without a shell: {out} the wav to write, {text} the
         # text (else on stdin). Hashed by argv only: the engine and its model are not (D22).
         # Or a preset (piper:<voice>, espeak-ng[:<voice>]), hashed by the string and the
-        # voice's .onnx.json (fingerprint_inputs), never by a machine's path.
+        # voice's .onnx size and .onnx.json bytes (fingerprint_inputs), never by a path.
         "tts": Key(tts(), None, "compose"),
     },
     "style.caption": {
@@ -718,8 +718,8 @@ def fingerprint_inputs(sc: "Scenario", scene: str, side: Side) -> tuple[dict[str
             value = getattr(mine, field.name)
             if value == getattr(default, field.name):
                 continue
-            if isinstance(value, TtsPreset):  # the string, and the voice's .onnx.json bytes
-                inputs[f"{block}.{field.name}"] = value.spec
+            if isinstance(value, TtsPreset):  # the string, .onnx size and .onnx.json bytes
+                inputs[f"{block}.{field.name}"] = value.fingerprint()
                 if value.config is not None:
                     files.append(value.config)
                 continue

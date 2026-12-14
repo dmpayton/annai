@@ -19,8 +19,8 @@ import numpy as np
 from moviepy import AudioClip, AudioFileClip, CompositeAudioClip, afx
 
 from annai.settings import AudioLook
-from annai.voices import TtsPreset
 from annai.timeline import FPS, TICK
+from annai.voices import TtsPreset
 
 if TYPE_CHECKING:  # overlay imports compose, which imports this module
     from annai.overlay import OverlayPlan
