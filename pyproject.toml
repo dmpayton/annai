@@ -33,3 +33,7 @@ markers = [
     "perf: timing gates for the build (run with -m perf)",
 ]
 addopts = "-m 'not browser and not perf'"
+# MoviePy's audio reader leaves its ffmpeg pipe for the GC to close; only that module's.
+filterwarnings = [
+    "ignore::ResourceWarning:moviepy.audio.io.readers",
+]

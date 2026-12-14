@@ -13,6 +13,7 @@ from annai.settings import AudioLook
 AUDIO_FPS = 48000  # Hz, the mp4's AAC track
 AUDIO_BITRATE = 160_000  # b/s, the mp4's AAC track (the webm's Opus track is 128 kb/s)
 DUCK_RAMP = 0.15  # s, how long the music takes to go down to ``duck`` and back up
+END_FADE = 0.05  # s, the fade at the end of music played once that ends before the video
 
 
 def duck_envelope(spans: list[tuple[float, float]], level: float,
@@ -47,9 +48,13 @@ def _ducker(env: Callable[[float | np.ndarray], np.ndarray]):
 def music_track(look: AudioLook, duration: float,
                 voice_spans: list[tuple[float, float]]) -> AudioClip | None:
     """The music under a video of ``duration`` seconds, from 0: looped (``music_loop``) or
-    played once and then silent, cut to ``duration``, scaled by ``music_volume``, faded in
-    and out over ``music_fade``, and ducked to ``duck`` during ``voice_spans``. None without
-    music. Close the result with ``close_audio`` once written."""
+    played once and then silent (its own end faded over ``END_FADE``, so it does not click),
+    cut to ``duration``, scaled by ``music_volume``, faded in and out over ``music_fade``, and
+    ducked to ``duck`` during ``voice_spans``. None without music. Close the result with
+    ``close_audio`` once written.
+
+    ``voice_spans`` are ``(start, end)`` in seconds of the final video: after each scene's
+    freeze time map, offset by the intro card and the clips before it. ``[]``: no ducking."""
     if look.music is None:
         return None
     source = AudioFileClip(str(look.music), fps=AUDIO_FPS)
@@ -59,7 +64,9 @@ def music_track(look: AudioLook, duration: float,
         elif source.duration > duration:
             music = source.subclipped(0, duration)
         else:  # played once: silence after it ends
-            music = CompositeAudioClip([source]).with_duration(duration)
+            end = min(END_FADE, source.duration / 2) if source.duration < duration else 0
+            once = source.with_effects([afx.AudioFadeOut(end)]) if end > 0 else source
+            music = CompositeAudioClip([once]).with_duration(duration)
         music = music.with_volume_scaled(look.music_volume)
         fade = min(look.music_fade, duration / 2)
         if fade > 0:

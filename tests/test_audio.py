@@ -131,3 +131,14 @@ def test_mix_composes(tone):
         assert peak(mixed, 0.5, 1.5) == pytest.approx(peak(track, 0.5, 1.5))
     finally:
         close_audio(track)
+
+
+def test_music_played_once_fades_at_its_own_end(tone):
+    """Without loop, a track shorter than the video ends with a ~50 ms fade, not a click."""
+    track = music_track(look(tone, music_loop=False), 5.0, [])
+    try:
+        assert peak(track, 1.0, 1.5) > 0.3
+        assert peak(track, 1.995, 2.0) < 0.1 * peak(track, 1.0, 1.5)
+        assert peak(track, 1.9, 1.94) > 0.3  # only the last ~50 ms
+    finally:
+        close_audio(track)
