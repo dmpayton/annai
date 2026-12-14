@@ -79,7 +79,9 @@ def _load(path: Path, fetch_voices: bool = False, lang: Optional[str] = None) ->
     except voice_lookup.VoiceDownloadError as exc:  # the network, not the scenario: exit 1
         raise _fail(str(exc), 1) from None
     except ScenarioError as exc:
-        raise _fail(str(exc), 2) from None
+        # with languages, every load error names its language, in this one place
+        where = f"scenario {path.name} ({tag_slug(lang)}): " if lang is not None else ""
+        raise _fail(f"{where}{exc}", 2) from None
 
 
 def _load_all(path: Path, wanted: Optional[list[str]],
