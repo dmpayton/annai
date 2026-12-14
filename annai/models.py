@@ -661,5 +661,5 @@ def _check_zooms(name: str, scene: Scene, max_scale: float) -> None:
     for index, step in enumerate(scene.steps, start=1):
         value = step.zoom_value
         if isinstance(value, float) and value > max_scale:
-            raise ScenarioError(f"scene {name!r}, step {index}: key 'zoom': must be from 1 to "
-                                f"{max_scale:g} or 'out', got {value:g}")
+            raise ScenarioError(f"scene {name!r}, step {index}: key 'zoom': must be a number from "
+                                f"1 to {max_scale:g} or 'out', got {value:g}")

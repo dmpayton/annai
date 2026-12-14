@@ -605,12 +605,12 @@ def test_zoom_above_the_scenes_max_scale_rejected(tmp_path):
                                             "style": {"zoom": {"max_scale": 2.5}}}})
     with pytest.raises(ScenarioError) as info:
         load_scenario(path)
-    assert str(info.value) == "scene 'add', step 2: key 'zoom': must be from 1 to 2.5 or 'out', got 3"
+    assert str(info.value) == "scene 'add', step 2: key 'zoom': must be a number from 1 to 2.5 or 'out', got 3"
 
 
 def test_zoom_verb_above_the_default_max_scale_rejected(tmp_path):
     path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"zoom": 2.6}]}})
-    with pytest.raises(ScenarioError, match=r"^scene 'add', step 2: key 'zoom': must be from 1 "
+    with pytest.raises(ScenarioError, match=r"^scene 'add', step 2: key 'zoom': must be a number from 1 "
                                             r"to 2\.5 or 'out', got 2\.6$"):
         load_scenario(path)
 

@@ -860,3 +860,23 @@ def test_zoom_scene_override_is_per_key(tmp_path):
     assert fingerprint_inputs(sc, "a", "compose")[0] == {"style.zoom.auto": True,
                                                         "style.zoom.scale": 1.5}
     assert fingerprint_inputs(sc, "a", "record") == ({}, [])
+
+
+def test_zoom_unset_scale_is_capped_by_max_scale(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"zoom": {"max_scale": 1.5}}))
+    assert effective_settings(sc).zoom.scale == 1.5
+    assert resolve({"style.zoom": {"max_scale": 3.0}}).zoom.scale == 1.8
+    assert resolve({}).zoom.scale == 1.8 and isinstance(DEFAULT_SETTINGS.zoom.scale, float)
+    assert SCHEMA["style.zoom"]["scale"].default is None
+
+
+def test_zoom_written_scale_above_max_scale_errors_at_one_level_and_across(tmp_path):
+    with pytest.raises(ScenarioError, match=r"^style: key 'zoom\.scale': must be from 1 to "
+                                            r"max_scale \(1\.5\), got 2$"):
+        load_scenario(write(tmp_path, style={"zoom": {"scale": 2, "max_scale": 1.5}}))
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(write(tmp_path, style={"zoom": {"scale": 2}},
+                            scenes={"a": {"steps": [{"go": "/"}],
+                                          "style": {"zoom": {"max_scale": 1.5}}}}))
+    assert str(info.value) == ("scene 'a': style: key 'zoom.scale': must be from 1 to "
+                               "max_scale (1.5), got 2")

@@ -264,6 +264,7 @@ def length_px_or_percent(lo_px: int, hi_px: int) -> Parser:
 # --- the schema -----------------------------------------------------------------------------
 
 EASINGS = ("ease-in-out", "ease-out", "ease-in", "linear")
+ZOOM_SCALE = 1.8  # style.zoom.scale when it is not set (at most max_scale)
 ZOOM_VERBS = ("click", "fill", "select", "hover", "drag", "highlight")  # style.zoom.on
 
 SCHEMA: dict[str, dict[str, Key]] = {
@@ -314,7 +315,8 @@ SCHEMA: dict[str, dict[str, Key]] = {
     },
     "style.zoom": {
         "auto": Key(boolean(), False, "compose"),
-        "scale": Key(number(1, 4), 1.8, "compose"),
+        # None: ZOOM_SCALE, capped at max_scale (resolve). Only a written scale must fit.
+        "scale": Key(number(1, 4), None, "compose"),
         "max_scale": Key(number(1, 4), 2.5, "compose"),
         "ease": Key(duration(0.1, 3), 0.6, "compose"),
         "easing": Key(choice(*EASINGS), "ease-in-out", "compose"),
@@ -479,7 +481,8 @@ class FrameLook:
 @dataclass(frozen=True)
 class ZoomLook:
     """``style.zoom``: the automatic mode (``auto`` on the verbs in ``on``) and every move's
-    look. ``scale`` and ``max_scale`` are zoom factors; ``ease`` and ``linger`` seconds."""
+    look. ``scale`` and ``max_scale`` are zoom factors (``scale`` resolved: 1.8 when not set,
+    capped at ``max_scale``); ``ease`` and ``linger`` seconds."""
     auto: bool = False
     scale: float = 1.8
     max_scale: float = 2.5
@@ -546,7 +549,9 @@ def resolve(tree: Tree) -> Settings:
         raise ScenarioError(f"{_where('output', 'aspect')}: cannot be combined with an "
                             f"explicit size")
     z = settings.zoom
-    if z.scale > z.max_scale:
+    if z.scale is None:  # not written at any level: the default, within max_scale
+        settings = replace(settings, zoom=replace(z, scale=min(ZOOM_SCALE, z.max_scale)))
+    elif z.scale > z.max_scale:
         raise ScenarioError(f"{_where('style.zoom', 'scale')}: must be from 1 to max_scale "
                             f"({_g(z.max_scale)}), got {_g(z.scale)}")
     return settings
