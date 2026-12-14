@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from annai import voices
+from annai import piperhub, voices
 from annai.audio import speak, tts_command, tts_key
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
@@ -48,6 +48,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("ANNAI_VOICES", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(voices, "SYSTEM_DIRS", (tmp_path / "usrlocal", tmp_path / "usr"))
+    for module, name in ((voices, "VOICES_URL"), (piperhub, "CATALOG_URL"),
+                         (piperhub, "FILES_URL")):  # never the network, even by mistake
+        monkeypatch.setattr(module, name, "http://127.0.0.1:9/")
     bindir = tmp_path / "bin"
     bindir.mkdir()
     monkeypatch.setenv("PATH", str(bindir))
@@ -92,8 +95,8 @@ def test_parse_a_piper_voice_path_resolves_against_the_file():
                                    "", "  ", "piper:\tamy", "piper:a my", "espeak-ng:en\u00a0us"])
 def test_parse_bad_presets(value):
     with pytest.raises(ScenarioError, match=re.escape("key 'tts': must be an argv list or a "
-                                                      "preset (piper:<voice>, espeak-ng, "
-                                                      "espeak-ng:<voice>)")):
+                                                      "preset (piper:<voice>, hub:<slug>, "
+                                                      "espeak-ng, espeak-ng:<voice>)")):
         parse_preset(value, "tts", BASE)
 
 
@@ -443,7 +446,7 @@ def test_get_needs_names(env):
 
 def _no_files(env):
     dest = env / "xdg" / "piper-voices"
-    return not dest.exists() or list(dest.iterdir()) == []
+    return not dest.exists() or not any(p.is_file() for p in dest.rglob("*"))
 
 
 def test_get_truncated_download_is_an_error_even_without_a_checksum_check(env, hub, monkeypatch):
@@ -682,3 +685,234 @@ def test_speaker_is_in_the_compose_fingerprint_and_voice_cache_key_only(env, mon
     assert compose_fingerprint(two, "a") != compose
     assert record_fingerprint(two, "a") == record
     assert tts_command(effective_settings(two).audio.tts)[1] != ident
+
+
+# --- hub:<slug> (PiperHub voices) ------------------------------------------------------------
+
+def put_hub_voice(root: Path, slug: str, **kw) -> Path:
+    return put_voice(root / "hub", slug, **kw)
+
+
+def test_parse_hub_presets():
+    p = parse_preset("hub:glados-english-us-high-quality", "tts", BASE)
+    assert (p.engine, p.voice, p.path, p.speaker, p.hub) == (
+        "piper", "glados-english-us-high-quality", None, None, True)
+    assert parse_preset("hub:arctic-english-us-medium@slt", "tts", BASE).speaker == "slt"
+    assert parse_preset("hub:voice-1", "tts", BASE).voice == "voice-1"
+    assert parse_preset("piper:amy", "tts", BASE).hub is False
+    for bad in ("hub:", "hub:Glados", "hub:a_b", "hub:a--b", "hub:-a", "hub:a/b", "hub:a.onnx"):
+        with pytest.raises(ScenarioError, match="must be an argv list or a preset"):
+            parse_preset(bad, "tts", BASE)
+
+
+def test_hub_voices_live_in_the_hub_subdir_of_each_voices_dir(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    later = put_hub_voice(env / "usr", "glados")
+    assert speak_with(env, "hub:glados").model == later
+    first = put_hub_voice(env / "mine", "glados")
+    assert speak_with(env, "hub:glados").model == first
+    # a hub voice is not a piper:<name> voice
+    with pytest.raises(ScenarioError, match="piper voice 'glados' not found"):
+        speak_with(env, "piper:glados")
+
+
+def test_unknown_hub_voice_names_the_hub_dirs(env, monkeypatch):
+    monkeypatch.setenv("ANNAI_VOICES", str(env / "mine"))
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    with pytest.raises(ScenarioError) as info:
+        speak_with(env, "hub:nope")
+    msg = str(info.value)
+    assert msg.startswith("audio: key 'tts': hub voice 'nope' not found in "
+                          f"{env / 'mine' / 'hub'}, {env / 'xdg' / 'piper-voices' / 'hub'}")
+    assert msg.endswith("(run: annai voices --get hub:nope)")
+
+
+class _Files(SimpleHTTPRequestHandler):
+    """A local stand-in for Hugging Face: GET serves files; HEAD answers like HF's resolve
+    URLs (a 302 carrying X-Linked-Etag/X-Linked-Size), or per ``heads`` (path -> (status,
+    headers)). ``truncate`` cuts bodies short as in ``_Quiet``."""
+    heads: dict[str, tuple[int, dict[str, str]]] = {}
+    truncate: tuple[str, ...] = ()
+
+    def log_message(self, *args):
+        pass
+
+    def do_HEAD(self):
+        path = self.path.split("?", 1)[0]
+        file = Path(self.translate_path(path))
+        if path in self.heads:
+            code, headers = self.heads[path]
+        elif file.is_file():
+            body = file.read_bytes()
+            etag = (hashlib.sha256(body).hexdigest() if path.endswith(".onnx")
+                    else hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest())
+            code, headers = 302, {"Location": "https://cdn.example/x", "Content-Length": "12",
+                                  "X-Linked-Etag": f'"{etag}"', "X-Linked-Size": str(len(body))}
+        else:
+            code, headers = 404, {}
+        self.send_response(code)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if self.truncate and path.endswith(self.truncate):
+            body = Path(self.translate_path(path)).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body[: len(body) // 2])
+            self.close_connection = True
+            return
+        super().do_GET()
+
+
+GLADOS = "glados-english-us-high-quality"
+
+
+@pytest.fixture
+def phub(tmp_path, monkeypatch):
+    """A local PiperHub: the catalog (models.json) and Hugging Face files, served from
+    ``tmp_path/ph``. Returns (served dir, catalog list, base URL)."""
+    root = tmp_path / "ph"
+    entries = []
+    for slug, repo, onnx, config, licence, extra in (
+            (GLADOS, "systemofapwne/piper-en_US-glados-high", "model.onnx", "config.json", "", {}),
+            ("arctic-english-us-medium", "someone/arctic", "en/arctic.onnx", "en/arctic.onnx.json",
+             "MIT", {"num_speakers": 2, "speaker_id_map": {"awb": 0, "slt": 1}}),
+            ("nc-voice", "someone/nc", "nc.onnx", "nc.onnx.json", "CC BY-NC-SA 4.0", {}),
+            ("broken-voice", "someone/broken", "b.onnx", "b.onnx.json", "MIT", {})):
+        (root / repo / "resolve" / "main" / onnx).parent.mkdir(parents=True, exist_ok=True)
+        (root / repo / "resolve" / "main" / onnx).write_bytes(
+            fake_onnx(SPEAKS if extra else SILENT) + slug.encode() * 30_000)
+        (root / repo / "resolve" / "main" / config).write_text(json.dumps(
+            {"language": {"code": "en_US"}, "audio": {"quality": "high"}, **extra}))
+        entries.append({"slug": slug, "name": slug.title(), "repo": repo, "onnx": onnx,
+                        "json": config, "license": licence, "lang": "en", "quality": "high",
+                        "usable": slug != "broken-voice", "piperPlus": False,
+                        "voices": 2 if extra else 1})
+    (root / "models.json").write_text(json.dumps(entries))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Files, directory=str(root)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}/"
+    monkeypatch.setattr(piperhub, "CATALOG_URL", base + "models.json")
+    monkeypatch.setattr(piperhub, "FILES_URL", base)
+    yield root, entries, base
+    server.shutdown()
+    server.server_close()
+
+
+def _hub_files(env, slug, where="xdg/piper-voices"):
+    d = env / where / "hub"
+    return [d / f"{slug}{s}" for s in (".onnx", ".onnx.json", ".source.json")]
+
+
+def test_get_hub_voice_verifies_and_records_its_source(env, phub):
+    root, _, base = phub
+    result = runner.invoke(cli.app, ["voices", "--get", f"hub:{GLADOS}"])
+    assert result.exit_code == 0, result.output
+    onnx, config, source = _hub_files(env, GLADOS)
+    served = root / "systemofapwne/piper-en_US-glados-high/resolve/main"
+    assert onnx.read_bytes() == (served / "model.onnx").read_bytes()
+    assert config.read_bytes() == (served / "config.json").read_bytes()
+    assert sorted(p.name for p in onnx.parent.iterdir()) == sorted(p.name for p in (onnx, config, source))
+    meta = json.loads(source.read_text())
+    assert meta["page"] == f"https://piperhub.org/model/{GLADOS}/"
+    assert meta["license"] == "not specified"
+    assert meta["files"]["onnx"] == {
+        "url": f"{base}systemofapwne/piper-en_US-glados-high/resolve/main/model.onnx",
+        "sha256": hashlib.sha256(onnx.read_bytes()).hexdigest(), "size": onnx.stat().st_size}
+    assert meta["files"]["json"]["sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d", meta["fetched"])
+    out = result.output
+    assert "licence: not specified" in out and "warning:" in out
+    assert f"{GLADOS}.onnx" in out and "MB" in out
+    assert f"audio.tts: hub:{GLADOS}" in out
+    assert speak_with(env, f"hub:{GLADOS}").model == onnx
+    again = runner.invoke(cli.app, ["voices", "--get", f"hub:{GLADOS}"])
+    assert again.exit_code == 0 and "already present" in again.output
+
+
+def test_get_hub_licence_warnings(env, phub):
+    ok = runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"])
+    assert ok.exit_code == 0, ok.output
+    assert "licence: MIT" in ok.output and "warning:" not in ok.output
+    nc = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert nc.exit_code == 0, nc.output
+    assert "licence: CC BY-NC-SA 4.0" in nc.output
+    assert "warning:" in nc.output and "non-commercial" in nc.output
+
+
+def test_get_hub_and_piper_voices_together(env, phub, hub):
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium", "piper:en_GB-alba-medium",
+                                     "hub:nc-voice@0"])
+    assert result.exit_code == 0, result.output
+    for path in (env / "xdg/piper-voices/en_US-amy-medium.onnx",
+                 env / "xdg/piper-voices/en_GB-alba-medium.onnx", *_hub_files(env, "nc-voice")):
+        assert path.is_file(), path
+
+
+def test_get_hub_unknown_slug_lists_close_matches_and_writes_nothing(env, phub):
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice", "hub:glados-english-us-high"])
+    assert result.exit_code == 1
+    assert "unknown PiperHub voice 'glados-english-us-high'" in result.output
+    assert GLADOS in result.output.split("did you mean", 1)[1]
+    assert _no_files(env)
+
+
+def test_get_hub_refuses_unusable_and_off_site_files(env, phub):
+    root, entries, _ = phub
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:broken-voice"])
+    assert result.exit_code == 1 and "unusable" in result.output
+    entries[2]["onnx"] = "https://evil.example/nc.onnx"
+    (root / "models.json").write_text(json.dumps(entries))
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "not on Hugging Face" in result.output
+    entries[2]["onnx"] = "../../etc/passwd"
+    (root / "models.json").write_text(json.dumps(entries))
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "bad file path" in result.output
+    assert _no_files(env)
+
+
+@pytest.mark.parametrize("headers", [
+    {},  # nothing at all
+    {"X-Linked-Size": "10"},  # a size but no hash
+    {"ETag": 'W/"0123456789abcdef0123456789abcdef01234567"'},  # a weak etag
+])
+def test_get_hub_refuses_a_file_without_a_checksum(env, phub, monkeypatch, headers):
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (302, headers)})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1, result.output
+    assert "no checksum" in result.output
+    assert _no_files(env)
+
+
+def test_get_hub_uses_etag_and_length_of_a_plain_200(env, phub, monkeypatch):
+    root, _, _ = phub
+    body = (root / "someone/nc/resolve/main/nc.onnx.json").read_bytes()
+    blob = hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx.json": (
+        200, {"ETag": f'"{blob}"', "Content-Length": str(len(body))})})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 0, result.output
+
+
+def test_get_hub_bad_hash_or_truncation_leaves_nothing(env, phub, monkeypatch):
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (
+        302, {"X-Linked-Etag": '"' + "0" * 64 + '"'})})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "sha256 mismatch" in result.output
+    assert _no_files(env)
+    monkeypatch.setattr(_Files, "heads", {})
+    monkeypatch.setattr(_Files, "truncate", (".onnx",))
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "incomplete" in result.output
+    assert _no_files(env)
+
+
+def test_get_hub_unreachable_catalog_is_a_clean_error(env):
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1
+    assert "cannot fetch" in result.output and "127.0.0.1:9" in result.output

@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 from annai.models import ScenarioError
 
@@ -30,7 +31,9 @@ SYSTEM_DIRS = (Path("/usr/local/share/piper-voices"), Path("/usr/share/piper-voi
 VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 INSTALL = {"piper": "uv tool install piper-tts",
            "espeak-ng": "install espeak-ng with your package manager"}
-_PRESETS = "piper:<voice>, espeak-ng, espeak-ng:<voice>"
+_PRESETS = "piper:<voice>, hub:<slug>, espeak-ng, espeak-ng:<voice>"
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # a PiperHub slug
+HUB = "hub"  # PiperHub voices live in <voices dir>/hub/<slug>.onnx
 SHOW_SPEAKERS = 20  # speakers listed in a load error
 
 
@@ -47,6 +50,7 @@ class TtsPreset:
     model: Path | None = None
     speaker: str | None = None
     speaker_id: int | None = None
+    hub: bool = False  # hub:<slug>, a PiperHub voice (``voice`` is the slug)
 
     def __str__(self) -> str:
         return self.spec
@@ -99,13 +103,15 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
     spec = value.strip()
     engine, sep, voice = spec.partition(":")
     voice = voice.strip()
+    hub = engine == "hub"
     speaker = None
-    if engine == "piper" and "@" in voice:
+    if engine in ("piper", "hub") and "@" in voice:
         named, _, after = voice.rpartition("@")
         if "/" not in after and os.sep not in after:  # else an @ inside a path
             voice, speaker = named, after
-    ok = (engine in ENGINES and (voice if sep else engine == "espeak-ng")
+    ok = ((engine in ENGINES or hub) and (voice if sep else engine == "espeak-ng")
           and speaker != "" and not (engine == "espeak-ng" and "@" in voice)
+          and not (hub and not SLUG.fullmatch(voice))
           and not any(c.isspace() for c in spec))
     if not ok:
         raise ScenarioError(f"key {dotted!r}: must be an argv list or a preset ({_PRESETS}), "
@@ -113,7 +119,8 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
     path = None
     if engine == "piper" and (voice.endswith(".onnx") or "/" in voice or os.sep in voice):
         path = (base / Path(voice).expanduser()).resolve()
-    return TtsPreset(spec=spec, engine=engine, voice=voice or None, path=path, speaker=speaker)
+    return TtsPreset(spec=spec, engine="piper" if hub else engine, voice=voice or None,
+                     path=path, speaker=speaker, hub=hub)
 
 
 # --- lookup ----------------------------------------------------------------------------------
@@ -136,7 +143,8 @@ def download_dir() -> Path:
 
 
 def _walk(root: Path):
-    """``(dir, sorted file names)`` under ``root``, top-down, sorted, symlinks followed once."""
+    """``(dir, sorted file names)`` under ``root``, top-down, sorted, symlinks followed once.
+    ``root/hub`` (PiperHub voices, found by ``hub:<slug>`` only) is left out."""
     seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
         real = os.path.realpath(dirpath)
@@ -144,6 +152,8 @@ def _walk(root: Path):
             dirnames[:] = []
             continue
         seen.add(real)
+        if Path(dirpath) == root:
+            dirnames[:] = [d for d in dirnames if d != HUB]
         dirnames.sort()
         yield Path(dirpath), sorted(filenames)
 
@@ -165,6 +175,15 @@ def find_voice(name: str, dirs: list[Path]) -> Path | None:
     return None
 
 
+def find_hub(slug: str, dirs: list[Path]) -> Path | None:
+    """The first ``<dir>/hub/<slug>.onnx`` with its ``.onnx.json`` beside it."""
+    for root in dirs:
+        onnx = root / HUB / f"{slug}.onnx"
+        if _complete(onnx):
+            return onnx
+    return None
+
+
 def resolve_preset(preset: TtsPreset) -> TtsPreset:
     """The engine must be on PATH; a piper voice must be found. Raises ScenarioError."""
     where = "audio: key 'tts'"
@@ -180,6 +199,13 @@ def resolve_preset(preset: TtsPreset) -> TtsPreset:
         return _with_speaker(replace(preset, model=preset.path))
     assert preset.voice is not None  # parse_preset: a piper preset always names a voice
     dirs = search_dirs()
+    if preset.hub:
+        model = find_hub(preset.voice, dirs)
+        if model is None:
+            raise ScenarioError(f"{where}: hub voice {preset.voice!r} not found in "
+                                f"{', '.join(str(d / HUB) for d in dirs)} "
+                                f"(run: annai voices --get hub:{preset.voice})")
+        return _with_speaker(replace(preset, model=model))
     model = find_voice(preset.voice, dirs)
     if model is None:
         raise ScenarioError(f"{where}: piper voice {preset.voice!r} not found in "
@@ -408,7 +434,7 @@ def report(echo: Callable[[str], None]) -> None:
             echo(f"  {line}")
 
 
-# --- download (annai voices --get: the only network access in annai) --------------------------
+# --- download (annai voices --get) ----------------------------------------------------------
 
 class VoiceError(Exception):
     """A download failed: unknown name, unreachable server, bad checksum."""
@@ -441,6 +467,79 @@ def _why(exc: BaseException) -> str:
     return str(getattr(exc, "reason", None) or exc) or type(exc).__name__
 
 
+class Progress:
+    """Where a download reports: whole lines, and one line per file, redrawn in place on a
+    terminal and printed once, when the file is done, anywhere else."""
+
+    def __init__(self, stream: TextIO):
+        self.stream = stream
+        try:
+            self.live = stream.isatty()
+        except (AttributeError, ValueError):
+            self.live = False
+
+    def line(self, text: str) -> None:
+        self.stream.write(text + "\n")
+        self.stream.flush()
+
+    def update(self, text: str) -> None:
+        if self.live:
+            self.stream.write("\r\x1b[K" + text)
+            self.stream.flush()
+
+    def done(self, text: str) -> None:
+        self.stream.write(("\r\x1b[K" if self.live else "") + text + "\n")
+        self.stream.flush()
+
+
+def fetch_file(url: str, dest: Path, size: int | None, check: Callable[[Path], str],
+               out: Progress) -> None:
+    """Stream ``url`` to a hidden temp file in ``dest``'s dir, check its length (against
+    Content-Length and ``size``), then ``check`` it (raises VoiceError; returns what it
+    verified, for the progress line) and rename it into place. Nothing is left behind on
+    failure."""
+    part: Path | None = None
+    done = 0
+    try:
+        try:
+            fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+        except OSError as exc:
+            raise VoiceError(f"cannot write {dest.parent}: {exc.strerror or exc}") from None
+        part = Path(name)
+        with os.fdopen(fd, "wb") as f, _open(url) as response:
+            header = response.headers.get("Content-Length")
+            announced = int(header) if header is not None else None
+            total = size or announced or 0
+            for block in iter(lambda: response.read(CHUNK), b""):
+                f.write(block)
+                done += len(block)
+                of = f" / {megabytes(total)}" if total else ""
+                out.update(f"  {dest.name}  {megabytes(done)}{of}")
+        for want in (announced, size):
+            if want is not None and done != want:
+                raise VoiceError(f"{dest.name}: incomplete download ({done} of {want} bytes)")
+        verified = check(part)
+        os.replace(part, dest)
+        out.done(f"  {dest.name}  {megabytes(done)}  {verified}")
+    except http.client.IncompleteRead as exc:
+        raise VoiceError(f"{dest.name}: incomplete download ({done + len(exc.partial)} bytes, "
+                         f"then the connection closed)") from None
+    except _FETCH_ERRORS as exc:
+        raise VoiceError(f"cannot fetch {url}: {_why(exc)}") from None
+    finally:
+        if part is not None:
+            part.unlink(missing_ok=True)
+
+
+def make_dir(path: Path) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise VoiceError(f"cannot write {path}: {exc.strerror or exc}") from None
+
+
+# piper voices: rhasspy/piper-voices on Hugging Face, checked by its voices.json's md5s
+
 def fetch_catalog() -> dict[str, Any]:
     """``voices.json`` from the piper-voices repo: voice name -> its files, sizes and md5s."""
     url = VOICES_URL + "voices.json"
@@ -471,54 +570,25 @@ def _md5(path: Path) -> str:
     return h.hexdigest()
 
 
-def _fetch(rel: str, dest: Path, size: Any, md5: str, echo: Callable[[str], None]) -> None:
-    """Stream ``VOICES_URL + rel`` to a hidden temp file in ``dest``'s dir, check its length
-    (Content-Length and the catalog's size) and md5, then rename it into place. Nothing is
-    left behind on failure."""
-    url = VOICES_URL + urllib.parse.quote(rel)
-    part: Path | None = None
-    h, done, shown = hashlib.md5(), 0, -1
-    try:
-        try:
-            fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
-        except OSError as exc:
-            raise VoiceError(f"cannot write {dest.parent}: {exc.strerror or exc}") from None
-        part = Path(name)
-        with os.fdopen(fd, "wb") as out, _open(url) as response:
-            header = response.headers.get("Content-Length")
-            announced = int(header) if header is not None else None
-            expected = int(size) if size is not None else None
-            total = expected or announced or 0
-            for block in iter(lambda: response.read(CHUNK), b""):
-                out.write(block)
-                h.update(block)
-                done += len(block)
-                step = done * 10 // total if total else -1
-                if step != shown and total:  # every 10%
-                    shown = step
-                    echo(f"  {dest.name}  {megabytes(done)} / {megabytes(total)}")
-        for want in (announced, expected):
-            if want is not None and done != want:
-                raise VoiceError(f"{dest.name}: incomplete download ({done} of {want} bytes)")
-        if h.hexdigest() != md5:
-            raise VoiceError(f"{dest.name}: md5 mismatch (got {h.hexdigest()}, want {md5})")
-        os.replace(part, dest)
-    except http.client.IncompleteRead as exc:
-        raise VoiceError(f"{dest.name}: incomplete download ({done + len(exc.partial)} bytes, "
-                         f"then the connection closed)") from None
-    except _FETCH_ERRORS as exc:
-        raise VoiceError(f"cannot fetch {url}: {_why(exc)}") from None
-    finally:
-        if part is not None:
-            part.unlink(missing_ok=True)
+def _md5_check(name: str, md5: str) -> Callable[[Path], str]:
+    def check(part: Path) -> str:
+        got = _md5(part)
+        if got != md5:
+            raise VoiceError(f"{name}: md5 mismatch (got {got}, want {md5})")
+        return "md5 ok"
+    return check
 
 
-def download(names: list[str], dest_dir: Path, echo: Callable[[str], None]) -> list[Path]:
-    """Download each named voice's ``.onnx`` and ``.onnx.json`` into ``dest_dir`` (flat).
-    Every name is checked against the catalog before anything is written; a file already
-    there with the right md5 is kept. Returns the ``.onnx`` paths."""
+PiperPlan = tuple[str, dict[str, Any], list[tuple[str, dict[str, Any]]]]
+
+
+def plan_piper(names: list[str]) -> list[PiperPlan]:
+    """Each named voice's catalog entry and the files to fetch (``.onnx`` first, then its
+    ``.onnx.json``), every name checked before anything is written."""
+    if not names:
+        return []
     catalog = fetch_catalog()
-    entries: dict[str, tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]] = {}
+    plans = []
     for name in names:
         entry = _lookup(catalog, name)
         if entry is None:
@@ -539,22 +609,56 @@ def download(names: list[str], dest_dir: Path, echo: Callable[[str], None]) -> l
             if not isinstance(meta.get("md5_digest"), str) or not meta["md5_digest"]:
                 raise VoiceError(f"{name}: the catalog lists no md5 for {rel}")
             metas.append((rel, meta))
-        entries[name] = (entry, metas)
-    try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise VoiceError(f"cannot write {dest_dir}: {exc.strerror or exc}") from None
+        plans.append((name, entry, metas))
+    return plans
+
+
+def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress) -> list[Path]:
+    """Download planned piper voices flat into ``dest_dir``; a file already there with the
+    right md5 is kept. Returns the ``.onnx`` paths."""
     got = []
-    for name, (entry, metas) in entries.items():
-        echo(f"{name} -> {dest_dir}")
+    for name, entry, metas in plans:
+        out.line(f"{name} -> {dest_dir}")
         for rel, meta in metas:
             dest = dest_dir / rel.rsplit("/", 1)[-1]
             md5 = meta["md5_digest"]
             if dest.is_file() and _md5(dest) == md5:
-                echo(f"  {dest.name}  already present")
+                out.line(f"  {dest.name}  already present")
             else:
-                _fetch(rel, dest, meta.get("size_bytes"), md5, echo)
+                size = meta.get("size_bytes")
+                fetch_file(VOICES_URL + urllib.parse.quote(rel), dest,
+                           int(size) if size is not None else None,
+                           _md5_check(dest.name, md5), out)
             if rel.endswith(".onnx"):
                 got.append(dest)
-        echo(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
+        out.line(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
+    return got
+
+
+def get(names: list[str], dest_dir: Path, out: Progress) -> list[Path]:
+    """``annai voices --get``: piper voices (``NAME`` or ``piper:NAME``) into ``dest_dir``,
+    PiperHub voices (``hub:SLUG``) into ``dest_dir/hub``; an ``@speaker`` is ignored. Every
+    name is checked (catalogs, and for hub voices Hugging Face's checksums) before anything
+    is written. Returns the ``.onnx`` paths."""
+    from annai import piperhub  # it imports this module
+
+    piper, hub = [], []
+    for raw in names:
+        kind, sep, name = raw.partition(":")
+        if not sep:
+            kind, name = "piper", raw
+        name = name.split("@", 1)[0]
+        if kind == "piper" and name:
+            piper.append(name)
+        elif kind == "hub" and SLUG.fullmatch(name):
+            hub.append(name)
+        else:
+            raise VoiceError(f"not a voice: {raw!r} (NAME, piper:NAME or hub:SLUG)")
+    piper_plans = plan_piper(piper)
+    hub_plans = piperhub.plan(hub)
+    make_dir(dest_dir)
+    got = get_piper(piper_plans, dest_dir, out)
+    if hub_plans:
+        make_dir(dest_dir / HUB)
+        got += piperhub.get(hub_plans, dest_dir / HUB, out)
     return got

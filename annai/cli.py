@@ -1,5 +1,6 @@
 """The ``annai`` command line."""
 
+import sys
 import time
 import warnings
 from importlib import metadata
@@ -151,6 +152,6 @@ def voices_cmd(
     if not names:
         raise _fail("--get needs at least one voice name, e.g. en_US-amy-medium", 2)
     try:
-        voice_lookup.download(names, voice_lookup.download_dir(), typer.echo)
+        voice_lookup.get(names, voice_lookup.download_dir(), voice_lookup.Progress(sys.stdout))
     except voice_lookup.VoiceError as exc:
         raise _fail(str(exc), 1) from None
