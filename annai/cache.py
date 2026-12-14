@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from annai.models import Scenario, effective_style, is_image_background
-from annai.settings import Side, fingerprint_inputs
+from annai.settings import Side, effective_settings, fingerprint_inputs
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -192,6 +192,12 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     parts.append(_json(list(COMPOSE_ASSETS)))
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
+    if not recorded(sc, scene):
+        # Cards and stills are rendered at build at output.scale: a change rebuilds them
+        # (for recorded scenes it is a record input). Scale 1 adds nothing.
+        scale = effective_settings(sc, scene).output.scale
+        if scale != 1:
+            parts.append(_json(["output.scale", scale]))
     return _digest(parts, files)
 
 

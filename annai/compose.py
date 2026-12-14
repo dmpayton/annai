@@ -311,24 +311,24 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
 
 
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
-               viewport: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
+               frame: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
                stage: StageInputs | None = None, scale: float = 1.0) -> VideoClip:
     """A still (card render or image) shown for ``duration`` with its captions and fades.
 
-    ``viewport`` is the frame size in px (the CSS viewport times ``output.scale``); ``scale``
+    ``frame`` is the frame size in px (the CSS viewport times ``output.scale``); ``scale``
     is the device scale the caption PNGs were rendered at. ``look`` is the resolved settings;
     ``stage`` is not read yet (pass-through)."""
     if not isinstance(image, np.ndarray):
-        arr = fit_image(Path(image), viewport)
+        arr = fit_image(Path(image), frame)
     elif image.ndim == 2:
         arr = np.repeat(image[:, :, None], 3, axis=2)
     else:
         arr = image[:, :, :3]
     base = ImageClip(arr).with_duration(duration)
     t = look.timing
-    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade, look.caption,
+    return _faded([base, *_caption_layers(captions, frame, duration, t.caption_fade, look.caption,
                                           u=scale)],
-                  viewport, duration, t.fade)
+                  frame, duration, t.fade)
 
 
 # --- output ------------------------------------------------------------------

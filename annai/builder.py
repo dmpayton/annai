@@ -159,9 +159,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 f"{' '.join(n for n, _ in resized)}")
         if rescaled:
             # Before Chromium starts: the overlay would be drawn at the wrong scale.
-            name, was = rescaled[0]
-            raise BuildError(f"scene {name}: recorded at scale {was}, output.scale is {scale}. "
-                             f"Re-record it: annai record {sc.path.name} {name}")
+            found = ", ".join(f"{n} (scale {was})" for n, was in rescaled)
+            raise BuildError(
+                f"scenes recorded at another scale than output.scale {scale}: {found}. "
+                f"Re-record them: annai record {sc.path.name} {' '.join(n for n, _ in rescaled)}")
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
         for name, kind, data in plans:
             if kind == "card":

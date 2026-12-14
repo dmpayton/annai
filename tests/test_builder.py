@@ -690,14 +690,13 @@ def test_build_scale_one_render_jobs_keep_scale_one(tmp_path, fakes):
 
 
 def test_build_scene_recorded_at_another_scale_fails_before_rendering(tmp_path, fakes):
-    sc = make(tmp_path, viewport="64x48")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="64x48")
     record(sc, "a")
-    record(sc, "b")
-    doubled = make(tmp_path, viewport="64x48", output={"scale": 2})
-    assert status(doubled) == {"a": "stale", "b": "stale"}
+    doubled = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="64x48", output={"scale": 2})
+    assert status(doubled) == {"a": "stale"}
     with pytest.warns(UserWarning, match="stale"), pytest.raises(
-            BuildError, match=r"^scene a: recorded at scale 1, output\.scale is 2\. "
-                              r"Re-record it: annai record t\.yaml a$"):
+            BuildError, match=r"^scenes recorded at another scale than output\.scale 2: a \(scale 1\)\. "
+                              r"Re-record them: annai record t\.yaml a$"):
         build(doubled)
     assert fakes["write"] == [] and fakes["render"] == 0
 
@@ -757,3 +756,27 @@ def test_build_scale_two_frame_sizes_match_everywhere(tmp_path, monkeypatch):
     info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
                           capture_output=True, text=True).stderr
     assert "128x96" in info
+
+
+def test_output_scale_alone_rebuilds_cards_and_stills(tmp_path, fakes, stills):
+    Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
+    scenes = {"s": {"still": "pic.png"}}
+    sc = make(tmp_path, scenes, intro={"card": "Hi"})
+    build(sc)
+    assert status(sc) == {"_intro": "ok", "s": "ok"}
+    doubled = make(tmp_path, scenes, intro={"card": "Hi"}, output={"scale": 2})
+    assert status(doubled) == {"_intro": "rebuild", "s": "rebuild"}
+    assert compose_fingerprint(make(tmp_path, scenes, intro={"card": "Hi"}, output={"scale": 1}),
+                               "s") == compose_fingerprint(sc, "s")
+
+
+def test_build_lists_every_scene_recorded_at_another_scale(tmp_path, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    doubled = make(tmp_path, viewport="64x48", output={"scale": 2})
+    with pytest.warns(UserWarning, match="stale"), pytest.raises(
+            BuildError, match=r"^scenes recorded at another scale than output\.scale 2: a \(scale 1\), "
+                              r"b \(scale 1\)\. Re-record them: annai record t\.yaml a b$"):
+        build(doubled)
+    assert fakes["render"] == 0

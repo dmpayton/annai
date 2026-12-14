@@ -336,7 +336,7 @@ SAMPLES: dict = {
 EXCEPTIONS: dict[str, str] = {
     "style.caption.position": "moves the compose fingerprint always, and the record fingerprint "
                               "only in a scene with a highlight step, a run step or a setup",
-    "output.scale": "record-side, and the canvas size it implies is a compose input (Task 8)",
+    "output.scale": "record for recorded scenes, compose for cards/stills",
 }
 
 
