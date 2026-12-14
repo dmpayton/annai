@@ -23,11 +23,12 @@ audio:
   music_volume: 0.2
   music_fade: 1.5s
   # Narrate the captions with a text-to-speech command (annai runs nothing unless this is set).
-  # The piper voice lives in voices/ (see README.md); run annai from this folder so the relative path resolves.
-  # Every caption is spoken and the picture waits for the voice. Alternative engine: espeak-ng.
+  # A preset: the piper voice is looked up in the voice dirs (annai voices lists them; get it
+  # with annai voices --get en_US-hfc_male-medium). Every caption is spoken and the picture
+  # waits for the voice. No piper? Use the espeak-ng line instead.
   voice: captions
-  tts: [piper, --model, voices/en_US-amy-medium.onnx, --output_file, "{out}"]
-  # tts: [espeak-ng, -w, "{out}", --stdin]
+  tts: piper:en_US-hfc_male-medium
+  # tts: espeak-ng:en-us
 
 style:
   logo: brand/logo.svg          # shown above the title on both cards

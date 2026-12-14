@@ -71,6 +71,7 @@ annai build tour.yaml      # out/tour.mp4
 annai record SCENARIO [SCENE ...]   record all scenes, or only those named
 annai status SCENARIO               per scene: ok / rebuild / stale / missing
 annai build  SCENARIO [--strict] [--max-size 10M]
+annai voices [--get NAME ...]       list TTS engines and voices, or download piper voices
 annai --version
 ```
 
@@ -88,6 +89,8 @@ annai --version
   here, not recorded, so `build` needs Chromium only when a caption, card or
   HTML still has changed since the last render; otherwise it just composites.
   A failed build leaves no partial mp4.
+- `voices`: see [Text to speech](#text-to-speech). With `--get`, the only
+  command that uses the network.
 - A bad scenario or site file exits 2 with a message naming the scene, step and
   key. Unknown keys (a typo like `blurr:`) are errors, in the scenario, its
   scenes and steps, and the site file. Invalid values are errors too: a bad
@@ -521,7 +524,7 @@ audio:                        # site or scenario
   duck: 0.35                  # music level while a voice plays, 0-1; 1 = no ducking
   voice_volume: 1.0           # 0-2 (default 1)
   voice: captions             # default for scenes and cards: captions | false
-  tts: [espeak-ng, -w, "{out}", --stdin]
+  tts: piper:en_US-amy-medium # or espeak-ng:en-us, or an argv list (below)
 intro: { card: "Taskboard", voice: vo/intro.wav }
 scenes:
   overview:
@@ -566,13 +569,74 @@ while the voice plays, at the price of a re-record.
 ### Text to speech
 
 annai runs nothing unless you configure `audio.tts`, and it ships no engine.
-`tts` is an argv list, run directly without a shell, once per distinct caption
-text:
+`tts` is a preset or an argv list. A preset names an engine and a voice:
 
 ```yaml
 audio:
   voice: captions
-  tts: [piper, --model, ./en_US-amy-medium.onnx, --output_file, "{out}"]   # text on stdin
+  tts: piper:en_US-amy-medium        # a piper voice, found by name (below)
+  # tts: piper:voices/amy.onnx       # or a .onnx path, relative to this file
+  # tts: espeak-ng:en-us             # an espeak-ng voice (espeak-ng alone: its default)
+```
+
+`piper:<voice>` runs `piper --model <voice>.onnx --output_file <wav>` with the
+text on stdin; `espeak-ng:<voice>` runs `espeak-ng -v <voice> -w <wav> --stdin`.
+Any other string is a load error. When captions are spoken (`voice: captions`
+in `audio` or on a scene), the scenario load checks that the engine is on PATH
+and finds a piper voice by name: the first `<voice>.onnx` with its
+`<voice>.onnx.json` beside it, searching each directory recursively, in this order:
+
+1. each directory in `ANNAI_VOICES` (separated by `:`, `;` on Windows);
+2. `$XDG_DATA_HOME/piper-voices` (default `~/.local/share/piper-voices`);
+3. `/usr/local/share/piper-voices`;
+4. `/usr/share/piper-voices`, where the AUR packages (`paru -S piper-voices-en-us`
+   and the like) install them, nested as `en/en_US/<voice>/<quality>/`; they
+   work as is.
+
+An unknown voice is a load error that lists the directories searched.
+`annai voices` shows which engines are installed, every piper voice it finds
+(name, language, quality, size and directory, by search directory), where
+downloads go, and espeak-ng's voices when espeak-ng is installed.
+
+```sh
+uv tool install piper-tts                 # the engine
+annai voices --get en_US-amy-medium       # a voice, from Hugging Face
+annai voices                              # what annai can find
+```
+
+`annai voices --get NAME [NAME...]` downloads piper voices (the `.onnx` and
+`.onnx.json`) from the official `rhasspy/piper-voices` repository on Hugging
+Face into the first search directory: `ANNAI_VOICES`' first entry if set, else
+`~/.local/share/piper-voices`. It reads the repository's `voices.json`, checks
+each file's md5 and moves it into place only once complete; voices already
+there are skipped, and a misspelt name lists close matches. This is the only
+network access in annai, and it happens only when you run this command:
+recording and building stay offline.
+
+To download a whole language at once, piper's own downloader prints the full
+voice list when run without a name; feed it back to fetch, say, every US
+English voice (29 voices, roughly 1.5-2 GB; voices already downloaded are
+skipped). The path assumes `uv tool install piper-tts`:
+
+```fish
+set P ~/.local/share/uv/tools/piper-tts/bin/python   # bash: P=~/.local/share/uv/tools/piper-tts/bin/python
+$P -m piper.download_voices | grep '^en_US' | xargs $P -m piper.download_voices --download-dir ~/.local/share/piper-voices
+```
+
+Add `| grep -v -- -low` before `xargs` to skip the low-quality duplicates.
+
+A preset is hashed by its string and the bytes of the voice's `.onnx.json`,
+never by where the voice is installed, so the same project builds the same on
+another machine. Changing the voice (or its files) means `rebuild`, and the
+spoken captions are made again.
+
+**The escape hatch: an argv list.** Any other engine, or other flags, go in a
+raw argv list, run directly without a shell, once per distinct caption text:
+
+```yaml
+audio:
+  voice: captions
+  tts: [piper, --model, ~/voices/en_US-amy-medium.onnx, --length_scale, "1.1", --output_file, "{out}"]
   # tts: [espeak-ng, -w, "{out}", --stdin]
   # tts: [espeak-ng, -w, "{out}", --, "{text}"]
 ```
@@ -581,16 +645,18 @@ audio:
 text; without it the text is written to the command's stdin as UTF-8, which is
 the safe default: a caption that starts with `-` passed as `{text}` looks like an
 option, so when you do use `{text}` put it after `--`. Other `{...}` words are
-load errors. Line breaks and runs of spaces in a caption collapse to single
+load errors. A leading `~` in an argument is expanded to your home directory
+(no shell does it), and only in the argv as written, never in the caption text.
+Line breaks and runs of spaces in a caption collapse to single
 spaces, and that is what is spoken. A relative first element such as
 `./voices/say.sh` resolves against the directory you run annai from, not the
 scenario's. A caption that is only whitespace is not spoken. Each call has 120 s;
 a non-zero exit or an empty file fails the build with the last lines of the
-command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv and
-the text and pruned after a successful build, so a rebuild with unchanged captions
-runs no TTS. Only the argv is hashed, not the engine or its model: after
-upgrading the engine or changing the voice model, delete `clips/<name>/voice/`
-to re-speak everything.
+command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv (or
+the preset) and the text, and pruned after a successful build, so a rebuild with
+unchanged captions runs no TTS. For an argv list only the argv is hashed, not
+the engine or its model: after upgrading the engine or changing the voice model,
+delete `clips/<name>/voice/` to re-speak everything.
 
 ## Hooks
 
