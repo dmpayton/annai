@@ -254,23 +254,40 @@ def resolve_preset(preset: TtsPreset, fetch: bool = False,
 
 # --- speakers --------------------------------------------------------------------------------
 
-def speakers(config: dict[str, Any]) -> list[tuple[int, str]]:
-    """A voice's speakers as (id, name), by id: ``speaker_id_map``'s names, else bare ids
-    (``num_speakers`` of them). A single-speaker voice has one, ``(0, "")``."""
+MAX_SPEAKERS = 10_000  # num_speakers comes from a downloaded json: never trust it unbounded
+
+
+def speaker_count(config: dict[str, Any]) -> int:
+    """``num_speakers`` (1 when absent or bad), at most ``MAX_SPEAKERS``."""
     count = config.get("num_speakers")
-    count = count if isinstance(count, int) and count > 0 else 1
-    named = config.get("speaker_id_map")
+    count = count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
+    return min(count, MAX_SPEAKERS)
+
+
+def _speaker_map(config: dict[str, Any]) -> dict[str, int]:
+    """``speaker_id_map``'s names whose id is a valid speaker id."""
+    count, named = speaker_count(config), config.get("speaker_id_map")
+    if not isinstance(named, dict):
+        return {}
+    return {str(name): sid for name, sid in named.items()
+            if isinstance(sid, int) and not isinstance(sid, bool) and 0 <= sid < count}
+
+
+def speakers(config: dict[str, Any], limit: int) -> list[tuple[int, str]]:
+    """A voice's first ``limit`` speakers as (id, name), by id: ``speaker_id_map``'s names,
+    else bare ids. A single-speaker voice has one, ``(0, "")``."""
+    shown = min(speaker_count(config), limit)
     by_id: dict[int, str] = {}
-    if isinstance(named, dict):
-        for name, sid in named.items():
-            if isinstance(sid, int) and 0 <= sid < count:
-                by_id.setdefault(sid, str(name))
-    return [(i, by_id.get(i, "")) for i in range(count)]
+    for name, sid in _speaker_map(config).items():
+        if sid < shown:
+            by_id.setdefault(sid, name)
+    return [(i, by_id.get(i, "")) for i in range(shown)]
 
 
-def _speaker_list(found: list[tuple[int, str]], limit: int) -> str:
-    shown = ", ".join(f"{i} {clean(name, 60)}".rstrip() for i, name in found[:limit])
-    more = len(found) - limit
+def _speaker_list(config: dict[str, Any], limit: int) -> str:
+    found = speakers(config, limit)
+    shown = ", ".join(f"{i} {clean(name, 60)}".rstrip() for i, name in found)
+    more = speaker_count(config) - len(found)
     return shown + (f" (and {more} more)" if more > 0 else "")
 
 
@@ -279,8 +296,8 @@ def _with_speaker(preset: TtsPreset) -> TtsPreset:
     looks the same), checked against its json, and the json checked against the model."""
     where = "audio: key 'tts'"
     assert preset.model is not None and preset.config is not None
-    found = speakers(_config(preset.model))
-    count = len(found)
+    config = _config(preset.model)
+    count = speaker_count(config)
     if count > 1:
         inputs = onnx_inputs(preset.model)
         if inputs is not None and "sid" not in inputs:
@@ -291,7 +308,7 @@ def _with_speaker(preset: TtsPreset) -> TtsPreset:
     want = preset.speaker
     if want is None:
         return replace(preset, speaker_id=0 if count > 1 else None)
-    names = {name: i for i, name in found if name}
+    names = _speaker_map(config)  # looked up directly: never a list of every speaker
     if want in names:
         sid = names[want]
     elif want.isdigit() and want.isascii():
@@ -301,10 +318,10 @@ def _with_speaker(preset: TtsPreset) -> TtsPreset:
             raise ScenarioError(
                 f"{where}: speaker {sid} is out of range: {preset.spec} has {count} "
                 f"speaker{'s' * (count != 1)} ({ids})"
-                + (f": {_speaker_list(found, SHOW_SPEAKERS)}" if count > 1 else ""))
+                + (f": {_speaker_list(config, SHOW_SPEAKERS)}" if count > 1 else ""))
     else:
         raise ScenarioError(f"{where}: unknown speaker {clean(want)!r} for {preset.spec}; its {count} "
-                            f"speaker{'s' * (count != 1)}: {_speaker_list(found, SHOW_SPEAKERS)}")
+                            f"speaker{'s' * (count != 1)}: {_speaker_list(config, SHOW_SPEAKERS)}")
     return replace(preset, speaker_id=sid if count > 1 else None)
 
 
@@ -413,7 +430,7 @@ def _info(onnx: Path, root: Path, hub: bool = False) -> VoiceInfo:
         quality=clean(audio.get("quality") or (parts[-1] if len(parts) > 2 and not hub else "?"), 20),
         size=onnx.stat().st_size,
         where=onnx.parent.relative_to(root).as_posix(),
-        speakers=len(speakers(data)),
+        speakers=speaker_count(data),
         licence=licence)
 
 
@@ -547,14 +564,16 @@ def details(name: str, echo: Callable[[str], None]) -> None:
         from annai.piperhub import page
         echo(f"  licence   {info.licence}")
         echo(f"  page      {page(voice)}")
-    found = speakers(_config(model))
-    echo(f"  speakers  {len(found)}")
-    if len(found) > 1:
+    config = _config(model)
+    count = speaker_count(config)
+    echo(f"  speakers  {count}")
+    if count > 1:
+        found = speakers(config, SHOW_DETAIL_SPEAKERS)
         width = len(str(found[-1][0]))
-        for sid, who in found[:SHOW_DETAIL_SPEAKERS]:
+        for sid, who in found:
             echo(f"    {sid:>{width}}  {clean(who, 60)}".rstrip())
-        if len(found) > SHOW_DETAIL_SPEAKERS:
-            echo(f"    (the first {SHOW_DETAIL_SPEAKERS} of {len(found)})")
+        if count > SHOW_DETAIL_SPEAKERS:
+            echo(f"    (the first {SHOW_DETAIL_SPEAKERS} of {count})")
 
 
 # --- download (annai voices --get) ----------------------------------------------------------

@@ -1184,3 +1184,24 @@ def test_voices_lists_speakers_and_hub_voices(env, monkeypatch):
     assert re.search(r"glados-voice\s+en_US\s+medium\s+1 spk\s+[\d.]+ MB\s+MIT", hub_part)
     assert re.search(r"other-voice\s+.*not specified", hub_part)
     assert str(env / "mine" / "hub") in hub_part and str(env / "usr" / "hub") in hub_part
+
+
+def test_a_huge_num_speakers_is_bounded(env, monkeypatch):
+    import tracemalloc
+    model = multi_voice(env / "xdg" / "piper-voices", "huge", {"a": 0, "b": 5})
+    config = json.loads(Path(f"{model}.json").read_text())
+    config["num_speakers"] = 10**9
+    Path(f"{model}.json").write_text(json.dumps(config))
+    assert voices.speaker_count(config) == voices.MAX_SPEAKERS
+    tracemalloc.start()
+    try:
+        assert speak_with(env, "piper:huge@b").argv()[-1] == "5"
+        assert speak_with(env, "piper:huge@9999").argv()[-1] == "9999"
+        with pytest.raises(ScenarioError, match="its 10000 speakers: 0 a, 1, 2"):
+            speak_with(env, "piper:huge@zz")
+        out = runner.invoke(cli.app, ["voices", "huge"]).output
+        assert re.search(r"speakers\s+10000", out) and "(the first 50 of 10000)" in out
+        assert re.search(r"huge\s+en_US\s+medium\s+10000 spk", runner.invoke(cli.app, ["voices"]).output)
+        assert tracemalloc.get_traced_memory()[1] < 50_000_000
+    finally:
+        tracemalloc.stop()
