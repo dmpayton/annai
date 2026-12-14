@@ -139,6 +139,23 @@ def test_build_passes_max_size_and_prints_path(tmp_path, monkeypatch):
     assert "/x/out/tour.mp4" in result.output
 
 
+def test_build_prints_every_output_path_mp4_first(tmp_path, monkeypatch):
+    sc_path = scenario(tmp_path)
+    text = sc_path.read_text() + "output:\n  formats: [gif, webm, mp4]\n"
+    sc_path.write_text(text)
+    monkeypatch.setattr(cli, "build", lambda sc, **kw: tmp_path / "out" / f"{sc.name}.mp4")
+    result = runner.invoke(cli.app, ["build", str(sc_path)])
+    assert result.exit_code == 0, result.output
+    lines = result.output.split()
+    assert [Path(p).suffix for p in lines] == [".mp4", ".webm", ".gif"]
+
+
+def test_build_default_prints_one_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build", lambda sc, **kw: Path("/x/out/tour.mp4"))
+    result = runner.invoke(cli.app, ["build", str(scenario(tmp_path))])
+    assert result.output.strip().splitlines() == ["/x/out/tour.mp4"]
+
+
 def test_build_error_exits_1(tmp_path, monkeypatch):
     def fake(sc, **kw):
         raise BuildError("missing scenes: a")

@@ -1,4 +1,4 @@
-"""Composite recorded clips with their overlay and encode the mp4 (MoviePy)."""
+"""Composite recorded clips with their overlay and encode the mp4 (MoviePy), plus webm and gif."""
 
 import math
 import re
@@ -10,11 +10,12 @@ from PIL import Image
 
 from annai.browser import executable
 from annai.cache import (
-    clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
+    clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
+    write_manifest,
 )
 from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
-    image_clip, scene_clip, write_video,
+    image_clip, scene_clip, write_outputs, write_video,
 )
 from annai.models import Card, Scenario, effective_style
 from annai.render import (
@@ -301,8 +302,14 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             raise BuildError("cannot apply --max-size: total clip duration is not positive")
         bitrate = video_bitrate(max_size, total) if max_size else None
         done, clips = clips, []  # write_video closes what it is given
-        write_video(done, out, bitrate=bitrate)
-        write_manifest(sc, manifest, max_size=max_size)
+        formats = list(video_look.output.formats)
+        if formats == ["mp4"]:
+            write_video(done, out, bitrate=bitrate)
+        else:
+            gif_width = video_look.output.gif_width or min(geo.canvas[0], 960) // 2 * 2
+            write_outputs(done, output_paths(sc, formats), bitrate=bitrate,
+                          gif_width=gif_width, gif_fps=video_look.output.gif_fps)
+        write_manifest(sc, manifest, max_size=max_size, outputs=formats)
         _prune_renders(render_dir(sc), set(pngs.values()))
     except BuildError:
         raise

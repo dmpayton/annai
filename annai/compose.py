@@ -2,11 +2,13 @@
 
 import bisect
 import os
+import subprocess
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
+import imageio_ffmpeg
 import numpy as np
 from moviepy import (
     CompositeVideoClip,
@@ -431,25 +433,84 @@ def close_clip(clip: VideoClip) -> None:
 
 def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None) -> None:
     """Concatenate and encode to ``out`` (H.264 yuv420p, 25 fps, no audio) via a temp file."""
-    out = Path(out)
+    write_outputs(clips, {"mp4": Path(out)}, bitrate=bitrate, gif_width=0, gif_fps=0)
+
+
+def _has_encoder(name: str) -> bool:
+    proc = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-encoders"],
+                          capture_output=True, text=True)
+    return any(line.split()[1:2] == [name] for line in proc.stdout.splitlines())
+
+
+def check_encoders(formats: Iterable[str], *, has_audio: bool) -> None:
+    """Raise ``BuildError`` when this ffmpeg cannot write ``formats``."""
+    from annai.builder import BuildError
+    if "webm" in formats:
+        if not _has_encoder("libvpx-vp9"):
+            raise BuildError("this ffmpeg has no libvpx-vp9 encoder; drop webm from output.formats")
+        if has_audio and not _has_encoder("libopus"):
+            raise BuildError("this ffmpeg has no libopus encoder; drop webm from output.formats")
+
+
+def transcode(src: Path, dst: Path, fmt: str, *, gif_width: int, gif_fps: int,
+              has_audio: bool) -> None:
+    """Transcode the finished mp4 ``src`` to ``dst`` (``webm`` or ``gif``). ``dst`` keeps its
+    real extension so ffmpeg picks the muxer. Raises ``RuntimeError`` with ffmpeg's stderr tail."""
+    if fmt == "webm":
+        args = ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime",
+                "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
+                *(["-c:a", "libopus", "-b:a", "128k"] if has_audio else ["-an"])]
+    elif fmt == "gif":
+        args = ["-an", "-vf", f"fps={gif_fps},scale={gif_width}:-2:flags=lanczos,split[a][b];"
+                "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a",
+                "-loop", "0"]
+    else:
+        raise ValueError(f"cannot transcode to {fmt}")
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
+           "-i", str(src), *args, str(dst)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        tail = "\n".join(proc.stderr.strip().splitlines()[-8:])
+        raise RuntimeError(f"ffmpeg failed writing {dst.name}: {tail}")
+
+
+def write_outputs(clips: list[VideoClip], outs: dict[str, Path], *, bitrate: int | None,
+                  gif_width: int, gif_fps: int, audio: "AudioClip | None" = None) -> None:
+    """Concatenate and encode the mp4 (H.264 yuv420p, 25 fps), then transcode the other
+    ``outs`` ("webm", "gif") from it. Everything is written to ``.<name>.part.<ext>`` files
+    and moved into place only once all succeeded (the mp4 last); on any failure no part is
+    left and the previous outputs are untouched."""
+    out = Path(outs["mp4"])
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.parent / f".{out.stem}.part.mp4"
+    parts = {fmt: Path(path).parent / f".{Path(path).stem}.part.{fmt}" for fmt, path in outs.items()}
     final = None
     try:
+        check_encoders(outs, has_audio=audio is not None)
         sizes = list(dict.fromkeys(tuple(c.size) for c in clips))
         if len(sizes) > 1:  # "chain" would feed them to one raw writer: a garbled mp4
             raise ValueError("frame sizes differ: " + " and ".join(f"{w}x{h}" for w, h in sizes))
         final = concatenate_videoclips(clips, method="chain")
+        if audio is not None:
+            final = final.with_audio(audio)
         final.write_videofile(
-            str(tmp), fps=FPS, codec="libx264", audio=False, preset="medium",
+            str(parts["mp4"]), fps=FPS, codec="libx264", audio=audio is not None,
+            **({"audio_codec": "aac"} if audio is not None else {}), preset="medium",
             bitrate=f"{bitrate}" if bitrate else None,
             ffmpeg_params=[*(["-crf", "23"] if not bitrate else []),
                            "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
             logger=None,
         )
-        os.replace(tmp, out)
+        for fmt in outs:
+            if fmt != "mp4":
+                transcode(parts["mp4"], parts[fmt], fmt, gif_width=gif_width, gif_fps=gif_fps,
+                          has_audio=audio is not None)
+        for fmt in outs:
+            if fmt != "mp4":
+                os.replace(parts[fmt], outs[fmt])
+        os.replace(parts["mp4"], out)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        for part in parts.values():
+            part.unlink(missing_ok=True)
         raise
     finally:
         if final is not None:

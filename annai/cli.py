@@ -9,9 +9,10 @@ from typing import Annotated, Optional
 import typer
 
 from annai.builder import BuildError, build, parse_size
-from annai.cache import recorded, status
+from annai.cache import output_paths, recorded, status
 from annai.models import Scenario, ScenarioError, load_scenario
 from annai.recorder import RecordError, record_scene
+from annai.settings import effective_settings
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Record scripted browser scenes and build them into an mp4.")
@@ -127,3 +128,6 @@ def build_cmd(
     except BuildError as exc:
         raise _fail(str(exc), 1) from None
     typer.echo(str(out))
+    for fmt, path in output_paths(sc, effective_settings(sc).output.formats).items():
+        if fmt != "mp4":
+            typer.echo(str(path))

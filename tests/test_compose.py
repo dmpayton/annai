@@ -4,6 +4,7 @@ import subprocess
 import imageio_ffmpeg
 import numpy as np
 import pytest
+from moviepy import ColorClip
 from PIL import Image
 
 from annai import compose
@@ -21,6 +22,7 @@ from annai.compose import (
     ring_runs,
     scaled,
     scene_clip,
+    write_outputs,
     write_video,
 )
 from annai.models import Scene, Step, Style
@@ -1016,3 +1018,84 @@ def test_camera_rects_stage_a_pass_through_geometry(grey_mp4):
         assert tuple(clip.size) == VP
     finally:
         compose.close_clip(clip)
+
+
+def two_clips():
+    return [ColorClip(VP, color=(200, 30, 30), duration=1.0), ColorClip(VP, color=(30, 30, 200), duration=1.0)]
+
+
+def duration_of(path):
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe(path)).groups()
+    return int(h) * 3600 + int(m) * 60 + float(sec)
+
+
+def test_write_outputs_mp4_webm_gif(tmp_path):
+    outs = {f: tmp_path / "out" / f"demo.{f}" for f in ("mp4", "webm", "gif")}
+    write_outputs(two_clips(), outs, bitrate=None, gif_width=32, gif_fps=10)
+    assert sorted(p.name for p in outs["mp4"].parent.iterdir()) == ["demo.gif", "demo.mp4", "demo.webm"]
+    mp4, webm, gif = (probe(outs[f]) for f in ("mp4", "webm", "gif"))
+    assert "h264" in mp4 and "25 fps" in mp4 and "64x48" in mp4
+    assert "vp9" in webm and "64x48" in webm and "Audio" not in webm
+    assert "gif" in gif and "32x24" in gif and "10 fps" in gif
+    for f in ("mp4", "webm", "gif"):
+        assert duration_of(outs[f]) == pytest.approx(2.0, abs=0.15)
+
+
+def test_write_outputs_gif_loops_and_has_no_audio(tmp_path):
+    outs = {"mp4": tmp_path / "d.mp4", "gif": tmp_path / "d.gif"}
+    write_outputs(two_clips(), outs, bitrate=None, gif_width=32, gif_fps=5)
+    assert outs["gif"].read_bytes()[:6] == b"GIF89a"
+    assert b"NETSCAPE2.0" in outs["gif"].read_bytes()  # the loop extension: loops forever
+
+
+def test_write_outputs_failed_transcode_keeps_previous_outputs(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "demo.mp4").write_bytes(b"old mp4")
+    (out / "demo.json").write_bytes(b"old json")
+    real = compose.transcode
+
+    def flaky(src, dst, fmt, **kw):
+        if fmt == "gif":
+            dst.write_bytes(b"half")
+            raise RuntimeError("ffmpeg failed writing demo.gif: boom")
+        real(src, dst, fmt, **kw)
+
+    monkeypatch.setattr(compose, "transcode", flaky)
+    outs = {f: out / f"demo.{f}" for f in ("mp4", "webm", "gif")}
+    with pytest.raises(RuntimeError, match="boom"):
+        write_outputs(two_clips(), outs, bitrate=None, gif_width=32, gif_fps=10)
+    assert sorted(p.name for p in out.iterdir()) == ["demo.json", "demo.mp4"]
+    assert (out / "demo.mp4").read_bytes() == b"old mp4"
+    assert (out / "demo.json").read_bytes() == b"old json"
+
+
+def test_transcode_failure_carries_ffmpeg_stderr(tmp_path):
+    bad = tmp_path / "not.mp4"
+    bad.write_bytes(b"nope")
+    with pytest.raises(RuntimeError, match="ffmpeg failed writing x.gif"):
+        compose.transcode(bad, tmp_path / "x.gif", "gif", gif_width=32, gif_fps=10, has_audio=False)
+
+
+def test_webm_without_vp9_encoder_is_a_build_error(tmp_path, monkeypatch):
+    from annai.builder import BuildError
+    monkeypatch.setattr(compose, "_has_encoder", lambda name: False)
+    outs = {"mp4": tmp_path / "d.mp4", "webm": tmp_path / "d.webm"}
+    with pytest.raises(BuildError, match="this ffmpeg has no libvpx-vp9 encoder; drop webm from output.formats"):
+        write_outputs(two_clips(), outs, bitrate=None, gif_width=32, gif_fps=10)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_transcode_is_an_argv_list_without_a_shell(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["kw"] = cmd, kw
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(compose.subprocess, "run", fake_run)
+    src, dst = tmp_path / "a b; rm -rf.mp4", tmp_path / "x y.webm"
+    compose.transcode(src, dst, "webm", gif_width=0, gif_fps=0, has_audio=True)
+    assert isinstance(seen["cmd"], list) and not seen["kw"].get("shell")
+    assert str(src) in seen["cmd"] and str(dst) == seen["cmd"][-1]
+    assert "libopus" in seen["cmd"] and "libvpx-vp9" in seen["cmd"]

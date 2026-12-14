@@ -5,6 +5,7 @@ import yaml
 import json
 
 from annai.cache import (
+    output_paths,
     COMPOSE_FORMAT, RECORD_FORMAT, clip_dir, clip_path, compose_fingerprint, fail_path,
     manifest_entry, manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
     status, timeline_path, write_manifest, write_sidecar,
@@ -69,12 +70,13 @@ def take(sc, scene):
     write_sidecar(sc, scene, fingerprint=record_fingerprint(sc, scene))
 
 
-def built(sc):
+def built(sc, formats=("mp4",)):
     """Fake a successful build, as the builder records it."""
-    out = sc.root / "out" / f"{sc.name}.mp4"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(b"mp4")
-    write_manifest(sc, {name: manifest_entry(sc, name) for name in sc.ordered_scene_names()})
+    for path in output_paths(sc, formats).values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    write_manifest(sc, {name: manifest_entry(sc, name) for name in sc.ordered_scene_names()},
+                   outputs=formats)
 
 
 def test_formats():
@@ -659,4 +661,45 @@ def test_timeline_focus_is_not_a_fingerprint_input(tmp_path):
     save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
                            cursor=[], clicks=[], highlights=[],
                            focus=[(0.5, 1.0, 2.0, 3.0, 4.0)]), timeline_path(sc, "a"))
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_output_paths(tmp_path):
+    sc = build(tmp_path)
+    assert output_paths(sc, ["mp4", "gif"]) == {"mp4": tmp_path / "out" / "t.mp4",
+                                                "gif": tmp_path / "out" / "t.gif"}
+
+
+def test_manifest_outputs_only_when_not_just_mp4(tmp_path):
+    sc = build(tmp_path)
+    write_manifest(sc, {})
+    assert "outputs" not in read_manifest(sc)
+    write_manifest(sc, {}, outputs=("mp4", "gif"))
+    assert read_manifest(sc)["outputs"] == ["mp4", "gif"]
+
+
+def test_status_rebuild_after_deleting_the_gif(tmp_path):
+    sc = build(tmp_path, output={"formats": ["mp4", "gif"]})
+    take(sc, "a"), take(sc, "b"), built(sc, ["mp4", "gif"])
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    (tmp_path / "out" / "t.gif").unlink()
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}
+
+
+def test_status_rebuild_when_formats_change(tmp_path):
+    sc = build(tmp_path)
+    take(sc, "a"), take(sc, "b"), built(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    wider = build(tmp_path, output={"formats": ["mp4", "webm"]})
+    assert status(wider) == {"a": "rebuild", "b": "rebuild"}
+    built(wider, ["mp4", "webm"])
+    assert status(wider) == {"a": "ok", "b": "ok"}
+    assert status(sc) == {"a": "rebuild", "b": "rebuild"}  # and back: manifest lists webm
+
+
+def test_status_manifest_without_outputs_is_mp4_only(tmp_path):
+    sc = build(tmp_path, output={"formats": ["mp4"]})
+    take(sc, "a"), take(sc, "b"), built(sc)
+    data = json.loads(manifest_path(sc).read_text())
+    assert "outputs" not in data  # an old manifest, as before this field existed
     assert status(sc) == {"a": "ok", "b": "ok"}

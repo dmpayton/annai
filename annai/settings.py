@@ -184,6 +184,15 @@ def items(parse_one: Parser, *, unique: bool = True, nonempty: bool = True) -> P
     return parse
 
 
+def even_int(lo: int, hi: int) -> Parser:
+    """A whole number from lo to hi that is even (video dimensions)."""
+    def parse(value: Any, dotted: str, base: Path) -> int:
+        if type(value) is not int or value % 2 or not lo <= value <= hi:
+            raise _fail(dotted, f"must be an even whole number from {lo} to {hi}, got {value!r}")
+        return value
+    return parse
+
+
 def choice_set(*values: str) -> Parser:
     """A non-empty list of distinct ``values``, as a tuple in the order ``values`` lists them
     (a set: the order it is written in does not matter)."""
@@ -220,6 +229,7 @@ def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
 
 
 SIZE_PRESETS = {"720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}
+FORMATS = ("mp4", "webm", "gif")
 ASPECTS = ("16:9", "9:16", "1:1", "4:5")
 _SIZE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
 MAX_SIDE = 7680  # px, either side of an explicit output size (8K UHD's width)
@@ -290,6 +300,11 @@ SCHEMA: dict[str, dict[str, Key]] = {
         # one derived "canvas" input (cache.py), not as these keys.
         "size": Key(output_size(), None, "compose"),
         "aspect": Key(choice(*ASPECTS), None, "compose"),
+        # Extra files written next to the mp4 (spec 5.3); the mp4 is always written.
+        "formats": Key(choice_set(*FORMATS), ("mp4",), "compose"),
+        # None: min(canvas width, 960), resolved at build time (the canvas is not known here).
+        "gif_width": Key(even_int(160, 1920), None, "compose"),
+        "gif_fps": Key(number(5, 25, integer=True), 12, "compose"),
     },
     "audio": {},
     "style.caption": {
@@ -461,6 +476,9 @@ class OutputLook:
     scale: int = 1
     size: str | None = None
     aspect: str | None = None
+    formats: tuple[str, ...] = ("mp4",)
+    gif_width: int | None = None
+    gif_fps: int = 12
 
 
 @dataclass(frozen=True)
@@ -548,6 +566,9 @@ def resolve(tree: Tree) -> Settings:
     if out.size is not None and out.aspect is not None and out.size not in SIZE_PRESETS:
         raise ScenarioError(f"{_where('output', 'aspect')}: cannot be combined with an "
                             f"explicit size")
+    if "mp4" not in out.formats:
+        raise ScenarioError(f"{_where('output', 'formats')}: must include mp4 "
+                            f"(the build always writes it)")
     z = settings.zoom
     if z.scale is None:  # not written at any level: the default, within max_scale
         settings = replace(settings, zoom=replace(z, scale=min(ZOOM_SCALE, z.max_scale)))

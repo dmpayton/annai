@@ -13,7 +13,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Sequence
 
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import Side, effective_settings, fingerprint_inputs
@@ -61,6 +61,11 @@ def fail_path(sc: Scenario, scene: str) -> Path:
 
 def output_path(sc: Scenario) -> Path:
     return sc.root / "out" / f"{sc.name}.mp4"
+
+
+def output_paths(sc: Scenario, formats: Sequence[str]) -> dict[str, Path]:
+    """``out/<name>.<ext>`` per format, in the order given (mp4 first)."""
+    return {fmt: sc.root / "out" / f"{sc.name}.{fmt}" for fmt in formats}
 
 
 def manifest_path(sc: Scenario) -> Path:
@@ -267,12 +272,16 @@ def manifest_entry(sc: Scenario, scene: str) -> dict[str, str | None]:
 
 
 def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
-                   max_size: int | None = None) -> None:
+                   max_size: int | None = None, outputs: Sequence[str] = ("mp4",)) -> None:
     """Record what ``out/<name>.mp4`` was built from: per scene, the ``manifest_entry``
     (record fingerprint and take of the clip used, compose fingerprint), plus the
-    ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap."""
+    ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap. ``outputs``
+    (the formats written) is recorded only when it is not just the mp4: a manifest without it
+    reads as ``["mp4"]``."""
     data = {"built_at": datetime.now(timezone.utc).isoformat(), "max_size": max_size,
             "scenes": entries}
+    if list(outputs) != ["mp4"]:
+        data["outputs"] = list(outputs)
     _write_json(manifest_path(sc), data)
 
 
@@ -287,7 +296,11 @@ def status(sc: Scenario) -> dict[str, Status]:
     other clips, including an older take of the same inputs, or other compose inputs),
     else ``ok``. Cards and stills are never missing or stale."""
     names = sc.ordered_scene_names()
+    formats = list(effective_settings(sc).output.formats)
     manifest = read_manifest(sc) if output_path(sc).exists() else None
+    if manifest and (manifest.get("outputs", ["mp4"]) != formats
+                     or not all(p.exists() for p in output_paths(sc, formats).values())):
+        manifest = None
     built = manifest["scenes"] if manifest and list(manifest["scenes"]) == names else {}
     result: dict[str, Status] = {}
     for name in names:

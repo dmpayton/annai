@@ -992,3 +992,45 @@ def test_a_scene_whose_only_zoom_is_out_stages_nothing(tmp_path, monkeypatch, fa
                                  [{"go": "/a"}, {"zoom": "out"}])
     assert not (card.force_staged or scene.force_staged or still.force_staged)
     assert scene.plan is not None and scene.rects is None  # planned: it may zoom, but does not
+
+
+def fake_outputs(monkeypatch, calls):
+    def fake(clips, outs, *, bitrate, gif_width, gif_fps, audio=None):
+        calls.append((outs, bitrate, gif_width, gif_fps))
+        for path in outs.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+
+    monkeypatch.setattr(builder, "write_outputs", fake)
+
+
+def test_build_extra_formats_use_write_outputs_and_record_outputs(tmp_path, fakes, monkeypatch):
+    calls = []
+    fake_outputs(monkeypatch, calls)
+    sc = make(tmp_path, output={"formats": ["mp4", "webm", "gif"], "gif_fps": 8})
+    record(sc, "a"), record(sc, "b")
+    out = build(sc)
+    assert out == tmp_path / "out" / "t.mp4" and not fakes["write"]
+    [(outs, bitrate, width, fps)] = calls
+    assert list(outs) == ["mp4", "webm", "gif"] and outs["gif"] == tmp_path / "out" / "t.gif"
+    assert (bitrate, fps) == (None, 8)
+    assert width == 960  # min(canvas width 1280, 960)
+    assert read_manifest(sc)["outputs"] == ["mp4", "webm", "gif"]
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_build_gif_width_default_and_explicit(tmp_path, fakes, monkeypatch):
+    calls = []
+    fake_outputs(monkeypatch, calls)
+    sc = make(tmp_path, output={"formats": ["mp4", "gif"], "gif_width": 480})
+    record(sc, "a"), record(sc, "b")
+    build(sc)
+    assert calls[0][2] == 480
+
+
+def test_build_default_formats_keep_write_video_and_manifest(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a"), record(sc, "b")
+    build(sc)
+    assert len(fakes["write"]) == 1
+    assert "outputs" not in read_manifest(sc)

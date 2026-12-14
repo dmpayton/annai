@@ -319,7 +319,8 @@ DEFAULTS_YAML: dict = {
         "fade": "0.4s", "caption_fade": "150ms", "ripple": "0.35s", "still_hold": "3s",
         "card_hold": 3,
     },
-    "output": {"scale": 1, "size": None, "aspect": None},
+    "output": {"scale": 1, "size": None, "aspect": None, "formats": ["mp4"],
+               "gif_width": None, "gif_fps": 12},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -337,6 +338,7 @@ SAMPLES: dict = {
     "style.highlight.color": "#f43f5e", "style.highlight.padding": 10,
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
     "output.scale": 2, "output.size": "1440p", "output.aspect": "9:16",
+    "output.formats": ["gif", "mp4"], "output.gif_width": 640, "output.gif_fps": 20,
     "style.frame.window": "browser", "style.frame.title": "Taskboard",
     "style.frame.url": False, "style.frame.theme": "dark", "style.frame.padding": 64,
     "style.frame.radius": 20, "style.frame.shadow": False, "style.frame.background": "#334155",
@@ -880,3 +882,44 @@ def test_zoom_written_scale_above_max_scale_errors_at_one_level_and_across(tmp_p
                                           "style": {"zoom": {"max_scale": 1.5}}}}))
     assert str(info.value) == ("scene 'a': style: key 'zoom.scale': must be from 1 to "
                                "max_scale (1.5), got 2")
+
+
+def test_output_formats_default_and_set(tmp_path):
+    assert DEFAULT_SETTINGS.output.formats == ("mp4",)
+    assert DEFAULT_SETTINGS.output.gif_width is None and DEFAULT_SETTINGS.output.gif_fps == 12
+    sc = load_scenario(write(tmp_path, output={"formats": ["gif", "mp4", "webm"]}))
+    assert effective_settings(sc).output.formats == ("mp4", "webm", "gif")  # a set, canonical order
+    assert fingerprint_inputs(sc, "a", "compose") == ({"output.formats": ("mp4", "webm", "gif")}, [])
+    assert fingerprint_inputs(sc, "a", "record") == ({}, [])
+
+
+def test_output_formats_must_include_mp4(tmp_path):
+    with pytest.raises(ScenarioError,
+                       match=r"output: key 'formats': must include mp4 \(the build always writes it\)"):
+        load_scenario(write(tmp_path, output={"formats": ["webm", "gif"]}))
+
+
+@pytest.mark.parametrize("bad", [[], "mp4", ["mp4", "avi"], ["mp4", "mp4"], [1]])
+def test_output_formats_rejects(tmp_path, bad):
+    with pytest.raises(ScenarioError, match=r"output: key 'formats'"):
+        load_scenario(write(tmp_path, output={"formats": bad}))
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("gif_width", 159), ("gif_width", 1921), ("gif_width", 641), ("gif_width", 640.0),
+    ("gif_width", True), ("gif_width", "640"), ("gif_fps", 4), ("gif_fps", 26),
+    ("gif_fps", 12.5), ("gif_fps", "12")])
+def test_output_gif_keys_reject(tmp_path, key, bad):
+    with pytest.raises(ScenarioError, match=rf"output: key '{key}'"):
+        load_scenario(write(tmp_path, output={key: bad}))
+
+
+def test_output_gif_keys_accept(tmp_path):
+    sc = load_scenario(write(tmp_path, output={"gif_width": 160, "gif_fps": 25}))
+    assert effective_settings(sc).output.gif_width == 160
+    assert effective_settings(sc).output.gif_fps == 25
+
+
+def test_output_unknown_key_is_named(tmp_path):
+    with pytest.raises(ScenarioError, match=r"output: unknown key 'gif_size'|gif_size"):
+        load_scenario(write(tmp_path, output={"gif_size": 3}))
