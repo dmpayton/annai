@@ -331,6 +331,12 @@ def test_key_changes_with_inputs():
     assert len(keys) == 7
 
 
+def test_key_unchanged_at_scale_one_and_different_at_two():
+    assert job(scale=1.0).key == job().key == job(scale=1).key
+    assert job(scale=2.0).key != job().key
+    assert job().scale == 1.0
+
+
 def test_key_changes_with_blur_radius(monkeypatch):
     before = job(blur=(".s",)).key
     monkeypatch.setattr(render, "BLUR_PX", render.BLUR_PX + 3)
@@ -533,3 +539,16 @@ def test_template_caption_renders_its_own_look(tmp_path, chromium):
     w, h = img.size
     assert img.getpixel((0, 0))[3] == 0
     assert img.getpixel((w // 2, 24 + 3)) == (0, 255, 0, 255)
+
+
+@pytest.mark.browser
+def test_render_at_scale_two_is_twice_the_pixels(tmp_path, chromium):
+    html = caption_html("Hello world", Style(), VIEWPORT)
+    one = RenderJob(html=html, file=None, viewport=VIEWPORT, element="#wrap", transparent=True)
+    two = RenderJob(html=html, file=None, viewport=VIEWPORT, element="#wrap", transparent=True, scale=2.0)
+    card = RenderJob(html=render_card(Card(card="T"), look(), VIEWPORT), file=None, viewport=VIEWPORT,
+                     element=None, transparent=False, scale=2.0)
+    out = render_all([one, two, card], tmp_path, chromium)
+    w, h = read_png(out[one]).size
+    assert read_png(out[two]).size == (2 * w, 2 * h)
+    assert read_png(out[card]).size == (2 * VIEWPORT[0], 2 * VIEWPORT[1])

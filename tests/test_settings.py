@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    CaptionLook, CursorLook, DEFAULT_SETTINGS, HighlightLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, CursorLook, DEFAULT_SETTINGS, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -312,6 +312,7 @@ DEFAULTS_YAML: dict = {
         "fade": "0.4s", "caption_fade": "150ms", "ripple": "0.35s", "still_hold": "3s",
         "card_hold": 3,
     },
+    "output": {"scale": 1},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -328,12 +329,14 @@ SAMPLES: dict = {
     "style.cursor.ripple_color": "#f59e0b",
     "style.highlight.color": "#f43f5e", "style.highlight.padding": 10,
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
+    "output.scale": 2,
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
 EXCEPTIONS: dict[str, str] = {
     "style.caption.position": "moves the compose fingerprint always, and the record fingerprint "
                               "only in a scene with a highlight step, a run step or a setup",
+    "output.scale": "record-side, and the canvas size it implies is a compose input (Task 8)",
 }
 
 
@@ -428,6 +431,7 @@ class _Settings:
     caption: CaptionLook = CaptionLook()
     cursor: CursorLook = CursorLook()
     highlight: HighlightLook = HighlightLook()
+    output: OutputLook = OutputLook()
 
 
 # --- style.caption ---------------------------------------------------------------------------
@@ -620,3 +624,18 @@ def test_highlight_color_equal_to_the_accent_is_the_default(tmp_path):
     assert effective_settings(sc).highlight.color is None
     sc = load_scenario(write(tmp_path, style={"highlight": {"color": "#f59e0b"}}))
     assert effective_settings(sc).highlight.color == "#f59e0b"
+
+
+def test_output_scale(tmp_path):
+    assert DEFAULT_SETTINGS.output.scale == 1
+    sc = load_scenario(write(tmp_path, output={"scale": 2}))
+    assert effective_settings(sc).output.scale == 2
+    assert effective_settings(sc, "a").output.scale == 2
+    assert fingerprint_inputs(sc, "a", "record") == ({"output.scale": 2}, [])
+    assert fingerprint_inputs(sc, "a", "compose") == ({}, [])
+
+
+@pytest.mark.parametrize("bad", [3, 0, "2", 2.0, True])
+def test_output_scale_rejects_other_values(tmp_path, bad):
+    with pytest.raises(ScenarioError, match=r"output: key 'scale': must be one of 1, 2, got "):
+        load_scenario(write(tmp_path, output={"scale": bad}))

@@ -403,3 +403,92 @@ def test_top_caption_highlight_scrolls_target_below_the_caption_bar(tmp_path, ba
     # under the bar for a top one, which centres it.
     assert _ring_y(tmp_path / "bottom", base_url, "bottom") == pytest.approx(60, abs=2)
     assert _ring_y(tmp_path / "top", base_url, "top") >= recorder.CAPTION_CLEARANCE
+
+
+# --- output.scale: the device-pixel spike (spec 5.1, D17) ---------------------------------
+# text.html (12 px text filling the viewport) is filmed at scale 1 and 2 with one 1 s glide to
+# the button; a frame after the glide is compared. Measured on Playwright 1.66 / Chromium 1228.
+
+def _laplacian(gray: np.ndarray) -> float:
+    """Mean absolute 4-neighbour Laplacian (no per-pixel Python)."""
+    g = gray.astype(np.int32)
+    lap = g[1:-1, :-2] + g[1:-1, 2:] + g[:-2, 1:-1] + g[2:, 1:-1] - 4 * g[1:-1, 1:-1]
+    return float(np.abs(lap).mean())
+
+
+def _gray(rgb: np.ndarray) -> np.ndarray:
+    return np.asarray(Image.fromarray(rgb).convert("L"))
+
+
+@pytest.fixture(scope="module")
+def spike(tmp_path_factory, base_url):
+    """Per scale: (still frame after the glide, distinct frames during the glide, timeline,
+    screenshot size)."""
+    from moviepy import VideoFileClip
+    out = {}
+    for scale in (1, 2):
+        root = tmp_path_factory.mktemp(f"spike{scale}")
+        sc = make(root, base_url, {"t": {"start": "/text.html", "steps": [
+            {"hover": "#go"}, {"hold": "0.6s"}, {"screenshot": "shot"}]}},
+            output={"scale": scale}, timing={"glide_min": "1s", "glide_max": "1s"})
+        record_scene(sc, "t")
+        tl = load_timeline(timeline_path(sc, "t"))
+        glide = [t for t, _, _ in tl.cursor]
+        clip = VideoFileClip(str(clip_path(sc, "t")), audio=False)
+        try:
+            assert tuple(clip.size) == (640 * scale, 360 * scale)
+            still = clip.get_frame(glide[-1] + 0.4)
+            frames = [f for t, f in clip.iter_frames(with_times=True) if glide[1] <= t <= glide[-1]]
+        finally:
+            clip.close()
+        distinct = sum(1 for a, b in zip(frames, frames[1:])
+                       if np.abs(a.astype(np.int16) - b).max() > 40)
+        with Image.open(clip_dir(sc) / "t-shot.png") as shot:
+            out[scale] = (still, distinct, tl, shot.size)
+    return out
+
+
+def test_scale_two_timeline_and_screenshot(spike):
+    _, _, tl, shot = spike[2]
+    assert tl.scale == 2 and tl.viewport == (640, 360)
+    assert max(x for _, x, _ in tl.cursor) <= 640  # logged in CSS px
+    assert shot == (1280, 720)
+    assert spike[1][2].scale == 1 and spike[1][3] == (640, 360)
+
+
+def test_scale_two_geometry(spike):
+    """reduce(2) of the 2x frame is the 1x frame (layout, position), and the 2x frame is not
+    a 1x capture padded grey up to the video size."""
+    one, two = spike[1][0], spike[2][0]
+    reduced = np.asarray(Image.fromarray(two).reduce(2)).astype(np.int16)
+    mae = float(np.abs(reduced - one).mean())
+    # Low-pass (8x8 blocks): what the layout is, without glyph rasterisation (hinted 1x text
+    # vs 2x text averaged down differ in every stem: ~15 per channel over dense 12 px text).
+    blocks = lambda a: a.reshape(45, 8, 80, 8, 3).mean(axis=(1, 3))  # noqa: E731
+    low = float(np.abs(blocks(reduced.astype(float)) - blocks(one.astype(float))).mean())
+    quadrant = two[360:, 640:]
+    print(f"spike geometry: full-frame MAE {mae:.2f}, 8x8 low-pass MAE {low:.2f}, "
+          f"bottom-right std {quadrant.std():.1f}")
+    assert quadrant.std() > 5  # not uniform padding grey
+    assert low <= 6
+    assert mae <= 24  # a padded 1x capture scores ~98
+
+
+def test_scale_two_gain(spike):
+    """Over the text, the 2x frame has >= 1.3x the Laplacian energy of the 1x frame upscaled
+    2x bilinear (what the output would show otherwise)."""
+    one, two = spike[1][0], spike[2][0]
+    up = np.asarray(Image.fromarray(one).resize((1280, 720), Image.BILINEAR))
+    rows, cols = slice(80, 600), slice(16, 1120)
+    gain = _laplacian(_gray(two)[rows, cols]) / _laplacian(_gray(up)[rows, cols])
+    print(f"spike gain: {gain:.2f}")
+    assert gain >= 1.3
+
+
+def test_scale_two_smoothness(spike):
+    """Distinct frames during the 1 s glide: 2x should keep >= 90 % of 1x. Fewer is a finding
+    to document (Playwright repeats frames: timing holds, motion stutters), not a failure."""
+    one, two = spike[1][1], spike[2][1]
+    print(f"spike smoothness: distinct frames during the glide 1x {one}, 2x {two} "
+          f"({two / max(one, 1):.0%})")
+    assert one >= 10 and two >= 10

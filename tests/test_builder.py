@@ -393,7 +393,8 @@ def stills(monkeypatch, fakes):
     """Record image_clip / fit_image calls; return a FakeClip with the requested duration."""
     calls = {"image": [], "fit": [], "looks": []}
 
-    def fake_image_clip(image, duration, captions, viewport, look=DEFAULT_SETTINGS, stage=None):
+    def fake_image_clip(image, duration, captions, viewport, look=DEFAULT_SETTINGS, stage=None,
+                        scale=1.0):
         calls["image"].append((image, duration, captions, viewport))
         calls["looks"].append(look)
         return FakeClip(duration)
@@ -659,3 +660,100 @@ def test_build_still_and_card_holds_from_timing(tmp_path, fakes, stills):
     assert [d for _, d, _, _ in stills["image"]] == [3.5, 1.0, 4.0, 2.0]  # _intro, h, s, _outro
     assert all(look.timing.fade == 0.6 for look in stills["looks"])
     assert fakes["looks"]["a"].timing.fade == 0.6 and fakes["looks"]["a"].timing.still_hold == 4.0
+
+
+# --- output.scale ----------------------------------------------------------------
+
+def test_build_scale_two_render_jobs_are_scaled(tmp_path, monkeypatch, fakes, stills):
+    monkeypatch.setattr(builder, "scene_clip",
+                        lambda video, tl, captions, style, look=None, stage=None: FakeClip(2.0, (128, 96)))
+    (tmp_path / "page.html").write_text("<h1>x</h1>")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]},
+                         "s": {"still": "page.html", "caption": "Look"}},
+              viewport="64x48", output={"scale": 2}, intro={"card": "Hello"})
+    record(sc, "a", captions=[(0.2, "Hi")])
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=2.0, steps=[],
+                           captions=[(0.2, "Hi")], cursor=[], clicks=[], highlights=[], scale=2),
+                  timeline_path(sc, "a"))
+    build(sc)
+    assert fakes["jobs"] and {j.scale for j in fakes["jobs"]} == {2.0}
+    assert {j.viewport for j in fakes["jobs"]} == {(64, 48)}  # CSS px; the PNGs are 2x
+    assert {vp for _, _, _, vp in stills["image"]} == {(128, 96)}
+
+
+def test_build_scale_one_render_jobs_keep_scale_one(tmp_path, fakes):
+    sc = make(tmp_path)
+    record(sc, "a", captions=[(0.2, "Hi")])
+    record(sc, "b")
+    build(sc)
+    assert fakes["jobs"] and {j.scale for j in fakes["jobs"]} == {1.0}
+
+
+def test_build_scene_recorded_at_another_scale_fails_before_rendering(tmp_path, fakes):
+    sc = make(tmp_path, viewport="64x48")
+    record(sc, "a")
+    record(sc, "b")
+    doubled = make(tmp_path, viewport="64x48", output={"scale": 2})
+    assert status(doubled) == {"a": "stale", "b": "stale"}
+    with pytest.warns(UserWarning, match="stale"), pytest.raises(
+            BuildError, match=r"^scene a: recorded at scale 1, output\.scale is 2\. "
+                              r"Re-record it: annai record t\.yaml a$"):
+        build(doubled)
+    assert fakes["write"] == [] and fakes["render"] == 0
+
+
+def test_build_scale_two_clip_frames_must_be_twice_the_viewport(tmp_path, monkeypatch, fakes):
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}]}}, viewport="64x48", output={"scale": 2})
+    record(sc, "a")
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=2.0, steps=[], captions=[],
+                           cursor=[], clicks=[], highlights=[], scale=2), timeline_path(sc, "a"))
+    monkeypatch.setattr(builder, "scene_clip",
+                        lambda video, tl, captions, style, look=None, stage=None: FakeClip(1.0, (64, 48)))
+    with pytest.raises(BuildError, match=r"scene a: clip frames are 64x48, expected 128x96 "
+                                         r"\(viewport 64x48 at scale 2\)\. Re-record it"):
+        build(sc)
+
+
+def test_build_scale_two_frame_sizes_match_everywhere(tmp_path, monkeypatch):
+    """An intro card, a raster still and a captioned recorded scene at scale 2, with the clip
+    and the render cache seeded (no browser): every clip the writer gets is 128x96."""
+    Image.new("RGB", (40, 40), (200, 0, 0)).save(tmp_path / "pic.png")
+    sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}], "caption": "Hello"},
+                         "p": {"still": "pic.png", "hold": "1s"}},
+              viewport="64x48", output={"scale": 2}, intro={"card": "Hi", "hold": 1})
+    big = (128, 96)
+    path = clip_path(sc, "a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ColorClip(big, color=(200, 200, 200), duration=1.0).write_videofile(
+        str(path), fps=25, codec="libvpx", audio=False, logger=None)
+    write_sidecar(sc, "a", fingerprint=record_fingerprint(sc, "a"))
+    save_timeline(Timeline(viewport=sc.viewport, start=0.0, end=1.0, steps=[], captions=[],
+                           cursor=[(0.1, 10.0, 10.0)], clicks=[], highlights=[], scale=2),
+                  timeline_path(sc, "a"))
+    real_render = builder.render_all
+
+    def seeded(jobs, cache, executable):  # what Chromium writes: CSS size times the job's scale
+        jobs = list(jobs)
+        cache.mkdir(parents=True, exist_ok=True)
+        for job in jobs:
+            w, h = (round(v * job.scale) for v in job.viewport)
+            if job.transparent:
+                Image.new("RGBA", (w // 2, h // 3), (0, 0, 0, 255)).save(cache / f"{job.key}.png")
+            else:
+                Image.new("RGB", (w, h), (0, 0, 255)).save(cache / f"{job.key}.png")
+        return real_render(jobs, cache, executable)
+
+    sizes = []
+    real_write = builder.write_video
+
+    def write(clips, out, *, bitrate):
+        sizes.extend(tuple(c.size) for c in clips)
+        return real_write(clips, out, bitrate=bitrate)
+
+    monkeypatch.setattr(builder, "render_all", seeded)
+    monkeypatch.setattr(builder, "write_video", write)
+    out = build(sc)
+    assert sizes == [big, big, big]
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    assert "128x96" in info

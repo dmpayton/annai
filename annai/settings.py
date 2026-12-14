@@ -231,7 +231,10 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "still_hold": Key(duration(0, 600, above=True), 3.0, "compose"),
         "card_hold": Key(duration(0, 600, above=True), 3.0, "compose"),
     },
-    "output": {},
+    "output": {
+        # The browser's device scale factor: 2 films 2x pixels (crisp text). Video-wide.
+        "scale": Key(int_choice(1, 2), 1, "record"),
+    },
     "audio": {},
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
@@ -376,17 +379,25 @@ class HighlightLook:
 
 
 @dataclass(frozen=True)
+class OutputLook:
+    """``output``. ``scale`` is the device scale factor scenes are recorded at (1 or 2)."""
+    scale: int = 1
+
+
+@dataclass(frozen=True)
 class Settings:
     timing: Timing = Timing()
     caption: CaptionLook = CaptionLook()
     cursor: CursorLook = CursorLook()
     highlight: HighlightLook = HighlightLook()
+    output: OutputLook = OutputLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
 SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook,
-                             "style.cursor": CursorLook, "style.highlight": HighlightLook}
+                             "style.cursor": CursorLook, "style.highlight": HighlightLook,
+                             "output": OutputLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 

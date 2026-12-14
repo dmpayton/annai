@@ -233,3 +233,25 @@ def test_mark_end_with_non_finite_tail_leaves_the_log_unfrozen():
         log.mark_end(tail=float("nan"))
     log.mark_end(tail=0.4)  # still open: this one takes effect
     assert log.result().tail == 0.4
+
+
+# --- scale (output.scale) ----------------------------------------------------
+
+def test_timeline_without_scale_loads_as_one(tmp_path):
+    raw = {"version": TIMELINE_VERSION, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(raw))
+    assert load_timeline(path).scale == 1
+
+
+def test_timeline_log_writes_its_scale(tmp_path):
+    log = TimelineLog((640, 360), clock=lambda: 0.0, scale=2)
+    log.begin()
+    log.pointer(10.0, 20.0)
+    tl = log.result()
+    assert tl.scale == 2 and tl.viewport == (640, 360)
+    assert tl.cursor == [(0.0, 10.0, 20.0)]  # logged in CSS px
+    save_timeline(tl, tmp_path / "t.json")
+    assert load_timeline(tmp_path / "t.json").scale == 2
+    assert TimelineLog((640, 360), clock=lambda: 0.0).result().scale == 1

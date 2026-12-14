@@ -7,7 +7,7 @@ dependencies = [
     "typer",
     "pydantic>=2",
     "pyyaml",
-    "playwright>=1.61",  # page.screencast frames with timestamps (recorder._VideoOrigin)
+    "playwright>=1.66",  # page.screencast timestamps (_VideoOrigin); the output.scale spike ran on 1.66
     "moviepy>=2.2,<2.3",
     "numpy>=2.5.5",
     "pillow>=11.3.0",

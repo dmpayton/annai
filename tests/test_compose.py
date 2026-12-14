@@ -19,13 +19,14 @@ from annai.compose import (
     fit_image,
     image_clip,
     ring_runs,
+    scaled,
     scene_clip,
     write_video,
 )
 from annai.models import Scene, Step, Style
 from annai.render import caption_position
 from annai.settings import CaptionLook, Settings
-from annai.sprites import CURSOR_HOTSPOT, cursor_sprite
+from annai.sprites import CURSOR_HOTSPOT, cursor_hotspot, cursor_sprite
 from annai.timeline import Highlight, Timeline
 
 VP = (64, 48)
@@ -444,7 +445,7 @@ def test_ripple_frames_span_timing_ripple(grey_mp4, monkeypatch):
     colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
     sprites = tuple(np.dstack([np.full((5, 5, 3), c, np.uint8), np.full((5, 5), 255, np.uint8)])
                     for c in colours)
-    monkeypatch.setattr(compose, "ripple_sprites", lambda accent: sprites)
+    monkeypatch.setattr(compose, "ripple_sprites", lambda accent, scale=1.0: sprites)
     t = tl(clicks=[(0.2, 32.0, 24.0)])
     clip = scene_clip(grey_mp4, t, [], Style(), look(fade=0, ripple=1.2))
     try:
@@ -649,3 +650,73 @@ def test_ring_and_spotlight_off_draw_nothing(grey_mp4):
     finally:
         compose.close_clip(clip)
         compose.close_clip(plain)
+
+
+# --- scale (output.scale) ------------------------------------------------------
+
+def test_scaled_is_the_identity_at_scale_one():
+    t = tl(cursor=[(0.1, 20.0, 10.0)])
+    assert scaled(t) is t
+
+
+def test_scaled_doubles_coordinates_and_the_viewport():
+    t = tl(scale=2, cursor=[(0.1, 20.0, 10.5)], clicks=[(0.5, 3.0, 4.0)],
+           highlights=[Highlight(boxes=[(0.2, 1.0, 2.0, 30.0, 10.0)], until=1.0)])
+    s = scaled(t)
+    assert s.viewport == (128, 96) and s.scale == 2
+    assert s.cursor == [(0.1, 40.0, 21.0)]
+    assert s.clicks == [(0.5, 6.0, 8.0)]
+    assert s.highlights == [Highlight(boxes=[(0.2, 2.0, 4.0, 60.0, 20.0)], until=1.0)]
+    assert (s.start, s.end, s.steps, s.captions) == (t.start, t.end, t.steps, t.captions)
+    assert t.cursor == [(0.1, 20.0, 10.5)]  # the input is untouched
+
+
+VP2 = (128, 96)  # VP recorded at scale 2
+
+
+@pytest.fixture(scope="module")
+def grey_mp4_2x(tmp_path_factory):
+    from moviepy import ColorClip
+
+    path = tmp_path_factory.mktemp("compose2x") / "grey.mp4"
+    ColorClip(VP2, color=(GREY, GREY, GREY), duration=2.0).write_videofile(
+        str(path), fps=25, codec="libx264", audio=False, logger=None,
+        ffmpeg_params=["-pix_fmt", "yuv420p", "-crf", "1"],
+    )
+    return path
+
+
+def test_scale_two_draws_the_cursor_at_twice_the_logged_point(grey_mp4_2x):
+    t = tl(scale=2, cursor=[(0.1, 20.0, 10.0)])
+    clip = scene_clip(grey_mp4_2x, t, [], Style())
+    sprite = cursor_sprite(scale=2.0)
+    hx, hy = cursor_hotspot(scale=2.0)
+    dx, dy = 4, 14  # an interior (white) pixel of the 2x arrow, relative to the tip
+    assert sprite[hy + dy, hx + dx, 3] > 250 and sprite[hy + dy, hx + dx, 0] > 240
+    try:
+        assert tuple(clip.size) == VP2
+        f = clip.get_frame(1.0)
+        assert min(f[20 + dy, 40 + dx]) > 230
+        assert is_grey(f[10 + 7, 20 + 2])  # where the 1x cursor would be: untouched
+        assert is_grey(f[20 - 3, 40 - 3])  # just outside the tip
+    finally:
+        compose.close_clip(clip)
+
+
+def test_scale_two_caption_sits_at_the_bottom_of_the_2x_frame(grey_mp4_2x, tmp_path):
+    # A caption PNG rendered at device scale 2: a 64x24 box inside 2x shadow padding (48 px).
+    png = tmp_path / "cap2x.png"
+    img = Image.new("RGBA", (160, 120), (0, 0, 0, 0))
+    img.paste((255, 0, 0, 255), (48, 48, 112, 72))
+    img.save(png)
+    look = Settings(caption=CaptionLook(margin=4))
+    clip = scene_clip(grey_mp4_2x, tl(scale=2), [(0.5, 1.5, png)], Style(), look)
+    try:
+        f = clip.get_frame(1.0).astype(int)
+        # the box's bottom edge is margin * 2 = 8 px above the frame's bottom (96 - 8 = 88)
+        r, g, b = f[86, 64]
+        assert r > 200 and g < 50 and b < 50
+        assert is_grey(f[90, 64])
+        assert is_grey(f[60, 64])
+    finally:
+        compose.close_clip(clip)

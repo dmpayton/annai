@@ -455,18 +455,27 @@ def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str) -
     write_sidecar(sc, ctx.scene, fingerprint=snapshot)
 
 
+def _launch_args(scale: int) -> list[str]:
+    """Chromium flags for ``output.scale``. Playwright 1.66's screencast (the video) is
+    captured at CSS px under an emulated device scale factor, and padded grey up to a larger
+    video size; with the browser's own device scale factor forced to match, its frames hold
+    device pixels (spike: tests/test_record_browser.py, text.html)."""
+    return [f"--force-device-scale-factor={scale}"] if scale != 1 else []
+
+
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
-    width, height = sc.viewport
+    width, height = sc.viewport  # CSS px; the video is ``scale`` times as large
     settings = effective_settings(sc, scene)  # validated at load
     timing = settings.timing
+    scale = settings.output.scale
     context = page = None
-    log = TimelineLog(sc.viewport)
+    log = TimelineLog(sc.viewport, scale=scale)
     try:
         context = phase("browser", browser.new_context,
                         viewport={"width": width, "height": height},
-                        device_scale_factor=1,
+                        device_scale_factor=scale,
                         record_video_dir=str(tmp),
-                        record_video_size={"width": width, "height": height})
+                        record_video_size={"width": width * scale, "height": height * scale})
         phase("browser", context.set_default_timeout, STEP_TIMEOUT_MS)
         phase("browser", context.set_default_navigation_timeout,
               max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS))
@@ -515,8 +524,10 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
 
     try:
         with sync_playwright() as pw:
+            args = _launch_args(effective_settings(sc, scene).output.scale)
             browser = phase("browser", pw.chromium.launch,
-                            headless=True, executable_path=executable(sc.site))
+                            headless=True, executable_path=executable(sc.site),
+                            **({"args": args} if args else {}))
             try:
                 target = _record(sc, scene, browser, tmp, snapshot, phase)
             finally:

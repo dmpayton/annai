@@ -160,6 +160,24 @@ def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
 
 # --- clips -------------------------------------------------------------------
 
+def scaled(tl: Timeline) -> Timeline:
+    """``tl`` in frame pixels: cursor, clicks, highlight boxes and ``viewport`` times ``tl.scale``
+    (the recorder logs CSS px). Times and ``scale`` are kept. At scale 1 it returns ``tl``."""
+    k = tl.scale
+    if k == 1:
+        return tl
+    return tl.model_copy(update={
+        "viewport": (tl.viewport[0] * k, tl.viewport[1] * k),
+        "cursor": [(t, x * k, y * k) for t, x, y in tl.cursor],
+        "clicks": [(t, x * k, y * k) for t, x, y in tl.clicks],
+        "highlights": [
+            Highlight(boxes=[(t, x * k, y * k, w * k, h * k) for t, x, y, w, h in hl.boxes],
+                      until=hl.until)
+            for hl in tl.highlights
+        ],
+    })
+
+
 def _int_xy(x: float, y: float) -> tuple[int, int]:
     return int(round(x)), int(round(y))
 
@@ -235,7 +253,8 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
     length = base.duration
     accent = parse_color(safe_accent(style))
     hl = look.highlight
-    scale = getattr(tl, "scale", 1)  # the recording's scale: a timeline field from Task 7
+    scale = tl.scale  # the recording's device scale factor: sprites and paddings grow with it
+    tl = scaled(tl)  # logged CSS px -> frame px
     runs = sorted((run for h in tl.highlights for run in ring_runs(h, tl.start, length)),
                   key=lambda run: run.start)
     if hl.spotlight and runs:
@@ -252,11 +271,13 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
                                   run.points, run.start, run.end, margin, margin))
 
     timing = look.timing
-    layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade, look.caption)
+    # Placed against the frame's real size; caption PNGs are rendered at device scale ``scale``.
+    layers += _caption_layers(captions, tuple(base.size), length, timing.caption_fade, look.caption,
+                              u=scale)
 
     cursor = look.cursor
     ripple_rgb = parse_color(cursor.ripple_color) if cursor.ripple_color else accent
-    frames = ripple_sprites(ripple_rgb) if cursor.ripple else ()
+    frames = ripple_sprites(ripple_rgb, scale) if cursor.ripple else ()
     step = timing.ripple / RIPPLE_FRAMES
     for t, x, y in tl.clicks if frames else ():
         t -= tl.start
@@ -272,9 +293,9 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
 
     points = _relative_cursor(tl)
     if cursor.style != "none" and points and points[0][0] < length:
-        hx, hy = cursor_hotspot(cursor.style, cursor.size)
-        layers.append(_moving(cursor_sprite(cursor.style, cursor.size), points, points[0][0], length, hx, hy,
-                              hold_gap=2 * TICK))
+        hx, hy = cursor_hotspot(cursor.style, cursor.size, scale)
+        layers.append(_moving(cursor_sprite(cursor.style, cursor.size, scale), points, points[0][0], length,
+                              hx, hy, hold_gap=2 * TICK))
 
     return _faded(layers, base.size, length, timing.fade)
 
@@ -291,10 +312,12 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
 
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
                viewport: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
-               stage: StageInputs | None = None) -> VideoClip:
+               stage: StageInputs | None = None, scale: float = 1.0) -> VideoClip:
     """A still (card render or image) shown for ``duration`` with its captions and fades.
 
-    ``look`` is the resolved settings; ``stage`` is not read yet (pass-through)."""
+    ``viewport`` is the frame size in px (the CSS viewport times ``output.scale``); ``scale``
+    is the device scale the caption PNGs were rendered at. ``look`` is the resolved settings;
+    ``stage`` is not read yet (pass-through)."""
     if not isinstance(image, np.ndarray):
         arr = fit_image(Path(image), viewport)
     elif image.ndim == 2:
@@ -303,7 +326,8 @@ def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
         arr = image[:, :, :3]
     base = ImageClip(arr).with_duration(duration)
     t = look.timing
-    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade, look.caption)],
+    return _faded([base, *_caption_layers(captions, viewport, duration, t.caption_fade, look.caption,
+                                          u=scale)],
                   viewport, duration, t.fade)
 
 

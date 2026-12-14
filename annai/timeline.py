@@ -39,6 +39,9 @@ class Timeline(BaseModel):
     highlights: list[Highlight]
     # Seconds the recorder waited after the last step (settle + END_TAIL); None in old files.
     tail: float | None = None
+    # The device scale factor the clip was recorded at: its frames are viewport * scale px.
+    # Every logged coordinate stays in CSS px; the build multiplies them (compose.scaled).
+    scale: int = 1
 
 
 def timeline_tail(tl: Timeline) -> float:
@@ -91,8 +94,10 @@ def _finite(*values: float) -> None:
 
 
 class TimelineLog:
-    def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic):
+    def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic,
+                 scale: int = 1):
         self._viewport = viewport
+        self._scale = scale
         self._clock = clock
         self._t0 = 0.0
         self._start: float | None = None
@@ -203,4 +208,5 @@ class TimelineLog:
                 for ring in self._rings
             ],
             tail=self._tail,
+            scale=self._scale,
         )

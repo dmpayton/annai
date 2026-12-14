@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Text</title>
+<style>
+html,body{margin:0;background:#fff;color:#000}
+body{font:12px/1.35 sans-serif;padding:8px 8px 0 8px;height:100vh;overflow:hidden;box-sizing:border-box}
+p{margin:0 0 4px 0}
+#go{position:fixed;top:8px;right:8px;font:12px sans-serif;padding:4px 10px}
+#pos{position:fixed;right:8px;bottom:8px;background:#fff;padding:2px 4px}
+</style></head>
+<body>
+<button id="go">Go</button>
+<span id="pos">0,0</span>
+<script>
+// 12 px black text filling the viewport; #pos changes on every pointer move, so a glide
+// repaints once per mouse.move (the spike counts distinct frames during it).
+const line = "The quick brown fox jumps over the lazy dog 0123456789 - Sphinx of black quartz, judge my vow. ";
+for (let i = 0; i < 80; i++) {
+  const p = document.createElement("p");
+  p.textContent = (i + 1) + ". " + line.repeat(3);
+  document.body.appendChild(p);
+}
+const pos = document.getElementById("pos");
+addEventListener("mousemove", e => { pos.textContent = e.clientX + "," + e.clientY; });
+</script>
+</body></html>

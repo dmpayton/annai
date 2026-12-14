@@ -227,7 +227,8 @@ def render_dir(sc: Scenario) -> Path:
 @dataclass(frozen=True)
 class RenderJob:
     """One PNG to render. For file jobs the key hashes the HTML file's path and bytes,
-    not any assets (images, CSS, scripts) it links to."""
+    not any assets (images, CSS, scripts) it links to. ``viewport`` is in CSS px; the page
+    renders with device scale factor ``scale``, so the PNG is ``scale`` times as large."""
 
     html: str | None
     file: Path | None
@@ -235,6 +236,7 @@ class RenderJob:
     element: str | None
     transparent: bool
     blur: tuple[str, ...] = ()
+    scale: float = 1.0
 
     def __post_init__(self):
         if (self.html is None) == (self.file is None):
@@ -263,6 +265,8 @@ class RenderJob:
             part(f"blur:{BLUR_PX}".encode())
         for sel in self.blur:
             part(sel.encode())
+        if self.scale != 1:  # hashed only when not 1: keys made before scale existed stay put
+            part(f"scale:{float(self.scale)!r}".encode())
         for name in RENDER_ASSETS:
             part(name.encode())
             part((ASSETS / name).read_bytes())
@@ -306,12 +310,14 @@ def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, executable_path=executable)
             try:
-                pages: dict[tuple[int, int], object] = {}
+                pages: dict[tuple[tuple[int, int], float], object] = {}
                 for job in todo:
-                    page = pages.get(job.viewport)
+                    page = pages.get((job.viewport, job.scale))
                     if page is None:
                         w, h = job.viewport
-                        page = pages[job.viewport] = browser.new_page(viewport={"width": w, "height": h})
+                        extra = {"device_scale_factor": job.scale} if job.scale != 1 else {}
+                        page = pages[(job.viewport, job.scale)] = browser.new_page(
+                            viewport={"width": w, "height": h}, **extra)
                     _shoot(page, job, paths[job])
             finally:
                 browser.close()
