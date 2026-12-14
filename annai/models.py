@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from annai.durations import parse_duration
+from annai.extends import origin
 from annai.languages import canonical_tag, parse_languages, resolve_sets
 
 VERBS = (
@@ -331,7 +332,7 @@ def _read_yaml(path: Path, what: str) -> dict:
 def _resolve(value: Any, base: Path) -> Path | None:
     if value is None:
         return None
-    return (base / Path(str(value)).expanduser()).resolve()
+    return (origin(value, base) / Path(str(value)).expanduser()).resolve()
 
 
 def _fmt_validation(exc: ValidationError) -> str:
@@ -519,7 +520,7 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
             if not isinstance(background, str) or not background.strip():
                 raise ScenarioError("key 'background': must be a colour or an image path")
             if is_image_background(background):
-                path = _resolve(background.strip(), root)
+                path = _resolve(background.strip(), origin(background, root))
                 if not path.is_file():
                     raise ScenarioError(
                         f"key 'background': not a colour, and file not found: {path}")

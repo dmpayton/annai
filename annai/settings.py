@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
 from annai.durations import parse_duration
+from annai.extends import origin
 from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
 from annai.voices import TtsPreset, parse_preset
 
@@ -439,7 +440,7 @@ def parse_blocks(raw: dict, base: Path, where: str, blocks: Iterable[str]) -> Tr
             if value is None:
                 continue
             try:
-                values[key] = schema[key].parse(value, prefix + key, base)
+                values[key] = schema[key].parse(value, prefix + key, origin(value, base))
             except ScenarioError as exc:
                 raise ScenarioError(f"{where}: {exc}") from None
         if values:
