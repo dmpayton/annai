@@ -6,7 +6,7 @@ The canvas is ``output.size`` / ``output.aspect`` (spec 5.2), else the recording
 
 import bisect
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -106,23 +106,27 @@ def scene_plan(tl: "Timeline", scene: "Scene | None",
     return plan_overlay(scaled(tl), captions, look, accent, geo), None
 
 
-_STRIPS = max(1, min(8, os.cpu_count() or 1))
-_pool: list[ThreadPoolExecutor] = []
+_MAX_STRIPS = 8
+# Shared by every stage. Its size only sets how many strips run at once; the strips themselves
+# depend on the output size alone, so the pixels do not depend on the machine's core count.
+_POOL = ThreadPoolExecutor(max(1, min(_MAX_STRIPS, os.cpu_count() or 1)),
+                           thread_name_prefix="annai-resize")
 
 
 def resize_into(img: Image.Image, box: tuple[float, float, float, float], dst: np.ndarray,
-                raw_bytes) -> None:
+                raw_bytes, pool: ThreadPoolExecutor | None = None) -> None:
     """``img.resize(dst size, BILINEAR, box=box)`` written into ``dst`` (h x w x 3 uint8).
 
-    Done in horizontal strips on a few threads (Pillow releases the GIL while resampling): at
+    Done in horizontal strips on a thread pool (Pillow releases the GIL while resampling): at
     2560x1440 -> 1920x1080 one resize takes ~17 ms, eight strips ~5 ms. A strip resizes the
     matching rows of ``box``; Pillow's filter window reaches past the box into the image as it
     does for the whole, so the strips join without seams. Pixels can differ from one whole
-    resize by 1 LSB (the filter weights are computed from a shifted origin)."""
+    resize by 1 LSB (the filter weights are computed from a shifted origin), so the strip
+    count is a function of the output height only: the same frame on any machine."""
     h, w = dst.shape[:2]
     x0, y0, x1, y1 = box
     sy = (y1 - y0) / h
-    n = min(_STRIPS, max(1, h // 64))
+    n = min(_MAX_STRIPS, max(1, h // 64))
     bounds = [round(h * i / n) for i in range(n + 1)]
 
     def strip(i: int) -> None:
@@ -133,9 +137,9 @@ def resize_into(img: Image.Image, box: tuple[float, float, float, float], dst: n
     if n == 1:
         strip(0)
         return
-    if not _pool:
-        _pool.append(ThreadPoolExecutor(_STRIPS, thread_name_prefix="annai-resize"))
-    for future in [_pool[0].submit(strip, i) for i in range(n)]:
+    futures = [(pool or _POOL).submit(strip, i) for i in range(n)]
+    wait(futures)  # every strip done (or failed) before anything is raised
+    for future in futures:
         future.result()
 
 

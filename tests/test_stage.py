@@ -184,3 +184,46 @@ def test_resize_into_matches_one_resize():
         resize_into(img, box, dst, _raw_bytes)
         ref = np.asarray(img.resize(size, Image.BILINEAR, box=box)).astype(int)
         assert np.abs(dst.astype(int) - ref).max() <= 1  # weights from a shifted origin
+
+
+def test_resize_into_does_not_depend_on_the_pool_size():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PIL import Image
+
+    from annai.spotlight import _raw_bytes
+    from annai.stage import resize_into
+    rng = np.random.default_rng(2)
+    img = Image.fromarray(rng.integers(0, 256, (720, 1280, 3), dtype=np.uint8))
+    for size in [(720, 404), (960, 540), (1920, 1080)]:
+        outs = []
+        for workers in (1, 2, 8):
+            dst = np.empty((size[1], size[0], 3), np.uint8)
+            with ThreadPoolExecutor(workers) as pool:
+                resize_into(img, (0.0, 0.0, 1280.0, 720.0), dst, _raw_bytes, pool)
+            outs.append(dst)
+        assert all(np.array_equal(outs[0], o) for o in outs[1:]), size
+
+
+def test_resize_into_waits_for_every_strip_before_raising():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PIL import Image
+
+    from annai.stage import resize_into
+    done = []
+
+    def raw(part):
+        done.append(part.height)
+        if len(done) == 1:
+            raise RuntimeError("boom")
+        import time
+        time.sleep(0.02)
+        return part.tobytes()
+
+    img = Image.new("RGB", (1280, 720))
+    dst = np.empty((540, 960, 3), np.uint8)
+    with ThreadPoolExecutor(8) as pool:
+        with pytest.raises(RuntimeError, match="boom"):
+            resize_into(img, (0.0, 0.0, 1280.0, 720.0), dst, raw, pool)
+        assert len(done) == 8  # all strips ran to the end before the error surfaced

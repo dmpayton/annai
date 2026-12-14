@@ -845,3 +845,21 @@ def test_staged_still_in_a_square_canvas(red_png):
         assert r > 200 and g < 40 and b < 40  # the caption on the canvas
     finally:
         compose.close_clip(clip)
+
+
+def test_staged_plan_ends_with_a_recording_shorter_than_its_timeline(grey_mp4, red_png):
+    """The clip is 2 s, the timeline says 3 s: the caption fades out by the clip's end."""
+    from annai.settings import resolve
+    from annai.stage import layout
+    look = resolve({"output": {"size": "128x48"}, "timing": {"fade": 0}})
+    geo = layout(look, VP, 1)
+    clip = scene_clip(grey_mp4, tl(end=3.0), [(0.5, 3.0, red_png)], Style(), look,
+                      compose.StageInputs(geo=geo))
+    try:
+        x, y = caption_position((40, 40), geo.canvas)
+        cx, cy = x + 20, min(y + 20, 47)
+        assert clip.get_frame(1.0)[cy, cx, 0] > 240  # fully shown mid-clip
+        r, g, _ = (int(v) for v in clip.get_frame(1.96)[cy, cx])
+        assert r < 200 and g > 60  # fading out: grey shows through before the clip ends
+    finally:
+        compose.close_clip(clip)

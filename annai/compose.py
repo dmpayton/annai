@@ -299,7 +299,10 @@ def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: li
     if plan is None:
         accent = parse_color(safe_accent(style))
         arrays = [(s, e, _rgba(png)) for s, e, png in captions]
-        plan, rects = scene_plan(tl, None, arrays, look, accent, geo)
+        # Planned over what is filmed: a recording shorter than its timeline ends the caption
+        # and spotlight fades inside the clip, as the pass-through layers do.
+        plan, rects = scene_plan(tl.model_copy(update={"end": end}), None, arrays, look, accent,
+                                 geo)
     clip = staged_clip(source, tl, _staged(geo, stage, plan, rects))
     clip.clips = [source]  # close_clip closes the recording with the clip
     return fade(clip, look.timing.fade)
