@@ -1,7 +1,9 @@
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -1446,12 +1448,39 @@ def test_build_rebuild_runs_no_tts_and_prunes_unused_wavs(tmp_path, narrated, tt
     voice_dir(sc).mkdir(parents=True)
     (voice_dir(sc) / ("0" * 64 + ".wav")).write_bytes(b"old")
     (voice_dir(sc) / ".dead.part.wav").write_bytes(b"part")
+    old = time.time() - 3 * 120  # a crashed build's part file, long past any timeout
+    os.utime(voice_dir(sc) / ".dead.part.wav", (old, old))
     build(sc)
     kept = sorted(p.name for p in voice_dir(sc).iterdir())
     assert len(kept) == 2 and "0" * 64 + ".wav" not in kept and ".dead.part.wav" not in kept
     build(sc)
     assert len(tts_log()) == 2  # the second build ran no TTS
     assert sorted(p.name for p in voice_dir(sc).iterdir()) == kept
+
+
+def test_build_keeps_a_fresh_part_file_of_a_parallel_build(tmp_path, narrated):
+    import os
+    import time
+    sc = captioned(tmp_path, [0.0], scene_extra={"voice": "captions"})
+    voice_dir(sc).mkdir(parents=True)
+    fresh, old = voice_dir(sc) / ".k.abc.part.wav", voice_dir(sc) / ".k.def.part.wav"
+    fresh.write_bytes(b"x"), old.write_bytes(b"x")
+    then = time.time() - 3 * 120
+    os.utime(old, (then, then))
+    build(sc)
+    assert fresh.exists() and not old.exists()
+
+
+def test_build_freeze_after_a_step_the_scenario_no_longer_has(tmp_path, narrated):
+    # recorded with 7 steps; the scenario now has 4 (stale: builds with a warning)
+    sc = captioned(tmp_path, [1.0, 1.1, 1.2], scene_extra={"voice": "captions"})
+    timeline_with(sc, "a", 2.5, tail=0.9, steps=[(1, 0.0), (2, 1.0), (3, 1.1), (4, 1.2),
+                                                 (5, 1.21), (6, 1.22), (7, 1.23)])
+    with pytest.warns(UserWarning) as got:
+        build(sc)
+    texts = [str(w.message) for w in got]
+    steps = {int(m) for t in texts for m in re.findall(r"^scene 'a', step (\d+):", t)}
+    assert steps and steps <= {1, 2, 3, 4}, texts
 
 
 def test_build_failure_prunes_no_wavs(tmp_path, narrated, monkeypatch):

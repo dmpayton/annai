@@ -2,6 +2,7 @@
 
 import math
 import re
+import time
 import warnings
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from annai.audio import (
-    AUDIO_BITRATE, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames, close_audio, extra,
+    AUDIO_BITRATE, PART_SUFFIX, TTS_TIMEOUT, VOICE_PAD, WARN_FREEZE, Freeze, TTSError, calm_frames, close_audio, extra,
     mapped, mix, music_track, overrun_warning, plan_caption_voice, plan_file_voice, speak,
     voice_duration, voice_track,
 )
@@ -75,12 +76,20 @@ def video_bitrate(max_bytes: int, duration: float, audio_bps: int = 0) -> int:
 
 def _prune_renders(cache: Path, used: set[Path], pattern: str = "*.png") -> None:
     """After a successful build, drop cached files it did not use: PNGs (old captions,
-    cards), or with ``pattern="*.wav"`` spoken captions (part files left by a crash too)."""
+    cards), or with ``pattern="*.wav"`` spoken captions. A TTS part file goes only once it is
+    older than any call can last (a crashed build's): younger, a parallel build is writing it."""
     if not cache.is_dir():
         return
+    stale = time.time() - 2 * TTS_TIMEOUT
     for png in cache.glob(pattern):
-        if png not in used:
-            png.unlink(missing_ok=True)
+        if png in used:
+            continue
+        try:
+            if png.name.endswith(PART_SUFFIX) and png.stat().st_mtime > stale:
+                continue
+        except FileNotFoundError:  # renamed or removed by that other build meanwhile
+            continue
+        png.unlink(missing_ok=True)
 
 
 def _exact(png: Path, size: tuple[int, int]) -> Path | np.ndarray:
@@ -117,10 +126,12 @@ def _step_hold(scene: Scene, index: int) -> float | None:
     return step.arg if step.verb == "hold" else None
 
 
-def _step_at(tl, at: float) -> int:
-    """The step (1-based) whose window holds clip time ``at``: the last one started by then."""
-    steps = [i for i, t in tl.steps if t - tl.start <= at + 1e-9]
-    return steps[-1] if steps else (tl.steps[0][0] if tl.steps else 1)
+def _step_at(tl, scene: Scene, at: float) -> int:
+    """The step (1-based) whose window holds clip time ``at``: the last one started by then.
+    Only steps the scenario still has count (a stale timeline may log more); none: the last."""
+    steps = [i for i, t in tl.steps
+             if 1 <= i <= len(scene.steps) and t - tl.start <= at + 1e-9]
+    return steps[-1] if steps else len(scene.steps)
 
 
 def _voiced_hold(hold: float, fade: float, voice: float) -> float:
@@ -368,7 +379,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 parts[name] = [(wav, at, d) for (wav, d), at in zip(voices_of, starts)]
                 by_step = {}
                 for at, more in freezes[name]:
-                    step = _step_at(tl, at)
+                    step = _step_at(tl, scene, at)
                     by_step[step] = by_step.get(step, 0.0) + more
             if extra(freezes[name]) > WARN_FREEZE:
                 for step, more in sorted(by_step.items()):

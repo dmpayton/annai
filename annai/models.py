@@ -680,15 +680,17 @@ def _check_settings(sc: Scenario) -> None:
 
 
 def _check_voices(sc: Scenario, video: Any) -> None:
-    """``voice: captions`` (in ``audio`` or on a scene or card) needs ``audio.tts``."""
+    """``voice: captions`` (in ``audio`` or on a scene) needs ``audio.tts``. A card has no
+    captions: ``captions`` written on one is an error (``audio.voice: captions`` leaves cards
+    silent)."""
+    for which, card in (("intro", sc.intro), ("outro", sc.outro)):
+        if card is not None and card.voice == "captions":
+            raise ScenarioError(f"{which}: key 'voice': cards have no captions to speak")
     if video.audio.tts is not None:
         return
     needs = "key 'voice': 'captions' needs audio.tts"
     if video.audio.voice == "captions":
         raise ScenarioError(f"audio: {needs}")
-    for which, card in (("intro", sc.intro), ("outro", sc.outro)):
-        if card is not None and card.voice == "captions":
-            raise ScenarioError(f"{which}: {needs}")
     for name, scene in sc.scenes.items():
         if scene.voice == "captions":
             raise ScenarioError(f"scene {name!r}: {needs}")

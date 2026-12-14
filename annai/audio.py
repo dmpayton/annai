@@ -9,7 +9,9 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -309,6 +311,7 @@ class TTSError(Exception):
 
 _TTS_PLACEHOLDER = re.compile(r"\{(out|text)\}")
 _WAV_HEADER = 44  # bytes: a wav no larger holds no audio
+PART_SUFFIX = ".part.wav"  # a wav being written: ``.<key>.<random>.part.wav``
 
 
 def tts_key(argv: list[str], text: str) -> str:
@@ -331,33 +334,76 @@ def _tail(stderr: str | bytes | None, lines: int = 5) -> str:
     return f": {tail}" if tail else ""
 
 
+def _kill(proc: subprocess.Popen) -> None:
+    """Kill the command and everything it started (its own session, so a wrapper script's
+    engine goes too), then reap it."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+
+
+def _run(args: list[str], stdin: str | None) -> tuple[int, str]:
+    """Run the command in its own session with UTF-8 pipes (undecodable bytes replaced), text
+    on stdin or no stdin at all. Returns the exit code and stderr; raises
+    ``subprocess.TimeoutExpired`` (with what stderr said) after ``TTS_TIMEOUT``."""
+    proc = subprocess.Popen(
+        args, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+        shell=False, start_new_session=os.name == "posix")
+    try:
+        _, err = proc.communicate(stdin, timeout=TTS_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        _kill(proc)
+        try:
+            _, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:  # something outside the session holds the pipes
+            err = ""
+            for pipe in (proc.stdout, proc.stderr):
+                pipe.close()
+            proc.wait()
+        raise subprocess.TimeoutExpired(e.cmd, e.timeout, stderr=err) from None
+    except BaseException:  # Ctrl-C and the like: leave no engine running
+        _kill(proc)
+        proc.wait()
+        raise
+    return proc.returncode, err
+
+
 def speak(argv: list[str], text: str, cache: Path) -> Path:
     """``text`` spoken to ``cache/<tts_key>.wav`` by the user's command (never through a shell),
-    or that file as is when it exists. ``{out}`` in ``argv`` is the wav to write; ``{text}``
-    the text, else the text goes to stdin. The command writes to a hidden part file that is
-    renamed once it exits 0 with a non-empty wav; any failure raises ``TTSError`` with the
-    last lines of its stderr and leaves no file behind."""
+    or that file as is when it exists. Runs of whitespace (newlines too) are one space first,
+    and that is what is spoken and keyed. ``{out}`` in ``argv`` is the wav to write; ``{text}``
+    the text (then the command gets no stdin), else the text goes to stdin, UTF-8. The command
+    writes to a hidden part file unique to this call, renamed once it exits 0 with a non-empty
+    wav; any failure or timeout (the command and all it started are killed) raises
+    ``TTSError`` with the last lines of its stderr and leaves no file behind."""
+    text = " ".join(text.split())
     key = tts_key(argv, text)
     wav = cache / f"{key}.wav"
     if wav.exists():
         return wav
     cache.mkdir(parents=True, exist_ok=True)
-    part = cache / f".{key}.part.wav"
+    fd, name = tempfile.mkstemp(dir=cache, prefix=f".{key}.", suffix=PART_SUFFIX)
+    os.close(fd)
+    part = Path(name)
     args = [expand(a, str(part), text) for a in argv]
     stdin = None if any("{text}" in a for a in argv) else text
     failed = f"tts failed for {text[:40]!r}"
     try:
         try:
-            proc = subprocess.run(args, input=stdin, capture_output=True, text=True,
-                                  timeout=TTS_TIMEOUT, shell=False)
+            code, err = _run(args, stdin)
         except subprocess.TimeoutExpired as e:
             raise TTSError(f"{failed}: timed out after {TTS_TIMEOUT:g} s{_tail(e.stderr)}") from None
         except OSError as e:
             raise TTSError(f"{failed}: cannot run {argv[0]!r}: {e.strerror or e}") from None
-        if proc.returncode != 0:
-            raise TTSError(f"{failed}: exit {proc.returncode}{_tail(proc.stderr)}")
+        if code != 0:
+            raise TTSError(f"{failed}: exit {code}{_tail(err)}")
         if not part.is_file() or part.stat().st_size <= _WAV_HEADER:
-            raise TTSError(f"{failed}: exit 0: empty output{_tail(proc.stderr)}")
+            raise TTSError(f"{failed}: exit 0: empty output{_tail(err)}")
         os.replace(part, wav)
     finally:
         part.unlink(missing_ok=True)

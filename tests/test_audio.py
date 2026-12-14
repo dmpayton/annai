@@ -433,6 +433,72 @@ def test_speak_timeout(tmp_path, tts_log, monkeypatch):
     assert not list((tmp_path / "v").iterdir())
 
 
+def test_speak_collapses_whitespace_and_keeps_unicode(tmp_path, tts_log):
+    wav = speak(STDIN_ARGV, "  Ready\n\tset \u2014 go \U0001F680 caf\u00e9  ", tmp_path / "v")
+    [call] = tts_log()
+    assert call["text"] == "Ready set \u2014 go \U0001F680 caf\u00e9"
+    assert wav.name == f"{tts_key(STDIN_ARGV, call['text'])}.wav"
+    speak(TEXT_ARGV, "line one\nline two", tmp_path / "v")
+    assert tts_log()[1]["argv"][-1] == "line one line two"
+
+
+def test_speak_with_text_in_argv_gives_the_child_no_stdin(tmp_path, monkeypatch):
+    # with {text} in argv, the engine reading stdin sees end of file at once
+    import annai.audio as audio_mod
+    monkeypatch.setattr(audio_mod, "TTS_TIMEOUT", 5)  # an inherited terminal would block
+    probe = tmp_path / "probe.py"
+    probe.write_text("import sys\nassert sys.stdin.read() == ''\n")  # writes no wav
+    with pytest.raises(TTSError, match="exit 0: empty output"):  # exit 0: stdin was empty
+        speak([sys.executable, str(probe), "{out}", "{text}"], "Hi", tmp_path / "v")
+
+
+def test_speak_survives_undecodable_stderr(tmp_path):
+    script = tmp_path / "latin1.py"
+    script.write_text("import sys, wave\n"
+                      "sys.stderr.buffer.write(b'caf\\xe9 warning\\n')\n"
+                      "sys.stdin.read()\n"
+                      "w = wave.open(sys.argv[1], 'wb'); w.setnchannels(1); w.setsampwidth(2)\n"
+                      "w.setframerate(8000); w.writeframes(b'\\0\\0' * 800); w.close()\n")
+    wav = speak([sys.executable, str(script), "{out}"], "Hi", tmp_path / "v")
+    assert wav.exists()
+    failing = tmp_path / "fail.py"
+    failing.write_text("import sys\nsys.stderr.buffer.write(b'caf\\xe9 broke\\n')\nsys.exit(2)\n")
+    with pytest.raises(TTSError, match="exit 2: caf\ufffd broke"):
+        speak([sys.executable, str(failing), "{out}"], "Hi", tmp_path / "v")
+
+
+def test_speak_timeout_kills_the_whole_process_group(tmp_path, monkeypatch):
+    import annai.audio as audio_mod
+    monkeypatch.setattr(audio_mod, "TTS_TIMEOUT", 1)
+    pidfile = tmp_path / "engine.pid"
+    wrapper = tmp_path / "wrap.sh"
+    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n")
+    wrapper.chmod(0o755)
+    with pytest.raises(TTSError, match="timed out after 1 s"):
+        speak([str(wrapper), "{out}"], "Hi", tmp_path / "v")
+    engine = int(pidfile.read_text())
+    import os
+    import time
+    for _ in range(50):  # the engine the wrapper started is gone too, not orphaned
+        try:
+            os.kill(engine, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(engine, 9)
+        pytest.fail("the engine outlived the timeout")
+
+
+def test_speak_part_files_are_unique(tmp_path, tts_log):
+    speak(STDIN_ARGV, "A", tmp_path / "v")
+    speak(STDIN_ARGV, "B", tmp_path / "v")
+    outs = [c["argv"][c["argv"].index("--out") + 1] for c in tts_log()]
+    key = tts_key(STDIN_ARGV, "A")
+    assert Path(outs[0]).name.startswith(f".{key}.") and outs[0].endswith(".part.wav")
+    assert Path(outs[0]).name != f".{key}.part.wav"  # mkstemp: unique per call
+
+
 def test_speak_missing_program(tmp_path):
     with pytest.raises(TTSError, match="tts failed for 'Hi': cannot run 'no-such-tts-xyz'"):
         speak(["no-such-tts-xyz", "{out}"], "Hi", tmp_path / "v")

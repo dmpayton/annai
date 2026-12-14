@@ -659,9 +659,12 @@ def test_card_voice_errors(tmp_path):
     with pytest.raises(ScenarioError, match="intro: key 'voice': file not found"):
         load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
                                     intro={"card": "Hi", "voice": "nope.wav"}))
-    with pytest.raises(ScenarioError, match="outro: key 'voice': 'captions' needs audio.tts"):
-        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
-                                    outro={"card": "Bye", "voice": "captions"}))
+    # a card has no captions to speak, with or without a tts command
+    for audio in ({}, {"audio": {"tts": ["piper", "{out}"]}}):
+        with pytest.raises(ScenarioError,
+                           match="outro: key 'voice': cards have no captions to speak"):
+            load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                        outro={"card": "Bye", "voice": "captions"}, **audio))
 
 
 def test_audio_voice_default_and_captions_without_tts(tmp_path):
