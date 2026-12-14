@@ -312,7 +312,7 @@ DEFAULTS_YAML: dict = {
         "fade": "0.4s", "caption_fade": "150ms", "ripple": "0.35s", "still_hold": "3s",
         "card_hold": 3,
     },
-    "output": {"scale": 1},
+    "output": {"scale": 1, "size": None, "aspect": None},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -329,7 +329,7 @@ SAMPLES: dict = {
     "style.cursor.ripple_color": "#f59e0b",
     "style.highlight.color": "#f43f5e", "style.highlight.padding": 10,
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
-    "output.scale": 2,
+    "output.scale": 2, "output.size": "1440p", "output.aspect": "9:16",
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -632,6 +632,44 @@ def test_output_scale(tmp_path):
     assert effective_settings(sc).output.scale == 2
     assert effective_settings(sc, "a").output.scale == 2
     assert fingerprint_inputs(sc, "a", "record") == ({"output.scale": 2}, [])
+    assert fingerprint_inputs(sc, "a", "compose") == ({}, [])
+
+
+@pytest.mark.parametrize("size", ["720p", "1080p", "1440p", "4k", "1280x800", "640X360"])
+def test_output_size_accepts(tmp_path, size):
+    sc = load_scenario(write(tmp_path, output={"size": size}))
+    assert effective_settings(sc).output.size == size.replace("X", "x")
+
+
+@pytest.mark.parametrize("bad", ["480p", "1281x720", "0x720", "-2x720", "1280", 1080, True, ""])
+def test_output_size_rejects(tmp_path, bad):
+    with pytest.raises(ScenarioError, match=r"output: key 'size': must be one of 720p"):
+        load_scenario(write(tmp_path, output={"size": bad}))
+
+
+@pytest.mark.parametrize("aspect", ["16:9", "9:16", "1:1", "4:5"])
+def test_output_aspect_accepts(tmp_path, aspect):
+    sc = load_scenario(write(tmp_path, output={"aspect": aspect}))
+    assert effective_settings(sc).output.aspect == aspect
+
+
+def test_output_aspect_rejects(tmp_path):
+    with pytest.raises(ScenarioError, match=r"output: key 'aspect': must be one of 16:9, 9:16"):
+        load_scenario(write(tmp_path, output={"aspect": "3:2"}))
+
+
+def test_output_explicit_size_with_aspect(tmp_path):
+    with pytest.raises(ScenarioError,
+                       match=r"output: key 'aspect': cannot be combined with an explicit size"):
+        load_scenario(write(tmp_path, output={"size": "1280x720", "aspect": "16:9"}))
+    # a preset composes with aspect
+    (tmp_path / "ok").mkdir()
+    sc = load_scenario(write(tmp_path / "ok", output={"size": "1080p", "aspect": "1:1"}))
+    assert effective_settings(sc).output.aspect == "1:1"
+
+
+def test_output_canvas_keys_are_not_hashed_by_value(tmp_path):
+    sc = load_scenario(write(tmp_path, output={"size": "1080p", "aspect": "9:16"}))
     assert fingerprint_inputs(sc, "a", "compose") == ({}, [])
 
 

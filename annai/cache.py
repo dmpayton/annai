@@ -192,6 +192,12 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     parts.append(_json(list(COMPOSE_ASSETS)))
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
+    # The canvas is video-wide: it goes into every scene, only when it is not the recording.
+    from annai.stage import canvas_size
+    out = effective_settings(sc, scene).output
+    canvas = canvas_size(out, sc.viewport, out.scale)
+    if canvas != (sc.viewport[0] * out.scale, sc.viewport[1] * out.scale):
+        parts.append(_json(["canvas", f"{canvas[0]}x{canvas[1]}"]))
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.

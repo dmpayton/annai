@@ -520,3 +520,53 @@ def test_caption_clearance_is_not_hashed_for_a_bottom_caption(tmp_path):
     plain = record_fingerprint(build(tmp_path, scenes), "a")
     assert record_fingerprint(build(tmp_path, scenes, style={"caption": {"position": "bottom"}}),
                               "a") == plain
+
+
+# --- the canvas input ------------------------------------------------------------------------
+
+def _build(tmp_path, name, **extra):
+    (tmp_path / name).mkdir()
+    return build(tmp_path / name, **extra)
+
+
+def _compose(sc):
+    return {n: compose_fingerprint(sc, n) for n in ("a", "b", "_intro", "_outro")}
+
+
+def test_canvas_moves_every_scene_compose_only(tmp_path):
+    base = _build(tmp_path, "base", intro={"card": "Hi"}, outro={"card": "Bye"},
+                 scenes={"a": {"steps": [{"go": "/a"}]}, "b": {"still": "s.png"}})
+    wide = _build(tmp_path, "wide", intro={"card": "Hi"}, outro={"card": "Bye"},
+                 scenes={"a": {"steps": [{"go": "/a"}]}, "b": {"still": "s.png"}},
+                 output={"size": "720p"})
+    for name, fp in _compose(base).items():
+        assert _compose(wide)[name] != fp, name
+    assert record_fingerprint(base, "a") == record_fingerprint(wide, "a")
+
+
+def test_canvas_equal_to_the_recording_changes_nothing(tmp_path):
+    base = _build(tmp_path, "base")
+    same = _build(tmp_path, "same", output={"size": "1080p"})  # 1920x1080 is the default viewport
+    assert _compose(same) == _compose(base)
+    explicit = _build(tmp_path, "x", output={"size": "1920x1080"})
+    assert _compose(explicit) == _compose(base)
+
+
+def test_canvas_aspect_moves_compose_only(tmp_path):
+    base = _build(tmp_path, "base")
+    tall = _build(tmp_path, "tall", output={"aspect": "9:16"})
+    assert compose_fingerprint(tall, "a") != compose_fingerprint(base, "a")
+    assert compose_fingerprint(tall, "b") != compose_fingerprint(base, "b")
+    assert record_fingerprint(tall, "a") == record_fingerprint(base, "a")
+
+
+def test_different_canvases_differ(tmp_path):
+    one = _build(tmp_path, "one", output={"size": "720p"})
+    two = _build(tmp_path, "two", output={"size": "1440p"})
+    assert compose_fingerprint(one, "a") != compose_fingerprint(two, "a")
+
+
+def test_scale_2_without_size_adds_no_canvas_input(tmp_path):
+    sc = _build(tmp_path, "two", output={"scale": 2})
+    base = _build(tmp_path, "base")
+    assert compose_fingerprint(sc, "a") == compose_fingerprint(base, "a")  # scale is record-side

@@ -507,7 +507,7 @@ def test_site_timing_block_parsed(tmp_path):
 @pytest.mark.parametrize("extra,match", [
     ({"timing": {"glide_speed": 0}}, r"^timing: key 'glide_speed': must be greater than 0, got 0$"),
     ({"timing": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'timing\.bogus'$"),
-    ({"output": {"size": "1080p"}}, r"^scenario .*t\.yaml: unknown key 'output\.size'$"),
+    ({"output": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'output\.bogus'$"),
     ({"audio": {"music": "a.mp3"}}, r"^scenario .*t\.yaml: unknown key 'audio\.music'$"),
     ({"timing": 5}, r"^scenario .*t\.yaml: 'timing' must be a mapping$"),
     ({"style": {"cursor": {"colour": "red"}}}, r"^style: unknown key 'cursor\.colour'$"),
@@ -521,7 +521,7 @@ def test_bad_settings_blocks_rejected(tmp_path, extra, match):
 @pytest.mark.parametrize("site,match", [
     ({"timing": {"fade": "5s"}}, r"demo\.yaml: timing: key 'fade': must be a number from 0 to 2"),
     ({"timing": {"bogus": 1}}, r"demo\.yaml: unknown key 'timing\.bogus'$"),
-    ({"output": {"size": "4k"}}, r"demo\.yaml: unknown key 'output\.size'$"),
+    ({"output": {"bogus": 4}}, r"demo\.yaml: unknown key 'output\.bogus'$"),
     ({"style": {"zoom": {"scale": 2}}}, r"demo\.yaml: style: unknown key 'zoom\.scale'$"),
 ])
 def test_bad_site_settings_blocks_rejected(tmp_path, site, match):

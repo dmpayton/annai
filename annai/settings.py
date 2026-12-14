@@ -197,6 +197,27 @@ def argv(placeholders: Sequence[str], required: Sequence[str]) -> Parser:
     return parse
 
 
+SIZE_PRESETS = {"720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}
+ASPECTS = ("16:9", "9:16", "1:1", "4:5")
+_SIZE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
+
+
+def output_size() -> Parser:
+    """A preset name, or ``WIDTHxHEIGHT`` (positive, even) returned as ``"WxH"``."""
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        bad = (f"must be one of {', '.join(SIZE_PRESETS)} or WIDTHxHEIGHT (positive, even "
+               f"numbers), got {value!r}")
+        if not isinstance(value, str):
+            raise _fail(dotted, bad)
+        if value.strip() in SIZE_PRESETS:
+            return value.strip()
+        match = _SIZE.match(value)
+        if not match or any(int(g) <= 0 or int(g) % 2 for g in match.groups()):
+            raise _fail(dotted, bad)
+        return f"{int(match.group(1))}x{int(match.group(2))}"
+    return parse
+
+
 _PERCENT = re.compile(r"^\s*(\d+)%\s*$")
 
 
@@ -234,6 +255,10 @@ SCHEMA: dict[str, dict[str, Key]] = {
     "output": {
         # The browser's device scale factor: 2 films 2x pixels (crisp text). Video-wide.
         "scale": Key(int_choice(1, 2), 1, "record"),
+        # The canvas (spec 5.2). None: the recorded size. Both reach the compose fingerprint as
+        # one derived "canvas" input (cache.py), not as these keys.
+        "size": Key(output_size(), None, "compose"),
+        "aspect": Key(choice(*ASPECTS), None, "compose"),
     },
     "audio": {},
     "style.caption": {
@@ -380,8 +405,11 @@ class HighlightLook:
 
 @dataclass(frozen=True)
 class OutputLook:
-    """``output``. ``scale`` is the device scale factor scenes are recorded at (1 or 2)."""
+    """``output``. ``scale`` is the device scale factor scenes are recorded at (1 or 2);
+    ``size`` a preset or ``"WxH"``; ``aspect`` the canvas shape (None: not set)."""
     scale: int = 1
+    size: str | None = None
+    aspect: str | None = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +450,10 @@ def resolve(tree: Tree) -> Settings:
     if t.glide_max < t.glide_min:
         raise ScenarioError(f"{_where('timing', 'glide_max')}: must be at least glide_min "
                             f"({_g(t.glide_min)}), got {_g(t.glide_max)}")
+    out = settings.output
+    if out.size is not None and out.aspect is not None and out.size not in SIZE_PRESETS:
+        raise ScenarioError(f"{_where('output', 'aspect')}: cannot be combined with an "
+                            f"explicit size")
     return settings
 
 
@@ -450,6 +482,10 @@ def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     return replace(settings, caption=replace(settings.caption, template=template))
 
 
+# Keys hashed through a derived input instead of by value (the canvas, see cache.py).
+DERIVED_INPUTS = ("output.size", "output.aspect")
+
+
 def _record_extras(sc: "Scenario", scene: str, settings: Settings) -> dict[str, Any]:
     """Record-side inputs derived from compose-looking settings. A top caption moves the
     clearance ``highlight`` scrolls to, which only matters in a scene that can highlight while
@@ -474,7 +510,7 @@ def fingerprint_inputs(sc: "Scenario", scene: str, side: Side) -> tuple[dict[str
         mine, default = getattr(settings, name), getattr(DEFAULT_SETTINGS, name)
         for field in fields(mine):
             key = SCHEMA[block].get(field.name)
-            if key is None or key.side != side:
+            if key is None or key.side != side or f"{block}.{field.name}" in DERIVED_INPUTS:
                 continue
             value = getattr(mine, field.name)
             if value == getattr(default, field.name):
