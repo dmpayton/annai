@@ -23,10 +23,11 @@ audio:
   music_volume: 0.2
   music_fade: 1.5s
   # Narrate the captions with a text-to-speech command (annai runs nothing unless this is set).
-  # Uncomment one, install the engine, and every caption is spoken (the picture waits for the voice):
-  # voice: captions
+  # The piper voice lives in voices/ (see README.md); run annai from this folder so the relative path resolves.
+  # Every caption is spoken and the picture waits for the voice. Alternative engine: espeak-ng.
+  voice: captions
+  tts: [piper, --model, voices/en_US-amy-medium.onnx, --output_file, "{out}"]
   # tts: [espeak-ng, -w, "{out}", --stdin]
-  # tts: [piper, --model, ./en_US-amy-medium.onnx, --output_file, "{out}"]
 
 style:
   logo: brand/logo.svg          # shown above the title on both cards
@@ -68,14 +69,15 @@ scenes:
     start: /index.html
     steps:
       - caption: "My tasks lists everything assigned to you."
-        hold: 2.5s
+        hold: 3.6s
       - highlight: ".api-key"
         caption: "Secrets like this sync key are blurred in every scene."
-        hold: 2.5s
+        hold: 4.2s
       - highlight: { css: ".task-list li.is-overdue", nth: 0 }
         caption: "A spotlight dims the page around what matters."
         hold: 3s
       - highlight: ""               # clear the ring and the spotlight
+        hold: 0.4s
 
   add_task:
     start: /tasks.html
@@ -104,11 +106,12 @@ scenes:
     steps:
       - hold: 1.5s
       - go: /tasks.html
-        hold: 1s
+        hold: 2.2s
       - drag: { from: { text: "Draft the quarterly newsletter" }, to: ".col-done .cards" }
         caption: "Finished something? Drag it to Done."
-        hold: 1.5s
+        hold: 2.7s
       - run: ./steps/summarize_board.py
+        hold: 0.7s
 
   reminder:
     still: emails/reminder.html

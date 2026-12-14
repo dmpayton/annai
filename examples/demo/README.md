@@ -85,9 +85,18 @@ on, to try them side by side with `demo.yaml`:
 - a dark browser frame on the intro card's background image;
 - music from `brand/bed.ogg` (a generated pad), ducked under any voice;
 - a still scene with `style: {cursor: {style: none}}`;
-- a commented-out `audio.tts` + `voice: captions` block: install `espeak-ng` or `piper`,
-  uncomment it, and every caption is spoken (the picture waits for the voice). annai runs
-  nothing unless you configure it.
+- a spoken voiceover: `voice: captions` with a piper `audio.tts` command, so every caption is
+  spoken and the picture waits for the voice (annai runs nothing unless you configure it).
+
+**Voiceover setup.** Install piper (`uv tool install piper-tts`) and put the
+`en_US-amy-medium` voice (`.onnx` and `.onnx.json`, from the `rhasspy/piper-voices` repo on
+Hugging Face, under `en/en_US/amy/medium/`) in `examples/demo/voices/` (gitignored), by download
+or by symlinking a copy you keep elsewhere. The model path in `showcase.yaml` is relative
+(`voices/en_US-amy-medium.onnx`) and resolves against the process working directory, so run
+`annai` from `examples/demo` (`uv run annai build showcase.yaml`). No piper? Swap in the
+commented `espeak-ng` line. The `hold:` values on the spoken steps are sized to the voice, so
+the build prints no overrun warnings; if you change a caption or voice, follow the
+`add 'hold: ...'` hints (that needs a re-record of the scene).
 
 ```sh
 python -m http.server 8765 -d examples/demo/site &
