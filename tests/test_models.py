@@ -508,7 +508,7 @@ def test_site_timing_block_parsed(tmp_path):
     ({"timing": {"glide_speed": 0}}, r"^timing: key 'glide_speed': must be greater than 0, got 0$"),
     ({"timing": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'timing\.bogus'$"),
     ({"output": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'output\.bogus'$"),
-    ({"audio": {"music": "a.mp3"}}, r"^scenario .*t\.yaml: unknown key 'audio\.music'$"),
+    ({"audio": {"volume": 1}}, r"^scenario .*t\.yaml: unknown key 'audio\.volume'$"),
     ({"timing": 5}, r"^scenario .*t\.yaml: 'timing' must be a mapping$"),
     ({"style": {"cursor": {"colour": "red"}}}, r"^style: unknown key 'cursor\.colour'$"),
     ({"style": {"cursor": "big"}}, r"^style: key 'cursor': must be a mapping$"),

@@ -307,7 +307,15 @@ SCHEMA: dict[str, dict[str, Key]] = {
         # GIF frame delays are whole centiseconds: 12 plays at 12.5 fps (5, 10, 20, 25 are exact).
         "gif_fps": Key(number(5, 25, integer=True), 12, "compose"),
     },
-    "audio": {},
+    # Video-wide (site and scenario, not a scene block). music: any file ffmpeg reads.
+    "audio": {
+        "music": Key(existing_file(), None, "compose", is_file=True),
+        "music_volume": Key(number(0, 1), 0.25, "compose"),
+        "music_fade": Key(duration(0, 10), 1.0, "compose"),
+        "music_loop": Key(boolean(), True, "compose"),
+        "duck": Key(number(0, 1), 0.35, "compose"),  # music level under a voice; 1: no ducking
+        "voice_volume": Key(number(0, 2), 1.0, "compose"),
+    },
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
         "size": Key(number(12, 96, integer=True), 31, "compose"),
@@ -511,6 +519,19 @@ class ZoomLook:
     on: tuple[str, ...] = ("click", "fill", "select", "highlight")
 
 
+@dataclass(frozen=True)
+class AudioLook:
+    """``audio``, video-wide. ``music`` is a file (resolved, exists at load) or None;
+    ``music_fade`` seconds in at 0 and out at the end; ``duck`` multiplies the music while a
+    voice plays (1: no ducking)."""
+    music: Path | None = None
+    music_volume: float = 0.25
+    music_fade: float = 1.0
+    music_loop: bool = True
+    duck: float = 0.35
+    voice_volume: float = 1.0
+
+
 WINDOW_PADDING = 48  # px around a window when padding is not set
 WINDOW_BACKGROUND = "#1e293b"  # behind a window when background is not set
 
@@ -524,6 +545,7 @@ class Settings:
     output: OutputLook = OutputLook()
     frame: FrameLook = FrameLook()
     zoom: ZoomLook = ZoomLook()
+    audio: AudioLook = AudioLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
@@ -531,7 +553,7 @@ class Settings:
 SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook,
                              "style.cursor": CursorLook, "style.highlight": HighlightLook,
                              "output": OutputLook, "style.frame": FrameLook,
-                             "style.zoom": ZoomLook}
+                             "style.zoom": ZoomLook, "audio": AudioLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 

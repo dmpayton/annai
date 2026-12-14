@@ -20,6 +20,7 @@ from moviepy import (
 )
 from PIL import Image, ImageOps
 
+from annai.audio import AUDIO_BITRATE, AUDIO_FPS
 from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
 from annai.settings import DEFAULT_SETTINGS, CaptionLook, Settings
@@ -35,6 +36,8 @@ from annai.sprites import (
 from annai.timeline import FPS, TICK, Highlight, Timeline  # noqa: F401  (FPS, TICK re-exported)
 
 if TYPE_CHECKING:  # stage and overlay import this module
+    from moviepy import AudioClip
+
     from annai.overlay import OverlayPlan
     from annai.stage import Geometry, Stage
 
@@ -492,9 +495,14 @@ def write_outputs(clips: list[VideoClip], outs: dict[str, Path], *, bitrate: int
         final = concatenate_videoclips(clips, method="chain")
         if audio is not None:
             final = final.with_audio(audio)
+        # With audio: AAC 160 kb/s 48 kHz, its temp file next to the parts (not in the cwd).
+        # Without, the kwargs are exactly what they always were.
+        sound = ({"audio_codec": "aac", "audio_bitrate": f"{AUDIO_BITRATE // 1000}k",
+                  "audio_fps": AUDIO_FPS, "temp_audiofile_path": str(out.parent)}
+                 if audio is not None else {})
         final.write_videofile(
             str(parts["mp4"]), fps=FPS, codec="libx264", audio=audio is not None,
-            **({"audio_codec": "aac"} if audio is not None else {}), preset="medium",
+            **sound, preset="medium",
             bitrate=f"{bitrate}" if bitrate else None,
             ffmpeg_params=[*(["-crf", "23"] if not bitrate else []),
                            "-pix_fmt", "yuv420p", "-movflags", "+faststart"],

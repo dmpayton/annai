@@ -1,5 +1,6 @@
 """The settings schema: leaf parsers, block parsing, precedence, resolve and fingerprint sides."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -7,9 +8,9 @@ import pytest
 import yaml
 
 from annai.cache import compose_fingerprint, record_fingerprint
-from annai.models import ScenarioError, load_scenario
+from annai.models import ScenarioError, is_safe_color, load_scenario
 from annai.settings import (
-    CaptionLook, CursorLook, DEFAULT_SETTINGS, FrameLook, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, ZoomLook, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    AudioLook, CaptionLook, CursorLook, DEFAULT_SETTINGS, FrameLook, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, ZoomLook, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -321,6 +322,8 @@ DEFAULTS_YAML: dict = {
     },
     "output": {"scale": 1, "size": None, "aspect": None, "formats": ["mp4"],
                "gif_width": None, "gif_fps": 12},
+    "audio": {"music": None, "music_volume": 0.25, "music_fade": "1s", "music_loop": True,
+              "duck": 0.35, "voice_volume": 1},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -345,6 +348,9 @@ SAMPLES: dict = {
     "style.zoom.auto": True, "style.zoom.scale": 2, "style.zoom.max_scale": 3,
     "style.zoom.ease": "1s", "style.zoom.easing": "linear", "style.zoom.linger": "2s",
     "style.zoom.on": ["click", "hover"],
+    # a file key: test_schema_sides creates it next to the scenario
+    "audio.music": "bed.wav", "audio.music_volume": 0.5, "audio.music_fade": "2s",
+    "audio.music_loop": False, "audio.duck": 0.6, "audio.voice_volume": 1.5,
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -406,6 +412,8 @@ def test_schema_sides(tmp_path, dotted):
     base_dir.mkdir()
     other_dir.mkdir()
     before = load_scenario(write(base_dir))
+    if SCHEMA[block][key].is_file and not is_safe_color(SAMPLES[dotted]):
+        (other_dir / SAMPLES[dotted]).write_bytes(b"RIFF")
     after = load_scenario(write(other_dir, **nest(block, key, SAMPLES[dotted])))
     moved = {side for side, fp in (("record", record_fingerprint), ("compose", compose_fingerprint))
              if fp(before, "a") != fp(after, "a")}
@@ -414,16 +422,9 @@ def test_schema_sides(tmp_path, dotted):
     assert moved == {SCHEMA[block][key].side}
 
 
-def test_fingerprint_inputs_paths_are_files(tmp_path, monkeypatch):
+def test_fingerprint_inputs_paths_are_files(tmp_path):
     """An is_file key that differs from the default lands in the file list."""
-    from annai import settings
-    from annai.settings import Key
     (tmp_path / "m.mp3").write_bytes(b"x")
-    monkeypatch.setitem(settings.SCHEMA, "audio",
-                        {"music": Key(existing_file(), None, "compose", is_file=True)})
-    monkeypatch.setitem(settings.SECTIONS, "audio", _Audio)
-    monkeypatch.setattr(settings, "Settings", _Settings)
-    monkeypatch.setattr(settings, "DEFAULT_SETTINGS", settings.resolve({}))
     sc = load_scenario(write(tmp_path, audio={"music": "m.mp3"}))
     music = (tmp_path / "m.mp3").resolve()
     assert fingerprint_inputs(sc, "a", "compose") == ({"audio.music": music}, [music])
@@ -433,24 +434,59 @@ def test_fingerprint_inputs_paths_are_files(tmp_path, monkeypatch):
     assert compose_fingerprint(sc, "a") != compose_fingerprint(plain, "a")
 
 
-from dataclasses import dataclass  # noqa: E402
+def test_music_bytes_rebuild_not_stale(tmp_path):
+    (tmp_path / "m.wav").write_bytes(b"one")
+    sc = load_scenario(write(tmp_path, audio={"music": "m.wav"}))
+    before = (record_fingerprint(sc, "a"), compose_fingerprint(sc, "a"))
+    (tmp_path / "m.wav").write_bytes(b"two")
+    assert record_fingerprint(sc, "a") == before[0]
+    assert compose_fingerprint(sc, "a") != before[1]
 
 
-@dataclass(frozen=True)
-class _Audio:
-    music: Path | None = None
+# --- audio -----------------------------------------------------------------------------------
+
+def test_audio_defaults():
+    assert DEFAULT_SETTINGS.audio == AudioLook(music=None, music_volume=0.25, music_fade=1.0,
+                                               music_loop=True, duck=0.35, voice_volume=1.0)
 
 
-@dataclass(frozen=True)
-class _Settings:
-    timing: Timing = Timing()
-    audio: _Audio = _Audio()
-    caption: CaptionLook = CaptionLook()
-    cursor: CursorLook = CursorLook()
-    highlight: HighlightLook = HighlightLook()
-    output: OutputLook = OutputLook()
-    frame: FrameLook = FrameLook()
-    zoom: ZoomLook = ZoomLook()
+def test_music_path_is_relative_to_the_scenario(tmp_path):
+    (tmp_path / "brand").mkdir()
+    (tmp_path / "brand" / "bed.mp3").write_bytes(b"x")
+    sc = load_scenario(write(tmp_path, audio={"music": "brand/bed.mp3", "music_fade": "1.5s"}))
+    look = effective_settings(sc).audio
+    assert look.music == (tmp_path / "brand" / "bed.mp3").resolve()
+    assert look.music_fade == 1.5
+
+
+def test_music_in_the_site_is_relative_to_the_site(tmp_path):
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "bed.wav").write_bytes(b"x")
+    path = write(tmp_path, {"audio": {"music": "bed.wav"}})
+    assert effective_settings(load_scenario(path)).audio.music == (tmp_path / "sites" / "bed.wav").resolve()
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"music": "nope.mp3"}, "audio: key 'music': file not found"),
+    ({"music": 3}, "audio: key 'music': must be a file path"),
+    ({"music_volume": 1.5}, "audio: key 'music_volume': must be a number from 0 to 1"),
+    ({"music_volume": -0.1}, "audio: key 'music_volume': must be a number from 0 to 1"),
+    ({"music_fade": "11s"}, "audio: key 'music_fade': must be a number from 0 to 10"),
+    ({"music_loop": "yes"}, "audio: key 'music_loop': must be true or false"),
+    ({"duck": 2}, "audio: key 'duck': must be a number from 0 to 1"),
+    ({"voice_volume": 2.5}, "audio: key 'voice_volume': must be a number from 0 to 2"),
+    ({"volume": 1}, "unknown key 'audio.volume'"),
+])
+def test_audio_errors(tmp_path, raw, match):
+    with pytest.raises(ScenarioError, match=re.escape(match)):
+        load_scenario(write(tmp_path, audio=raw))
+
+
+def test_audio_is_not_a_scene_style_block(tmp_path):
+    (tmp_path / "m.wav").write_bytes(b"x")
+    with pytest.raises(ScenarioError):
+        load_scenario(write(tmp_path, scenes={"a": {"steps": [{"go": "/a"}],
+                                                    "style": {"audio": {"music": "m.wav"}}}}))
 
 
 # --- style.caption ---------------------------------------------------------------------------

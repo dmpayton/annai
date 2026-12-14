@@ -81,6 +81,14 @@ def test_video_bitrate():
     assert video_bitrate(10485760, 264) == int(10485760 * 8 * 0.95 // 264)
 
 
+def test_video_bitrate_subtracts_the_audio():
+    assert video_bitrate(10485760, 100, 160_000) == int(10485760 * 8 * 0.95 // 100) - 160_000
+    with pytest.raises(BuildError, match="--max-size too small for the audio track"):
+        video_bitrate(1024 * 1024, 40, 160_000)  # 199 kb/s total, 39 kb/s left
+    with pytest.raises(BuildError, match="--max-size too small for the audio track"):
+        video_bitrate(100_000, 30, 160_000)  # less than the audio alone
+
+
 def test_build_missing_scene_raises(tmp_path):
     sc = make(tmp_path)
     record(sc, "a")
@@ -371,6 +379,7 @@ def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
     h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
     assert int(h) * 3600 + int(m) * 60 + float(sec) == pytest.approx(2.0, abs=0.1)
     assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
+    assert "Audio:" not in info  # no music: no audio stream, as before
 
 
 @pytest.mark.parametrize("value", ["0", "0M", "-1", "-5K"])
@@ -1054,3 +1063,91 @@ def test_build_drops_outputs_no_longer_listed(tmp_path, fakes):
         (out / name).write_bytes(b"x")
     build(sc)
     assert sorted(p.name for p in out.iterdir() if p.suffix != ".json") == ["other.gif", "t.mp4"]
+
+
+def write_tone(path, seconds=2.0, rate=22050):
+    """A 440 Hz mono tone (stdlib wave), generated per test and never committed."""
+    import wave
+    t = np.arange(int(seconds * rate)) / rate
+    samples = (np.sin(2 * np.pi * 440 * t) * 0.5 * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(samples.tobytes())
+
+
+def probe(path) -> str:
+    return subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)],
+                          capture_output=True, text=True).stderr
+
+
+def built_with_music(tmp_path, monkeypatch, **extra):
+    write_tone(tmp_path / "bed.wav")
+    sc = make(tmp_path, viewport="64x48", audio={"music": "bed.wav"}, **extra)
+    for name in ("a", "b"):
+        grey_webm(clip_path(sc, name))
+        write_sidecar(sc, name, fingerprint=record_fingerprint(sc, name))
+        make_timeline(sc, name, 0.0, 1.0)
+
+    def no_browser():
+        raise AssertionError("no captions: Chromium must not launch")
+
+    monkeypatch.setattr(render, "sync_playwright", no_browser)
+    return sc, build(sc)
+
+
+def test_build_with_music_writes_aac_48k(tmp_path, monkeypatch):
+    sc, out = built_with_music(tmp_path, monkeypatch)
+    info = probe(out)
+    assert re.search(r"Audio: aac.*48000 Hz", info), info
+    assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
+    assert not list(tmp_path.glob("*wvf_snd*")) and not list(sc.root.glob("**/*wvf_snd*"))
+    assert status(sc) == {"a": "ok", "b": "ok"}
+
+
+def test_build_with_music_webm_has_opus_and_gif_no_audio(tmp_path, monkeypatch):
+    _, out = built_with_music(tmp_path, monkeypatch,
+                              output={"formats": ["mp4", "webm", "gif"]})
+    assert re.search(r"Audio: aac", probe(out))
+    assert re.search(r"Audio: opus", probe(out.with_suffix(".webm")))
+    assert "Audio:" not in probe(out.with_suffix(".gif"))
+
+
+def test_build_with_music_max_size_subtracts_the_audio(tmp_path, fakes, monkeypatch):
+    calls = []
+    fake_outputs(monkeypatch, calls)
+    write_tone(tmp_path / "bed.wav")
+    sc = make(tmp_path, audio={"music": "bed.wav"})
+    record(sc, "a"), record(sc, "b")
+    build(sc, max_size=1048576)
+    [(outs, bitrate, _, _)] = calls
+    assert list(outs) == ["mp4"]  # music alone sends the mp4 through write_outputs
+    assert bitrate == video_bitrate(1048576, 4.0, 160_000)
+
+
+def test_build_passes_the_music_track(tmp_path, fakes, monkeypatch):
+    got = []
+
+    def fake(clips, outs, *, bitrate, gif_width, gif_fps, audio=None):
+        got.append(audio)
+        for path in outs.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+
+    monkeypatch.setattr(builder, "write_outputs", fake)
+    write_tone(tmp_path / "bed.wav")
+    sc = make(tmp_path, audio={"music": "bed.wav", "music_loop": True})
+    record(sc, "a"), record(sc, "b")
+    build(sc)
+    assert got[0] is not None and got[0].duration == pytest.approx(4.0)
+    assert not fakes["write"]
+
+
+def test_build_max_size_too_small_for_the_audio(tmp_path, fakes, monkeypatch):
+    fake_outputs(monkeypatch, [])
+    write_tone(tmp_path / "bed.wav")
+    sc = make(tmp_path, audio={"music": "bed.wav"})
+    record(sc, "a"), record(sc, "b")
+    with pytest.raises(BuildError, match="--max-size too small for the audio track"):
+        build(sc, max_size=50_000)

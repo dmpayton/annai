@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from annai.audio import AUDIO_BITRATE, close_audio, mix, music_track
 from annai.browser import executable
 from annai.cache import (
     clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
@@ -56,8 +57,16 @@ def _size(wh) -> str:
     return f"{wh[0]}x{wh[1]}"
 
 
-def video_bitrate(max_bytes: int, duration: float) -> int:
-    return math.floor(max_bytes * 8 * 0.95 / duration)
+MIN_VIDEO_BPS = 100_000  # with audio, --max-size must leave the video more than this
+
+
+def video_bitrate(max_bytes: int, duration: float, audio_bps: int = 0) -> int:
+    """The video bitrate that fits ``max_bytes`` (5% for the container), after the audio
+    track's ``audio_bps``."""
+    bps = math.floor(max_bytes * 8 * 0.95 / duration) - audio_bps
+    if audio_bps and bps <= MIN_VIDEO_BPS:
+        raise BuildError("--max-size too small for the audio track")
+    return bps
 
 
 def _prune_renders(cache: Path, used: set[Path]) -> None:
@@ -195,6 +204,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
 
     out = output_path(sc)
     clips = []
+    audio = None
     try:
         # Planning reads files (timelines, stills, card templates, logos) that may have
         # changed since load, so it sits inside the try: any failure is a BuildError.
@@ -300,15 +310,18 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")
-        bitrate = video_bitrate(max_size, total) if max_size else None
+        # The soundtrack: music under the whole video (no voices yet, so nothing ducks).
+        audio = mix([music_track(video_look.audio, total, [])])
+        bitrate = (video_bitrate(max_size, total, AUDIO_BITRATE if audio is not None else 0)
+                   if max_size else None)
         done, clips = clips, []  # write_video closes what it is given
         formats = list(video_look.output.formats)
-        if formats == ["mp4"]:
+        if formats == ["mp4"] and audio is None:
             write_video(done, out, bitrate=bitrate)
         else:
             gif_width, gif_fps = gif_size_for(video_look.output, geo.canvas[0])
             write_outputs(done, output_paths(sc, formats), bitrate=bitrate,
-                          gif_width=gif_width, gif_fps=gif_fps)
+                          gif_width=gif_width, gif_fps=gif_fps, audio=audio)
         write_manifest(sc, manifest, max_size=max_size, outputs=formats)
         for fmt, stale_out in output_paths(sc, ("webm", "gif")).items():
             if fmt not in formats:  # an earlier build's output that is no longer wanted
@@ -323,4 +336,5 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     finally:
         for clip in clips:
             close_clip(clip)
+        close_audio(audio)
     return out
