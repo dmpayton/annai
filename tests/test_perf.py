@@ -47,7 +47,14 @@ def _write_clip(path: Path, size: tuple[int, int]) -> None:
     clip.close()
 
 
-def _timeline(viewport: tuple[int, int]) -> Timeline:
+# The scene's steps and when the timeline says each started: clicks and a highlight, so an
+# automatic zoom has targets (verbs in style.zoom.on). The default build ignores them.
+STEPS = [{"go": "/"}, {"click": "#inbox"}, {"highlight": ".unread"}, {"click": "#reply"},
+         {"click": "#send"}]
+STEP_TIMES = [(1, 0.0), (2, 2.0), (3, 3.0), (4, 4.5), (5, 7.0)]
+
+
+def _timeline(viewport: tuple[int, int], scale: int = 1) -> Timeline:
     w, h = viewport
     stops = [(0.5, 0.2, 0.3), (2.5, 0.6, 0.4), (5.0, 0.5, 0.7), (7.5, 0.8, 0.6), (9.5, 0.3, 0.5)]
     cursor = []
@@ -57,35 +64,47 @@ def _timeline(viewport: tuple[int, int]) -> Timeline:
             cursor.append((round(t0 + i * 0.04, 3), (x0 + (x1 - x0) * f) * w, (y0 + (y1 - y0) * f) * h))
     clicks = [(2.5, 0.6 * w, 0.4 * h), (5.0, 0.5 * w, 0.7 * h), (7.5, 0.8 * w, 0.6 * h)]
     ring = Highlight(boxes=[(3.0, 0.4 * w, 0.35 * h, 0.2 * w, 0.1 * h)], until=6.0)
-    return Timeline(viewport=viewport, start=0.0, end=DURATION, steps=[], captions=CAPTIONS,
-                    cursor=cursor, clicks=clicks, highlights=[ring])
+    return Timeline(viewport=viewport, start=0.0, end=DURATION, steps=STEP_TIMES,
+                    captions=CAPTIONS, cursor=cursor, clicks=clicks, highlights=[ring],
+                    scale=scale)
 
 
-def perf_fixture(tmp_path: Path, scale: int = 1) -> Scenario:
-    """A scenario of one recorded scene (10 s at 1280x720 * scale) between an intro and outro card.
+def perf_fixture(tmp_path: Path, scale: int = 1, settings: dict | None = None) -> Scenario:
+    """A scenario of one recorded scene (10 s, CSS viewport 1280x720 recorded at device scale
+    ``scale``: a 1280*scale x 720*scale clip, ``output: {scale}``) between an intro and outro
+    card. ``settings``: more top-level scenario keys (``output`` merges into the scale).
 
-    The timeline has glides, three clicks, a ring and four captions. Run ``seed_renders`` (an
-    autouse fixture here) before the first build so the caption and card PNGs exist."""
-    viewport = (1280 * scale, 720 * scale)
+    The timeline (CSS px, ``scale`` logged) has glides, three clicks, a ring and four
+    captions. Run ``seed_renders`` (an autouse fixture here) before the first build so the
+    caption and card PNGs exist."""
+    viewport = (1280, 720)
+    page = (viewport[0] * scale, viewport[1] * scale)
     (tmp_path / "sites").mkdir(parents=True, exist_ok=True)
     (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
-    (tmp_path / "perf.yaml").write_text(yaml.safe_dump({
+    doc = {
         "site": "demo", "viewport": f"{viewport[0]}x{viewport[1]}",
         "intro": {"card": "Perf", "subtitle": "A recorded scene", "hold": 2},
         "outro": {"card": "Done", "hold": 2},
-        "scenes": {"main": {"steps": [{"go": "/"}]}},
-    }))
+        "scenes": {"main": {"steps": STEPS}},
+    }
+    settings = dict(settings or {})
+    output = {**({"scale": scale} if scale != 1 else {}), **settings.pop("output", {})}
+    if output:
+        doc["output"] = output
+    doc.update(settings)
+    (tmp_path / "perf.yaml").write_text(yaml.safe_dump(doc))
     sc = load_scenario(tmp_path / "perf.yaml")
-    _write_clip(clip_path(sc, "main"), viewport)
-    save_timeline(_timeline(viewport), timeline_path(sc, "main"))
+    _write_clip(clip_path(sc, "main"), page)
+    save_timeline(_timeline(viewport, scale), timeline_path(sc, "main"))
     write_sidecar(sc, "main", fingerprint=record_fingerprint(sc, "main"))
     return sc
 
 
 @pytest.fixture(autouse=True)
 def seed_renders(monkeypatch):
-    """Stand in for Chromium: write a PNG at each job's cache path, then run the real
-    ``render_all``, which finds every PNG present and starts no browser."""
+    """Stand in for Chromium: write a PNG at each job's cache path, at the job's viewport
+    times its device scale as Chromium would, then run the real ``render_all``, which finds
+    every PNG present and starts no browser."""
     real = builder.render_all
 
     def seeded(jobs, cache, executable):
@@ -95,7 +114,7 @@ def seed_renders(monkeypatch):
             path = cache / f"{job.key}.png"
             if path.exists():
                 continue
-            w, h = job.viewport
+            w, h = round(job.viewport[0] * job.scale), round(job.viewport[1] * job.scale)
             if job.transparent:  # a caption box
                 img = Image.new("RGBA", (w // 2, h // 10), (0, 0, 0, 0))
                 ImageDraw.Draw(img).rounded_rectangle(
@@ -173,3 +192,66 @@ def test_stage_frame_gate(frame):
     page = rng.integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
     ms = median_ms(lambda: stage.frame(page, t))
     assert ms <= 25.0, f"Stage.frame median {ms:.2f} ms (2560x1440 -> 1920x1080)"
+
+
+def _zoom_rects(n: int = 10) -> np.ndarray:
+    """A camera mid-way through a zoom on a 2560x1440 page: a fractional box at ~1.6x."""
+    return np.array([(731.37, 402.81, 1600.5, 900.28)] * n)
+
+
+def test_stage_frame_zoom_gate():
+    """``Stage.frame`` with a zoom crop: a 2560x1440 page with the overlay into a 1920x1080
+    canvas, the camera box fractional. The resize alone (one float-box resize in strips)
+    has its own budget."""
+    from PIL import Image
+
+    from annai.compose import scaled
+    from annai.settings import resolve
+    from annai.spotlight import _raw_bytes
+    from annai.stage import Stage, layout, resize_into, scene_plan
+
+    look = resolve({"output": {"scale": 2, "size": "1080p"},
+                    "style.highlight": {"spotlight": True}, "style.frame": {"window": "browser"}})
+    geo = layout(look, (1280, 720), 2)
+    tl = Timeline(viewport=(1280, 720), start=0.0, end=4.0, steps=[], captions=[], scale=2,
+                  cursor=[(round(0.04 * i, 3), 300.0 + 4 * i, 200.0 + 2 * i) for i in range(60)],
+                  clicks=[(1.0, 500.0, 300.0)],
+                  highlights=[Highlight(boxes=[(0.5, 450.0, 250.0, 300.0, 120.0)], until=3.5)])
+    caption = np.zeros((150, 1400, 4), np.uint8)
+    caption[24:-24, 24:-24] = (20, 16, 24, 220)
+    plan, _ = scene_plan(tl, None, [(0.0, 4.0, caption)], look, (37, 99, 235), geo)
+    t = 1.05
+    stage = Stage(geo, [(0.0, np.zeros((1080, 1920, 3), np.uint8))], plan, _zoom_rects(200))
+    rng = np.random.default_rng(0)
+    page = rng.integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
+    ms = median_ms(lambda: stage.frame(page, t))
+    x0, y0, w, h = _zoom_rects(1)[0]
+    img = Image.fromarray(page)
+    dst = np.empty((geo.content[3], geo.content[2], 3), np.uint8)
+    resize = median_ms(lambda: resize_into(img, (x0, y0, x0 + w, y0 + h), dst, _raw_bytes))
+    print(f"\nStage.frame with zoom: {ms:.2f} ms; resize {resize:.2f} ms")
+    assert resize <= 15.0, f"zoom resize median {resize:.2f} ms"
+    assert ms <= 25.0, f"Stage.frame with zoom median {ms:.2f} ms (2560x1440 -> 1920x1080)"
+
+
+ALL_FEATURES = {
+    "output": {"size": "1080p"},
+    "style": {"zoom": {"auto": True}, "frame": {"window": "browser"},
+              "highlight": {"spotlight": True}, "cursor": {"style": "hand"},
+              "caption": {"position": "top"}},
+}
+
+
+def test_all_features_gate(tmp_path):
+    """Scale 2 + 1080p + zoom + frame + spotlight + hand cursor + top captions (mp4 only):
+    median of 3 builds <= 4x the median default build of the scale-1 fixture, both measured
+    here (spec 11.3)."""
+    import statistics
+
+    default = statistics.median(time_builds(perf_fixture(tmp_path / "default"), runs=3))
+    sc = perf_fixture(tmp_path / "all", scale=2, settings=ALL_FEATURES)
+    full_times = time_builds(sc, runs=3)
+    full = statistics.median(full_times)
+    print(f"\ndefault {default:.2f}s, all features {full:.2f}s ({full / default:.2f}x): "
+          f"{full_times}")
+    assert full <= 4 * default, f"all features {full:.2f}s > 4 x default {default:.2f}s"

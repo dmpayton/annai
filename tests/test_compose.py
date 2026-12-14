@@ -863,3 +863,156 @@ def test_staged_plan_ends_with_a_recording_shorter_than_its_timeline(grey_mp4, r
         assert r < 200 and g > 60  # fading out: grey shows through before the clip ends
     finally:
         compose.close_clip(clip)
+
+
+# --- zoom and pan (Task 13) ------------------------------------------------------------------
+
+def zoom_look(**kw):
+    from annai.settings import resolve
+    tree = {"output": {"size": "128x96"}, "timing": {"fade": 0},
+            "style.zoom": {"auto": True}}
+    for block, values in kw.items():
+        tree[block] = values
+    return resolve(tree)
+
+
+def staged_zoom_clip(video, t, captions, look, scene_):
+    """``scene_clip`` with the plan and camera rects precomputed, as the builder does."""
+    from annai.sprites import parse_color
+    from annai.render import safe_accent
+    from annai.stage import layout, scene_plan
+    geo = layout(look, VP, 1)
+    arrays = [(s, e, compose._rgba(png)) for s, e, png in captions]
+    plan, rects = scene_plan(t, scene_, arrays, look, parse_color(safe_accent(Style())), geo)
+    clip = scene_clip(video, t, captions, Style(), look,
+                      compose.StageInputs(geo=geo, plan=plan, rects=rects))
+    return clip, geo, rects
+
+
+def click_timeline():
+    # The click step starts at 0.2 s; the auto move (0.6 s) is done by 0.8 s; the click is
+    # logged at 1.0 s, so its ripple plays while zoomed.
+    glide = [(round(0.1 + 0.04 * i, 3), 10.0 + 38.0 * i / 20, 40.0 - 28.0 * i / 20)
+             for i in range(21)]
+    return tl(steps=[(1, 0.2)], cursor=glide, clicks=[(1.0, 48.0, 12.0)])
+
+
+def changed(frame, tol=12):
+    return np.argwhere(np.abs(frame.astype(int) - GREY).max(axis=2) > tol)
+
+
+def test_zoomed_ripple_and_cursor_hotspot_stay_on_the_click(grey_mp4):
+    from annai.camera import rect_at
+    from annai.stage import map_point
+
+    # The ripple's first frame (1.0 to 1.0875 s) is a small ring around the click, not cut
+    # by the page edge: its centre is the mean of its pixels. Sprites are placed on the
+    # clicked pixel, so the expected point is that pixel's centre.
+    t = 1.0
+    look = zoom_look(**{"style.cursor": {"style": "none"}})
+    clip, geo, rects = staged_zoom_clip(grey_mp4, click_timeline(), [], look,
+                                        scene({"click": "#a"}))
+    try:
+        assert rects is not None
+        rect = rect_at(rects, t)
+        assert geo.page[0] / rect[2] == pytest.approx(1.8)
+        ex, ey = map_point(rect, geo, 48.5, 12.5)
+        ys, xs = changed(clip.get_frame(t)).T  # the ripple alone
+        assert len(xs) > 20
+        assert 0 < xs.min() and xs.max() < geo.canvas[0] - 1 and 0 < ys.min()  # whole ring
+        assert abs(xs.mean() + 0.5 - ex) <= 2 and abs(ys.mean() + 0.5 - ey) <= 2
+    finally:
+        compose.close_clip(clip)
+
+    t = 1.1
+    look = zoom_look(**{"style.cursor": {"ripple": False}})
+    clip, geo, rects = staged_zoom_clip(grey_mp4, click_timeline(), [], look,
+                                        scene({"click": "#a"}))
+    try:
+        rect = rect_at(rects, t)
+        hx, hy = CURSOR_HOTSPOT
+        sy, sx = np.argwhere(cursor_sprite()[..., 3] > 128).min(axis=0)
+        assert (sx, sy) == (hx, hy)  # the hotspot is the arrow's tip: its top-left pixel
+        ex, ey = map_point(rect, geo, 48.0, 12.0)  # the hotspot pixel's top-left corner
+        ys, xs = changed(clip.get_frame(t)).T  # the cursor alone
+        assert abs(xs.min() - ex) <= 2 and abs(ys.min() - ey) <= 2
+    finally:
+        compose.close_clip(clip)
+
+
+def test_caption_stays_put_under_zoom(grey_mp4, red_png):
+    from annai.stage import layout
+    caps = [(0.0, 2.0, red_png)]
+    zoomed, geo, rects = staged_zoom_clip(grey_mp4, click_timeline(), caps, zoom_look(),
+                                          scene({"click": "#a"}))
+    flat = scene_clip(grey_mp4, click_timeline(), caps, Style(), zoom_look(),
+                      compose.StageInputs(geo=layout(zoom_look(), VP, 1)))
+    try:
+        assert rects is not None
+        x, y = caption_position((40, 40), geo.canvas, u=geo.u)
+        box = (slice(max(y, 0) + 26, y + 40), slice(x + 2, x + 38))  # below the cursor
+        a = zoomed.get_frame(1.1)[box].copy()
+        b = flat.get_frame(1.1)[box]
+        assert (a[..., 0] > 240).all() and (a[..., 1] < 20).all()
+        assert np.array_equal(a, b)
+    finally:
+        compose.close_clip(zoomed)
+        compose.close_clip(flat)
+
+
+def test_ring_stays_on_the_box_edges_under_zoom(grey_mp4):
+    from annai.camera import rect_at
+    from annai.overlay import blend
+    from annai.stage import map_point
+
+    green = (0, 255, 0)
+    look = zoom_look(**{"style.highlight": {"color": "#00ff00"},
+                        "style.cursor": {"style": "none"}})
+    ring = Highlight(boxes=[(0.2, 20.0, 16.0, 24.0, 16.0)], until=2.0)
+    t_ = tl(steps=[(1, 0.2)], highlights=[ring])
+    clip, geo, rects = staged_zoom_clip(grey_mp4, t_, [], look,
+                                        scene({"highlight": ".box", "zoom": 1.5}))
+    try:
+        t = 1.2
+        rect = rect_at(rects, t)
+        assert geo.page[0] / rect[2] == pytest.approx(1.5)
+        # where the ring is on the page, unzoomed: draw the plan's blits on a grey page
+        page = np.full((VP[1], VP[0], 3), GREY, np.uint8)
+        for b in clip_plan(t_, look, geo).page_blits(t):
+            blend(page, b)
+        is_green = lambda px: px[1] > 200 and px[0] < 80  # noqa: E731
+        row, col = 24, 32  # through the box's centre
+        xs = [x for x in range(VP[0]) if is_green(page[row, x])]
+        ys = [y for y in range(VP[1]) if is_green(page[y, col])]
+        edges = [(xs[0], row), (xs[-1], row), (col, ys[0]), (col, ys[-1])]
+        frame = clip.get_frame(t)
+        for px, py in edges:
+            ox, oy = map_point(rect, geo, px + 0.5, py + 0.5)
+            win = frame[int(oy) - 2:int(oy) + 3, int(ox) - 2:int(ox) + 3].reshape(-1, 3)
+            assert any(is_green(p) for p in win), (px, py, ox, oy)
+    finally:
+        compose.close_clip(clip)
+
+
+def clip_plan(t_, look, geo):
+    from annai.render import safe_accent
+    from annai.sprites import parse_color
+    from annai.stage import scene_plan
+    return scene_plan(t_, None, [], look, parse_color(safe_accent(Style())), geo)[0]
+
+
+def test_camera_rects_stage_a_pass_through_geometry(grey_mp4):
+    from annai.settings import DEFAULT_SETTINGS
+    from annai.stage import layout
+    geo = layout(DEFAULT_SETTINGS, VP, 1)
+    assert geo.passthrough
+    rects = np.array([(16.0, 12.0, 32.0, 24.0)] * 50)
+    assert compose._passthrough(compose.StageInputs(geo=geo))
+    assert not compose._passthrough(compose.StageInputs(geo=geo, rects=rects))
+    clip = scene_clip(grey_mp4, tl(), [], Style(), DEFAULT_SETTINGS,
+                      compose.StageInputs(geo=geo, rects=rects, plan=clip_plan(tl(), DEFAULT_SETTINGS, geo)))
+    try:
+        assert not isinstance(clip, compose.CompositeVideoClip)
+        assert tuple(clip.size) == VP
+    finally:
+        compose.close_clip(clip)

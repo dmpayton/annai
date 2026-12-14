@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PIL import Image
 
+from annai.camera import camera_rects, rect_at, zoom_moves
 from annai.models import is_safe_color
 from annai.settings import SIZE_PRESETS, FrameLook, OutputLook, Settings, effective_settings
 
@@ -221,11 +222,25 @@ def scene_plan(tl: "Timeline", scene: "Scene | None",
                captions: list[tuple[float, float, np.ndarray]], look: Settings,
                accent: tuple[int, int, int], geo: Geometry) -> tuple["OverlayPlan", np.ndarray | None]:
     """The scene's overlay plan from its timeline (scaled to frame px here) and its camera
-    rects (None: no camera yet). Same inputs, same result: the builder and ``scene_clip``
-    may both call it."""
+    rects over the page, one per frame of ``[tl.start, tl.end]`` (None: the camera never
+    moves; always None without ``scene``). Same inputs, same result: the builder and
+    ``scene_clip`` may both call it. Pass ``tl`` with its end cut to the recording's."""
     from annai.compose import scaled
     from annai.overlay import plan_overlay
-    return plan_overlay(scaled(tl), captions, look, accent, geo), None
+    page_tl = scaled(tl)
+    zoom = look.zoom
+    rects = camera_rects(zoom_moves(page_tl, scene, zoom, geo.page), zoom, geo.page,
+                         tl.end - tl.start)
+    return plan_overlay(page_tl, captions, look, accent, geo), rects
+
+
+def map_point(rect: tuple[float, float, float, float], geo: Geometry, x: float,
+              y: float) -> tuple[float, float]:
+    """Page px ``(x, y)`` to canvas px through the camera ``rect`` ``(x0, y0, w, h)``, which is
+    shown in ``geo.content``. For tests and debugging."""
+    x0, y0, w, h = rect
+    cx, cy, cw, ch = geo.content
+    return cx + (x - x0) * cw / w, cy + (y - y0) * ch / h
 
 
 _MAX_STRIPS = 8
@@ -266,9 +281,12 @@ def resize_into(img: Image.Image, box: tuple[float, float, float, float], dst: n
 
 
 class Stage:
-    """Draws one output frame: the page with its overlay, placed on the canvas.
+    """Draws one output frame: the page with its overlay, through the camera, placed on the
+    canvas.
 
-    Buffers (page and canvas) are allocated once; ``frame`` returns the canvas buffer, which
+    ``rects`` (from ``scene_plan``): the camera's crop over the page per frame at ``FPS``;
+    the overlay is drawn on the page first, so it zooms with it, and the captions after, on
+    the canvas. Buffers (page and canvas) are allocated once; ``frame`` returns the canvas buffer, which
     the caller must consume before asking for the next frame (MoviePy's fades and the writer
     do)."""
 
@@ -292,6 +310,7 @@ class Stage:
         x, y, w, h = geo.content
         self._content = self._canvas[y:y + h, x:x + w]
         self._resize = (w, h) != (pw, ph)
+        self._full = (0.0, 0.0, float(pw), float(ph))  # the crop box without a camera
         self._covered = (x, y, w, h) == (0, 0, cw, ch)  # no background shows
         self._corners = self._corner_patches(geo)
 
@@ -330,10 +349,12 @@ class Stage:
         background = self._backgrounds[max(0, bisect.bisect_right(self._starts, t) - 1)]
         if not self._covered:
             np.copyto(self._canvas, background)
-        if self._resize:
-            pw, ph = self.geo.page
-            resize_into(Image.fromarray(page), (0.0, 0.0, float(pw), float(ph)), self._content,
-                        self._raw_bytes)
+        box = self._full
+        if self.rects is not None:  # 7. the camera: a float box, so slow zooms do not jitter
+            x0, y0, w, h = rect_at(self.rects, t)
+            box = (x0, y0, x0 + w, y0 + h)
+        if self._resize or box != self._full:
+            resize_into(Image.fromarray(page), box, self._content, self._raw_bytes)
         else:
             self._content[...] = page
         for ry, rx, by, bx, a, rest in self._corners:  # 7. the window's rounded corners

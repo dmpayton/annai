@@ -55,10 +55,11 @@ class StageInputs:
     - ``geo``: the canvas geometry, video-wide.
     - ``backgrounds``: window chrome images, ``(start time, RGB array)`` per URL segment.
     - ``force_staged``: the build decided every clip goes through the stage.
-    - ``plan``, ``rects``: the scene's overlay plan and camera rects, when the builder already
-      computed them, so they are not computed twice.
+    - ``plan``, ``rects``: the scene's overlay plan and camera rects, computed by the builder
+      (``stage.scene_plan``, which needs the ``Scene``). Camera rects stage the clip even on
+      a pass-through geometry.
 
-    ``plan`` and ``rects`` are read when set; ``scene_clip`` computes them otherwise."""
+    Without ``plan``, ``scene_clip`` plans the overlay itself, with no camera."""
     geo: "Geometry | None" = None
     backgrounds: "tuple[tuple[float, np.ndarray], ...]" = ()
     force_staged: bool = False
@@ -244,8 +245,17 @@ class FrameSizeError(ValueError):
 
 
 def _passthrough(stage: StageInputs | None) -> bool:
-    """The old compositing graph: no stage, or a pass-through geometry not forced through it."""
-    return stage is None or stage.geo is None or (stage.geo.passthrough and not stage.force_staged)
+    """The old compositing graph: no stage, or a pass-through geometry not forced through it
+    and without a camera."""
+    return stage is None or stage.geo is None or (
+        stage.geo.passthrough and not stage.force_staged and stage.rects is None)
+
+
+def clip_duration(video: Path) -> float:
+    """The recording's length in seconds, as ``VideoFileClip(video).duration`` reads it, without
+    opening a reader: the builder plans each scene up to ``min(tl.end, clip_duration)``."""
+    from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
+    return ffmpeg_parse_infos(str(video), decode_file=False).get("video_duration", 0.0)
 
 
 def _rgba(png: Path) -> np.ndarray:
@@ -300,7 +310,8 @@ def _staged_scene(source: VideoFileClip, video: Path, tl: Timeline, captions: li
         accent = parse_color(safe_accent(style))
         arrays = [(s, e, _rgba(png)) for s, e, png in captions]
         # Planned over what is filmed: a recording shorter than its timeline ends the caption
-        # and spotlight fades inside the clip, as the pass-through layers do.
+        # and spotlight fades inside the clip, as the pass-through layers do. No Scene here,
+        # so no camera: zoom needs the builder's plan.
         plan, rects = scene_plan(tl.model_copy(update={"end": end}), None, arrays, look, accent,
                                  geo)
     clip = staged_clip(source, tl, _staged(geo, stage, plan, rects))

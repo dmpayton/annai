@@ -258,3 +258,94 @@ def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch)
     still = decode_frame(out, (tl.end - tl.start) + 0.5)  # the still, mid-hold
     assert abs(still[y + h // 2, x + w // 2].astype(int) - (0, 200, 0)).max() <= 12
     assert abs(still[4, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12
+
+
+def decode_at(path, t, size):
+    w, h = size
+    proc = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", str(path),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True)
+    return np.frombuffer(proc.stdout, np.uint8).reshape(h, w, 3)
+
+
+def test_auto_zoom_on_a_click_at_scale_two(tmp_path, base_url, monkeypatch):
+    """``zoom: {auto: true}`` with ``output: {scale: 2}``: the canvas is the 1280x720
+    recording, so the scene is staged for its camera alone. Before the click the whole page
+    shows; during it the camera is zoomed on the Go button (top right) with the cursor on it;
+    after the linger the whole page shows again. The intro card goes through the stage too
+    (every clip does once one scene has a camera)."""
+    from annai.camera import rect_at
+    from annai.compose import scaled
+    from annai.settings import effective_settings
+    from annai.stage import layout, map_point, scene_plan
+
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
+    path = tmp_path / "z.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360", "output": {"scale": 2},
+        "style": {"zoom": {"auto": True}},
+        "intro": {"card": "Zoom", "hold": 1},
+        "scenes": {"zoom": {"start": "/text.html",
+                            "steps": [{"hold": "1s"}, {"click": "#go"}, {"hold": "3s"}]}},
+    }, sort_keys=False))
+    sc = load_scenario(path)
+    record_scene(sc, "zoom")
+    out = build(sc)
+    size = (1280, 720)
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    assert "1280x720" in info
+
+    tl = load_timeline(timeline_path(sc, "zoom"))
+    assert tl.scale == 2 and tl.focus  # the button's box was logged
+    look = effective_settings(sc, "zoom")
+    geo = layout(look, sc.viewport, 2)
+    assert geo.passthrough  # staged for the camera alone
+    _, rects = scene_plan(tl, sc.scenes["zoom"], [], look, (0, 0, 255), geo)
+    starts = dict(tl.steps)
+    click_t = tl.clicks[0][0] - tl.start
+    times = {"before": starts[1] - tl.start + 0.5,
+             "during": max(click_t, starts[2] - tl.start + look.zoom.ease) + 0.15,
+             "after": (tl.end - tl.start) - 0.6}
+    assert times["after"] > starts[3] - tl.start + look.zoom.linger + look.zoom.ease
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    frames = {}
+    card = decode_at(out, 0.5, size)  # the intro card, mid-hold
+    assert card.std() > 5 and card.shape == (720, 1280, 3)
+    for name, t in times.items():
+        frames[name] = decode_at(out, 1.0 + t, size)  # after the 1 s intro
+        Image.fromarray(frames[name]).save(keep / f"zoom-{name}.png")
+
+    # The button's logged box, mapped through the camera: in every frame it holds the button
+    # face (Chromium's #efefef, #e5e5e5 while hovered), and it is ~z^2 larger while zoomed.
+    bx, by, bw, bh = scaled(tl).focus[0][1:]
+
+    def button(name):
+        rect = rect_at(rects, times[name])
+        x0, y0 = map_point(rect, geo, bx, by)
+        x1, y1 = map_point(rect, geo, bx + bw, by + bh)
+        inner = frames[name][int(y0) + 4:int(y1) - 4, int(x0) + 4:int(x1) - 4].astype(int)
+        face = (inner.min(axis=2) >= 220) & (inner.max(axis=2) <= 245) \
+            & (np.ptp(inner, axis=2) <= 6)
+        return (x1 - x0) * (y1 - y0), face.mean()
+
+    for name in ("before", "after"):
+        assert rect_at(rects, times[name])[2] == pytest.approx(1280)  # the whole page
+    z = 1280 / rect_at(rects, times["during"])[2]
+    assert z == pytest.approx(look.zoom.scale, rel=0.02)
+    (area_b, face_b), (area_d, face_d), (area_a, face_a) = map(button, times)
+    assert area_d == pytest.approx(z * z * area_b, rel=0.01) and area_a == pytest.approx(area_b)
+    assert face_b > 0.5 and face_a > 0.5, (face_b, face_a)
+    assert face_d > 0.3, face_d  # the zoomed cursor and the ripple cover part of it
+    # the cursor on the button: its white fill near the click, mapped through the camera
+    cx, cy = scaled(tl).clicks[0][1:]
+    ox, oy = map_point(rect_at(rects, times["during"]), geo, cx, cy)
+    win = frames["during"][int(oy):int(oy) + 60, int(ox):int(ox) + 40].astype(int)
+    assert (win.min(axis=2) > 248).sum() > 50, (ox, oy)  # the arrow's white body
+    rect = rect_at(rects, times["during"])
+    (x0, y0), (x1, y1) = map_point(rect, geo, bx, by), map_point(rect, geo, bx + bw, by + bh)
+    assert x0 < ox < x1 and y0 < oy < y1  # the hotspot is on the button

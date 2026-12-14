@@ -411,3 +411,101 @@ def test_corner_patches_equal_the_full_size_mask():
             assert np.array_equal(a[..., 0], full[ry, rx])
             assert np.array_equal(rest[..., 0], 255 - full[ry, rx].astype(np.uint16))
             assert (by.start, bx.start) == (y + ry.start, x + rx.start)
+
+
+# --- zoom and pan through the camera (Task 13) -----------------------------------------------
+
+from annai.models import Scene, Step  # noqa: E402
+from annai.stage import map_point  # noqa: E402
+
+
+def gradient_page(size=VP):
+    w, h = size
+    yy, xx = np.mgrid[0:h, 0:w]
+    return np.stack([(xx * 255 // w), (yy * 255 // h), (xx + yy) % 256], axis=2).astype(np.uint8)
+
+
+def test_map_point_maps_page_px_into_the_content_rect():
+    geo = layout(at(size="1920x720"), VP, 1)  # content (320, 0, 1280, 720)
+    assert map_point((0.0, 0.0, 1280.0, 720.0), geo, 640, 360) == (960, 360)
+    # zoom 2 on the top-left quarter: page (320, 180) is the content's centre
+    assert map_point((0.0, 0.0, 640.0, 360.0), geo, 320, 180) == (960, 360)
+    x, y = map_point((100.5, 50.25, 640.0, 360.0), geo, 100.5, 50.25)
+    assert (x, y) == (320, 0)
+
+
+def test_stage_crops_the_camera_rect_with_a_float_box(monkeypatch):
+    from PIL import Image
+
+    import annai.stage as stage_mod
+    geo = layout(at(size="1080p"), VP, 1)
+    rect = (100.5, 50.25, 640.0, 360.0)
+    rects = np.array([rect] * 10)
+    page = gradient_page()
+    boxes = []
+    real = stage_mod.resize_into
+    monkeypatch.setattr(stage_mod, "resize_into",
+                        lambda img, box, *a, **k: (boxes.append(box), real(img, box, *a, **k)))
+    out = Stage(geo, [(0.0, black(geo))], OverlayPlan(), rects).frame(page, 0.2)
+    assert boxes == [(100.5, 50.25, 740.5, 410.25)]  # never rounded
+    ref = np.asarray(Image.fromarray(page).resize((1920, 1080), Image.BILINEAR,
+                                                  box=boxes[0])).astype(int)
+    assert np.abs(out.astype(int) - ref).max() <= 1
+
+
+def test_stage_picks_the_rect_of_the_nearest_frame():
+    geo = layout(at(size="1080p"), VP, 1)
+    rects = np.array([(0.0, 0.0, 1280.0, 720.0)] * 5 + [(640.0, 360.0, 640.0, 360.0)] * 5)
+    stage = Stage(geo, [(0.0, black(geo))], OverlayPlan(), rects)
+    page = red_page()
+    page[360:, 640:] = (0, 0, 255)  # the bottom-right quarter is blue
+    assert tuple(stage.frame(page, 0.0)[100, 100]) == (255, 0, 0)
+    assert tuple(stage.frame(page, 0.3)[100, 100]) == (0, 0, 255)  # frame 8: zoomed in
+    assert tuple(stage.frame(page, 99.0)[100, 100]) == (0, 0, 255)  # clamped to the last
+
+
+def test_stage_full_page_rect_at_page_size_is_a_plain_copy(monkeypatch):
+    import annai.stage as stage_mod
+    geo = layout(at(scale=2), VP, 2)
+    assert geo.passthrough
+    monkeypatch.setattr(stage_mod, "resize_into", lambda *a, **k: pytest.fail("resized"))
+    page = gradient_page((2560, 1440))
+    rects = np.array([(0.0, 0.0, 2560.0, 1440.0)] * 3)
+    out = Stage(geo, [(0.0, black(geo))], OverlayPlan(), rects).frame(page, 0.04)
+    assert np.array_equal(out, page)
+
+
+def test_stage_zoom_at_page_size_resizes():
+    geo = layout(DEFAULT_SETTINGS, VP, 1)
+    rects = np.array([(0.0, 0.0, 640.0, 360.0)])
+    page = red_page()
+    page[:360, :640] = (0, 255, 0)  # top-left quarter green
+    out = Stage(geo, [(0.0, black(geo))], OverlayPlan(), rects).frame(page, 0.0)
+    assert out.shape == (720, 1280, 3)
+    assert tuple(out[700, 1260]) == (0, 255, 0)  # the quarter fills the frame
+
+
+def test_scene_plan_returns_camera_rects_for_zoom():
+    look = resolve({"style.zoom": {"auto": True}})
+    geo = layout(look, VP, 1)
+    tl = Timeline(viewport=VP, start=0.0, end=2.0, steps=[(1, 0.2)], captions=[],
+                  cursor=[(0.1, 200.0, 100.0)], clicks=[(0.5, 200.0, 100.0)], highlights=[])
+    sc = Scene(steps=[Step(verb="click")])
+    plan, rects = scene_plan(tl, sc, [], look, (0, 0, 255), geo)
+    assert rects is not None and rects.shape == (50, 4)
+    assert rects[0, 2] == 1280 and rects[-1, 2] == pytest.approx(1280 / 1.8)
+    # no zoom settings, or no scene: no camera
+    assert scene_plan(tl, sc, [], DEFAULT_SETTINGS, (0, 0, 255), geo)[1] is None
+    assert scene_plan(tl, None, [], look, (0, 0, 255), geo)[1] is None
+
+
+def test_scene_plan_rects_are_in_page_px_at_scale_two():
+    look = resolve({"output": {"scale": 2}, "style.zoom": {"auto": True}})
+    geo = layout(look, VP, 2)
+    tl = Timeline(viewport=VP, start=0.0, end=2.0, steps=[(1, 0.2)], captions=[], scale=2,
+                  cursor=[], clicks=[(0.5, 1200.0, 700.0)], highlights=[])
+    sc = Scene(steps=[Step(verb="click")])
+    _, rects = scene_plan(tl, sc, [], look, (0, 0, 255), geo)
+    x, y, w, h = rects[-1]
+    assert (w, h) == pytest.approx((2560 / 1.8, 1440 / 1.8))
+    assert (x + w, y + h) == pytest.approx((2560, 1440))  # clamped at the bottom-right corner

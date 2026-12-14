@@ -13,15 +13,19 @@ from annai.cache import (
     clip_path, manifest_entry, output_path, recorded, status, timeline_path, write_manifest,
 )
 from annai.compose import (
-    FrameSizeError, StageInputs, caption_spans, close_clip, fit_image, image_clip, scene_clip,
-    write_video,
+    FrameSizeError, StageInputs, _rgba, caption_spans, clip_duration, close_clip, fit_image,
+    image_clip, scene_clip, write_video,
 )
 from annai.models import Card, Scenario, effective_style
 from annai.render import (
-    RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
+    RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
+    safe_accent, still_html,
 )
 from annai.settings import effective_settings
-from annai.stage import draws_frame, frame_html, full_canvas, layout, upscale_warning, url_segments
+from annai.sprites import parse_color
+from annai.stage import (
+    draws_frame, frame_html, full_canvas, layout, scene_plan, upscale_warning, url_segments,
+)
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -117,8 +121,6 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         raise BuildError(str(e)) from None
     u = geo.u
     canvas_css = (round(geo.canvas[0] / u), round(geo.canvas[1] / u))
-    page_stage = StageInputs(geo=geo)
-    card_stage = StageInputs(geo=full_canvas(geo))
     upscaled = upscale_warning(geo, scale)
     if upscaled:
         warnings.warn(upscaled, stacklevel=2)
@@ -144,11 +146,17 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             frame_job(text)
         return out
 
-    def stage_for(segs: list[tuple[float, str | None]], pngs) -> StageInputs:
-        if not segs:
-            return page_stage
+    # Whether every clip goes through the stage, decided once per build after planning: the
+    # canvas is shared, so one zoomed scene stages them all (one layer order, decision D10).
+    forced = False
+    scene_plans: dict[str, tuple] = {}  # recorded scene -> (overlay plan, camera rects)
+
+    def stage_for(segs: list[tuple[float, str | None]], pngs,
+                  name: str | None = None) -> StageInputs:
+        plan, rects = scene_plans.get(name, (None, None))
         return StageInputs(geo=geo, backgrounds=tuple((t, frames[pngs[frame_job(text)]])
-                                                      for t, text in segs))
+                                                      for t, text in segs),
+                           force_staged=forced, plan=plan, rects=rects)
 
     frames: dict[Path, np.ndarray] = {}
 
@@ -237,6 +245,24 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         for key, job in jobs.items():
             if key[0] == "frame" and pngs[job] not in frames:
                 frames[pngs[job]] = _canvas_array(pngs[job], geo.canvas)
+        # Every recorded scene's overlay plan and camera, over what is filmed (the timeline
+        # cut to the recording's end, as scene_clip cuts it).
+        accent = parse_color(safe_accent(style))
+        for name, kind, data in plans:
+            if kind != "video":
+                continue
+            tl, spans, _ = data
+            try:
+                end = min(tl.end, clip_duration(clip_path(sc, name)))
+                arrays = [(s, e, _rgba(pngs[caption_job(page)])) for s, e, page in spans]
+            except OSError:
+                continue  # an unreadable clip or PNG: scene_clip opens it again and reports it
+            if end <= tl.start:
+                continue  # scene_clip reports it
+            scene_plans[name] = scene_plan(tl.model_copy(update={"end": end}), sc.scenes[name],
+                                           arrays, looks[name], accent, geo)
+        forced = not geo.passthrough or any(r is not None for _, r in scene_plans.values())
+        card_stage = StageInputs(geo=full_canvas(geo), force_staged=forced)
         for name, kind, data in plans:
             if kind == "card":
                 job, hold = data
@@ -255,7 +281,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
 
                 try:
                     clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name],
-                                      stage_for(segs, pngs))
+                                      stage_for(segs, pngs, name))
                 except FrameSizeError as e:  # staged: checked against the page before drawing
                     raise wrong_size(e.size) from None
                 clips.append(clip)
