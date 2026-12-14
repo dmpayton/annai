@@ -866,6 +866,28 @@ def test_frame_asset_bytes_enter_the_compose_fingerprint_only_when_a_frame_is_dr
     assert [b != a for b, a in zip(before, after)] == [False, True, True, False]
 
 
+
+def test_hand_cursor_asset_enters_the_compose_fingerprint_only_for_hand_scenes(tmp_path, monkeypatch):
+    from annai import cache
+    assets = tmp_path / "assets"
+    shutil.copytree(cache._ASSETS, assets)
+    monkeypatch.setattr(cache, "_ASSETS", assets)
+    scenes = {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]},
+              "b": {"steps": [{"go": "/b"}], "style": {"cursor": {"style": "hand"}}},
+              "c": {"steps": [{"go": "/c"}], "style": {"cursor": {"style": "dot"}}}}
+    sc = load_scenario(write(tmp_path, scenes=scenes))
+    (tmp_path / "h").mkdir()
+    hand = load_scenario(write(tmp_path / "h", style={"cursor": {"style": "hand"}}))
+    before = {n: compose_fingerprint(sc, n) for n in scenes} | {"all": compose_fingerprint(hand, "a")}
+    record = record_fingerprint(sc, "b")
+    svg = assets / "cursors" / "pointer.svg"
+    svg.write_text(svg.read_text() + "<!-- changed -->")
+    after = {n: compose_fingerprint(sc, n) for n in scenes} | {"all": compose_fingerprint(hand, "a")}
+    assert {n: before[n] != after[n] for n in before} == {"a": False, "b": True, "c": False,
+                                                          "all": True}
+    assert record_fingerprint(sc, "b") == record
+
+
 # --- style.zoom ------------------------------------------------------------------------------
 
 ZOOM = ["style.zoom"]

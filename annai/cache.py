@@ -30,6 +30,7 @@ _ASSETS = Path(__file__).parent / "assets"
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
 FRAME_ASSET = "frame.html"  # hashed only when the build draws a frame (stage.draws_frame)
+HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
@@ -230,6 +231,8 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     look = effective_settings(sc, scene)
     if draws_frame(look, sc.viewport):  # the frame template draws every page's background
         files.append(_ASSETS / FRAME_ASSET)
+    if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
+        files.append(_ASSETS / HAND_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
     out = look.output
     canvas = canvas_size(out, sc.viewport, out.scale)
