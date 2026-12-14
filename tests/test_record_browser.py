@@ -510,3 +510,49 @@ def test_click_logs_a_focus_box_matching_the_element(tmp_path, base_url):
     (click_t, _, _), = tl.clicks
     assert tl.steps[0][1] <= t < click_t
     assert [i for i, _ in tl.steps] == [1, 2]
+
+
+class _EchoLanguage(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        body = f"<p id=al>{self.headers.get('Accept-Language', '')}</p>".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_locale_reaches_the_page_and_the_server(tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _EchoLanguage)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        (tmp_path / "sites").mkdir()
+        (tmp_path / "sites" / "demo.yaml").write_text(
+            f"base_url: http://127.0.0.1:{server.server_address[1]}\n")
+        (tmp_path / "echo.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "def step(page, ctx):\n"
+            "    Path(__file__).with_name('seen.txt').write_text('|'.join([\n"
+            "        page.evaluate('navigator.language'), page.inner_text('#al'),\n"
+            "        ctx.lang, os.environ['ANNAI_LANG']]))\n")
+        path = tmp_path / "s.yaml"
+        path.write_text(yaml.safe_dump({
+            "site": "demo", "viewport": "640x360", "languages": ["en-us", "es-us"],
+            "scenes": {"a": {"start": "/", "steps": [{"run": "echo.py"}]}}}))
+        seen = tmp_path / "seen.txt"
+        for tag, slug in (("es-US", "es-us"), ("en-US", "en-us")):
+            sc = load_scenario(path, lang=tag)
+            record_scene(sc, "a")
+            fields = seen.read_text().split("|")
+            assert len(fields) == 4, fields
+            assert fields[1].startswith(tag), fields
+            assert [fields[0], fields[2], fields[3]] == [tag] * 3
+            assert clip_path(sc, "a") == tmp_path / "clips" / "s" / slug / "a.webm"
+            assert clip_path(sc, "a").is_file()
+            seen.unlink()
+    finally:
+        server.shutdown()

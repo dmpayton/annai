@@ -7,6 +7,7 @@ clicks, highlight boxes, step start times, hook captions -- to a TimelineLog,
 and the build composites cursor, ring, captions and fades afterwards.
 """
 
+import contextlib
 import math
 import os
 import re
@@ -174,6 +175,7 @@ class Ctx:
         self._video_origin = video_origin
         self.scenario = scenario
         self.scene = scene
+        self.lang = scenario.lang  # canonical tag, or None for a plain scenario
         self.base_url = scenario.site.base_url
         self.log = log
         self.mouse = LoggedMouse(self)
@@ -488,7 +490,8 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
                         viewport={"width": width, "height": height},
                         device_scale_factor=scale,
                         record_video_dir=str(tmp),
-                        record_video_size={"width": width * scale, "height": height * scale})
+                        record_video_size={"width": width * scale, "height": height * scale},
+                        **({"locale": sc.lang} if sc.lang else {}))
         phase("browser", context.set_default_timeout, STEP_TIMEOUT_MS)
         phase("browser", context.set_default_navigation_timeout,
               max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS))
@@ -517,6 +520,23 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
     return target
 
 
+@contextlib.contextmanager
+def _lang_env(lang: str | None):
+    """Set ``ANNAI_LANG`` to ``lang`` for the block, then restore it. No-op without a language."""
+    if lang is None:
+        yield
+        return
+    before = os.environ.get("ANNAI_LANG")
+    os.environ["ANNAI_LANG"] = lang
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("ANNAI_LANG", None)
+        else:
+            os.environ["ANNAI_LANG"] = before
+
+
 def record_scene(sc: Scenario, scene: str) -> Path | None:
     """Record ``scene`` to ``clip_path`` with its timeline and sidecar. Cards and stills
     are rendered at build, so they return ``None`` and do nothing. On failure
@@ -536,7 +556,7 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
             raise RecordError(scene, 0, exc, label) from exc
 
     try:
-        with sync_playwright() as pw:
+        with _lang_env(sc.lang), sync_playwright() as pw:
             args = _launch_args(effective_settings(sc, scene).output.scale)
             browser = phase("browser", pw.chromium.launch,
                             headless=True, executable_path=executable(sc.site),

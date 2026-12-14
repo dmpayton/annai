@@ -1,4 +1,5 @@
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -87,8 +88,8 @@ def test_record_scene_skips_cards_and_stills(tmp_path, monkeypatch):
     assert not (tmp_path / "clips").exists()
 
 
-def _live(tmp_path):
-    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+def _live(tmp_path, lang=None):
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, lang=lang,
                   site=Site(base_url="http://h"), scenes={}, viewport=(1280, 720))
     log = TimelineLog(sc.viewport)
     log.begin()
@@ -582,3 +583,103 @@ def test_focus_not_logged_in_setup(tmp_path):
     c.log.in_setup = True
     c.click(_Boxed(100, 300))
     assert c.log.result().focus == []
+
+
+# --- languages: browser locale, ctx.lang, ANNAI_LANG ---------------------------------------
+
+def recorded_scenario(tmp_path, lang=None):
+    from annai.models import Scene, Step
+    return Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, lang=lang,
+                    site=Site(base_url="http://h"), viewport=(1280, 720),
+                    scenes={"a": Scene(steps=[Step(verb="hold", arg=1.0)])})
+
+
+def fake_playwright(monkeypatch):
+    from contextlib import contextmanager
+    from annai import recorder
+
+    class _Browser:
+        def close(self):
+            pass
+
+    class _Chromium:
+        def launch(self, **kw):
+            return _Browser()
+
+    class _Pw:
+        chromium = _Chromium()
+
+    @contextmanager
+    def sync_playwright():
+        yield _Pw()
+
+    monkeypatch.setattr(recorder, "sync_playwright", sync_playwright)
+    monkeypatch.setattr(recorder, "executable", lambda site: None)
+
+
+class _StopBrowser:
+    def __init__(self):
+        self.kwargs = None
+
+    def new_context(self, **kwargs):
+        self.kwargs = kwargs
+        raise RuntimeError("stop")
+
+
+def _phase(label, fn, *a, **kw):
+    from annai import recorder
+    try:
+        return fn(*a, **kw)
+    except Exception as exc:
+        raise recorder.RecordError("a", 0, exc, label) from exc
+
+
+@pytest.mark.parametrize("lang, expected", [("es-US", {"locale": "es-US"}), (None, {})])
+def test_context_locale_only_with_a_language(tmp_path, lang, expected):
+    from annai import recorder
+    sc = recorded_scenario(tmp_path, lang=lang)
+    browser = _StopBrowser()
+    with pytest.raises(recorder.RecordError):
+        recorder._record(sc, "a", browser, tmp_path, "fp", _phase)
+    assert {k: v for k, v in browser.kwargs.items() if k == "locale"} == expected
+
+
+def test_ctx_lang(tmp_path):
+    assert _live(tmp_path).lang is None
+    assert _live(tmp_path, lang="es-US").lang == "es-US"
+
+
+def test_annai_lang_set_while_recording_and_restored(tmp_path, monkeypatch):
+    from annai import recorder
+    monkeypatch.setenv("ANNAI_LANG", "before")
+    seen = []
+    fake_playwright(monkeypatch)
+    monkeypatch.setattr(recorder, "_record",
+                        lambda sc, *a: seen.append(os.environ["ANNAI_LANG"]) or tmp_path / "x.webm")
+    recorder.record_scene(recorded_scenario(tmp_path, lang="es-US"), "a")
+    assert seen == ["es-US"] and os.environ["ANNAI_LANG"] == "before"
+
+
+def test_annai_lang_restored_after_a_failed_recording(tmp_path, monkeypatch):
+    from annai import recorder
+    monkeypatch.delenv("ANNAI_LANG", raising=False)
+    fake_playwright(monkeypatch)
+
+    def boom(*a):
+        raise recorder.RecordError("a", 1, RuntimeError("x"))
+
+    monkeypatch.setattr(recorder, "_record", boom)
+    with pytest.raises(recorder.RecordError):
+        recorder.record_scene(recorded_scenario(tmp_path, lang="es-US"), "a")
+    assert "ANNAI_LANG" not in os.environ
+
+
+def test_no_language_leaves_annai_lang_alone(tmp_path, monkeypatch):
+    from annai import recorder
+    monkeypatch.setenv("ANNAI_LANG", "mine")
+    seen = []
+    fake_playwright(monkeypatch)
+    monkeypatch.setattr(recorder, "_record",
+                        lambda sc, *a: seen.append(os.environ.get("ANNAI_LANG")) or tmp_path / "x.webm")
+    recorder.record_scene(recorded_scenario(tmp_path), "a")
+    assert seen == ["mine"] and os.environ["ANNAI_LANG"] == "mine"
