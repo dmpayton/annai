@@ -123,6 +123,9 @@ class RingRun:
     w: int
     h: int
     points: list[Sample] = field(default_factory=list)
+    # (start, end) of the stretch of runs of the same highlight that abut this one (the
+    # element changed size, not the target): the spotlight fades only at its ends.
+    chain: tuple[float, float] | None = field(default=None, compare=False)
 
 
 def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
@@ -146,6 +149,12 @@ def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
         if end > start:
             run.start, run.end = start, end
             clipped.append(run)
+    first = 0
+    for i, run in enumerate(clipped):
+        if i + 1 == len(clipped) or clipped[i + 1].start != run.end:
+            for member in clipped[first:i + 1]:
+                member.chain = (clipped[first].start, run.end)
+            first = i + 1
     return clipped
 
 

@@ -122,6 +122,7 @@ def test_cursor_styles_hotspot_and_corner(style):
         # the arrow's tip is the polygon's vertex, so its pixel is only partly covered;
         # the pixel straight below it is inside the outline
         assert alpha > 120 and arr[hy + 1, hx, 3] > 200
+        assert arr[hy - 1, hx, 3] < 60 and arr[hy, hx - 1, 3] < 60  # outside the tip
     assert arr[0, w - 1, 3] == 0 and arr[h - 1, w - 1, 3] == 0
     if style == "dot":
         assert all(abs(int(a) - b) <= 2 for a, b in zip(arr[hy, hx], (17, 24, 39, 140)))

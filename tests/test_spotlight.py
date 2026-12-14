@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
+from PIL import Image
 
-from annai.compose import RingRun
+from annai import spotlight
+
+from annai.compose import RingRun, ring_runs
 from annai.spotlight import (
     FADE_LEVELS,
     SPOT_FADE,
@@ -12,6 +15,7 @@ from annai.spotlight import (
     spotlight_at,
     spotlight_transform,
 )
+from annai.timeline import Highlight
 
 
 def flat(value=200, size=(80, 100)):
@@ -75,7 +79,9 @@ def test_apply_spotlight_keeps_colour():
 
 
 def run(start=1.0, end=3.0, w=40, h=20, points=None):
-    return RingRun(start=start, end=end, w=w, h=h, points=points or [(start, 10.0, 12.0)])
+    r = RingRun(start=start, end=end, w=w, h=h, points=points or [(start, 10.0, 12.0)])
+    r.chain = (start, end)
+    return r
 
 
 def test_spotlight_at_fades_and_box():
@@ -96,11 +102,31 @@ def test_spotlight_at_follows_the_box():
     assert box[:2] == (20, 12)
 
 
-def test_spotlight_does_not_dip_between_abutting_runs():
-    runs = [run(1.0, 2.0, 40, 20), run(2.0, 3.0, 50, 20, points=[(2.0, 10.0, 12.0)])]
+def test_no_fade_between_size_change_runs_of_one_highlight():
+    h = Highlight(boxes=[(1.0, 10, 12, 40, 20), (2.0, 10, 12, 50, 20)], until=3.0)
+    runs = ring_runs(h, 0.0, 4.0)
+    assert len(runs) == 2 and runs[0].chain == runs[1].chain == (1.0, 3.0)
     assert spotlight_at(runs, 0, 1.99, 4.0)[1] == FADE_LEVELS
     box, level = spotlight_at(runs, 0, 2.01, 4.0)
     assert level == FADE_LEVELS and box[2] == 50
+    assert 0 < spotlight_at(runs, 0, 1.1, 4.0)[1] < FADE_LEVELS  # the highlight's own fade in
+
+
+def test_abutting_highlights_fade_between_them():
+    # the recorder closes one ring at the same t it opens the next
+    a = Highlight(boxes=[(1.0, 10, 12, 40, 20)], until=2.0)
+    b = Highlight(boxes=[(2.0, 300, 200, 40, 20)], until=3.0)
+    runs = sorted(ring_runs(a, 0.0, 4.0) + ring_runs(b, 0.0, 4.0), key=lambda r: r.start)
+    assert runs[0].end == runs[1].start
+    assert 0 < spotlight_at(runs, 0, 1.9, 4.0)[1] < FADE_LEVELS  # a fades out
+    box, level = spotlight_at(runs, 0, 2.1, 4.0)
+    assert 0 < level < FADE_LEVELS and box[0] == 300  # b fades in
+    assert spotlight_at(runs, 0, 2.5, 4.0)[1] == FADE_LEVELS
+
+
+def test_ring_runs_chain_breaks_at_hidden_gaps():
+    h = Highlight(boxes=[(0.0, 0, 0, 20, 10), (1.0, 0, 0, 0, 0), (2.0, 0, 0, 20, 10)], until=3.0)
+    assert [r.chain for r in ring_runs(h, 0.0, 10.0)] == [(0.0, 1.0), (2.0, 3.0)]
 
 
 def test_transform_returns_the_source_outside_runs():
@@ -126,3 +152,35 @@ def test_apply_spotlight_matches_a_numpy_reference():
     assert np.array_equal(out[25:55, 40:70], frame[25:55, 40:70])  # inside, clear of the corners
     img = Image.fromarray(frame)
     assert _raw_bytes(img) == img.tobytes()
+
+
+def _spot(frame):
+    return apply_spotlight(frame, (30, 20, 50, 40), 0.55, 11, 10)
+
+
+def test_fast_export_is_used_on_this_pillow(monkeypatch):
+    """If a Pillow upgrade drops the private encoder helper, this fails loudly."""
+    assert spotlight._getencoder is not None
+    calls = []
+    real = spotlight._getencoder
+    monkeypatch.setattr(spotlight, "_getencoder", lambda *a: calls.append(a) or real(*a))
+    monkeypatch.setattr(Image.Image, "tobytes", lambda self, *a, **k: pytest.fail("tobytes used"))
+    _spot(np.random.default_rng(2).integers(0, 256, (90, 130, 3), dtype=np.uint8))
+    assert calls
+
+
+@pytest.mark.parametrize("encoder", ["missing", "short"])
+def test_export_fallback_matches_the_fast_path(monkeypatch, encoder):
+    frame = np.random.default_rng(3).integers(0, 256, (90, 130, 3), dtype=np.uint8)
+    fast = _spot(frame)
+
+    class Short:
+        def setimage(self, im):
+            pass
+
+        def encode(self, size):
+            return 0, 0, b"x"
+
+    monkeypatch.setattr(spotlight, "_getencoder", None if encoder == "missing" else lambda *a: Short())
+    slow = _spot(frame)
+    assert np.array_equal(slow, fast) and slow.flags.writeable

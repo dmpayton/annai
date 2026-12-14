@@ -2,8 +2,9 @@
 
 Per frame this is one Pillow ``point`` pass (a brightness LUT) over the whole frame, then the
 inside box pasted back from the source through a cached rounded-rect mask, then the pixels
-exported in one piece and copied into the output buffer. No numpy arithmetic on the full frame. The fade is quantised to ``FADE_LEVELS``
-steps, so there are at most that many LUTs per ``dim`` value.
+exported in one piece and copied into the output buffer. No numpy arithmetic on the full
+frame. The fade is quantised to ``FADE_LEVELS`` steps, so there are at most that many LUTs per
+``dim`` value.
 
 The frame is handed to Pillow as an ``L`` image three times as wide (one byte per channel)
 rather than as ``RGB``: that wraps the numpy buffer without a copy (Pillow stores ``RGB`` as 4
@@ -24,6 +25,8 @@ SPOT_FADE = 0.25  # s, at the start and end of a highlight
 SPOT_RADIUS = 10  # px, the box's corner radius (the ring's inner radius)
 FADE_LEVELS = 16
 _SS = 4  # mask supersampling
+# Pillow's private encoder factory, for ``_raw_bytes``; None falls back to ``tobytes``.
+_getencoder = getattr(Image, "_getencoder", None)
 
 
 @cache
@@ -82,10 +85,9 @@ def _raw_bytes(img: Image.Image) -> bytes:
     """``img.tobytes()`` in one piece. ``tobytes`` (and so ``np.asarray``) encodes in 64 KiB
     chunks and joins them, which costs 3.5 ms at 2560x1440 against 0.5 ms for one chunk."""
     size = img.width * img.height * len(img.getbands())
-    try:
-        encoder = Image._getencoder(img.mode, "raw", (img.mode, 0, 1))
-    except AttributeError:  # a Pillow without the private helper
+    if _getencoder is None:  # a Pillow without the private helper
         return img.tobytes()
+    encoder = _getencoder(img.mode, "raw", (img.mode, 0, 1))
     encoder.setimage(img.im)
     _, status, data = encoder.encode(size)
     return data if status > 0 and len(data) == size else img.tobytes()
@@ -100,24 +102,19 @@ def spotlight_at(runs: list[RingRun], pad: int, t: float,
                  length: float) -> tuple[tuple[int, int, int, int], int] | None:
     """The padded box (x, y, w, h) and the fade level at ``t``, or None outside every run.
 
-    ``runs`` are sorted by start (``ring_runs`` order). The box follows the sampled points
-    like the ring. Runs that abut (one ends where the next starts: the element changed size)
-    are one highlight, so the fade happens only at the ends of the chain, clipped to
-    ``[0, length]``."""
+    ``runs`` are sorted by start. The box follows the sampled points like the ring. The fade
+    (``SPOT_FADE``) happens at each highlight's start and end: runs that ``ring_runs`` split
+    from one highlight because the element changed size share a ``chain`` and do not fade
+    between them, while two highlights that abut fade out and in again. ``length`` clips the
+    fade out at the end of the clip."""
     if not runs:
         return None
     i = bisect.bisect_right(runs, t, key=lambda r: r.start) - 1
     if i < 0 or not runs[i].start <= t < runs[i].end:
         return None
     run = runs[i]
-    # Walk the chain only as far as a fade can reach.
-    j = i
-    while j > 0 and runs[j - 1].end == runs[j].start and runs[j].start > t - SPOT_FADE:
-        j -= 1
-    k = i
-    while k + 1 < len(runs) and runs[k + 1].start == runs[k].end and runs[k].end < t + SPOT_FADE:
-        k += 1
-    level = _level(t, runs[j].start, min(runs[k].end, length))
+    start, end = run.chain or (run.start, run.end)
+    level = _level(t, start, min(end, length))
     p = cursor_at(run.points, t) or (run.points[0][1], run.points[0][2])
     # The same rounding as the ring's placement (``round(x - margin) + margin - pad``), so the
     # box lines up with its inner edge. Only the margin's parity matters to Python's rounding;
