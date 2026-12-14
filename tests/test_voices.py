@@ -506,8 +506,14 @@ def test_https_only_redirect_handler():
     req = urllib.request.Request("https://huggingface.co/x")
     with pytest.raises(urllib.error.URLError, match="non-https"):
         handler.redirect_request(req, None, 302, "Found", {}, "http://cdn.example/x")
-    ok = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn.example/x")
-    assert ok.full_url == "https://cdn.example/x"
+    for good in ("https://us.aws.cdn.hf.co/xet-bridge-us/x", "https://cas-bridge.xethub.hf.co/x",
+                 "https://cdn-lfs.huggingface.co/x", "https://huggingface.co/api/resolve-cache/x",
+                 "https://hf.co/x", "https://raw.githubusercontent.com/a/b/main/models.json"):
+        assert handler.redirect_request(req, None, 302, "Found", {}, good).full_url == good
+    for bad in ("https://cdn.example/x", "https://huggingface.co.evil.com/x", "https://evilhf.co/x",
+                "https://user@evil.example/x", "https://evil.example/huggingface.co/x"):
+        with pytest.raises(urllib.error.URLError, match="not an allowed host"):
+            handler.redirect_request(req, None, 302, "Found", {}, bad)
 
 
 def test_get_into_an_unwritable_dir_is_a_clean_error(env, hub, monkeypatch):
@@ -733,6 +739,7 @@ class _Files(SimpleHTTPRequestHandler):
     headers)). ``truncate`` cuts bodies short as in ``_Quiet``."""
     heads: dict[str, tuple[int, dict[str, str]]] = {}
     truncate: tuple[str, ...] = ()
+    moves: dict[str, str] = {}  # GET path -> a 302 Location
 
     def log_message(self, *args):
         pass
@@ -746,7 +753,7 @@ class _Files(SimpleHTTPRequestHandler):
             body = file.read_bytes()
             etag = (hashlib.sha256(body).hexdigest() if path.endswith(".onnx")
                     else hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest())
-            code, headers = 302, {"Location": "https://cdn.example/x", "Content-Length": "12",
+            code, headers = 302, {"Location": "https://us.aws.cdn.hf.co/x", "Content-Length": "12",
                                   "X-Linked-Etag": f'"{etag}"', "X-Linked-Size": str(len(body))}
         else:
             code, headers = 404, {}
@@ -757,6 +764,11 @@ class _Files(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path in self.moves:
+            self.send_response(302)
+            self.send_header("Location", self.moves[path])
+            self.end_headers()
+            return
         if self.truncate and path.endswith(self.truncate):
             body = Path(self.translate_path(path)).read_bytes()
             self.send_response(200)
@@ -904,8 +916,9 @@ def test_get_hub_uses_etag_and_length_of_a_plain_200(env, phub, monkeypatch):
 
 
 def test_get_hub_bad_hash_or_truncation_leaves_nothing(env, phub, monkeypatch):
+    size = (phub[0] / "someone/nc/resolve/main/nc.onnx").stat().st_size
     monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (
-        302, {"X-Linked-Etag": '"' + "0" * 64 + '"'})})
+        302, {"X-Linked-Etag": '"' + "0" * 64 + '"', "X-Linked-Size": str(size)})})
     result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
     assert result.exit_code == 1 and "sha256 mismatch" in result.output
     assert _no_files(env)
@@ -1205,3 +1218,140 @@ def test_a_huge_num_speakers_is_bounded(env, monkeypatch):
         assert tracemalloc.get_traced_memory()[1] < 50_000_000
     finally:
         tracemalloc.stop()
+
+
+# --- review round 1 --------------------------------------------------------------------------
+
+OSC, C1 = "\x1b]0;pwned\x07", "\x9b31m"
+
+
+def _set_catalog(root, entries, env):
+    (root / "models.json").write_text(json.dumps(entries))
+    (env / "xdg" / "piper-voices" / "hub" / "models.json").unlink(missing_ok=True)
+
+
+def test_get_hub_redirect_to_an_off_list_host_is_refused(env, phub, monkeypatch):
+    monkeypatch.setattr(_Quiet, "redirect", {})
+    # GET of the catalog redirects off the allowlist (https) and to plain http
+    for target in ("https://evil.example/models.json", "http://raw.githubusercontent.com/x"):
+        root, entries, base = phub
+        monkeypatch.setattr(piperhub, "CATALOG_URL", base + "moved/models.json")
+        monkeypatch.setattr(_Files, "moves", {"/moved/models.json": target})
+        result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+        assert result.exit_code == 1, result.output
+        assert "refusing a redirect" in result.output
+        assert _no_files(env)
+
+
+@pytest.mark.parametrize("bad", [OSC, C1])
+def test_catalog_urls_and_paths_are_cleaned_in_errors(env, phub, hub, bad):
+    root, entries, _ = phub
+    entries[2]["onnx"] = f"https://huggingface.co/x/{bad}y.onnx"  # an absolute URL
+    _set_catalog(root, entries, env)
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1
+    assert "\x1b" not in result.output and "\x9b" not in result.output and "\x07" not in result.output
+    hroot, catalog = hub  # a piper catalog path
+    files = catalog["en_US-amy-medium"]["files"]
+    rel = "en/en_US/amy/medium/en_US-amy-medium.onnx"
+    files[f"en/{bad}x.onnx"] = files.pop(rel)
+    (hroot / "voices.json").write_text(json.dumps(catalog))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1
+    assert "\x1b" not in result.output and "\x9b" not in result.output and "\x07" not in result.output
+    del files[f"en/{bad}x.onnx"]["md5_digest"]  # the "no md5" error names the path too
+    (hroot / "voices.json").write_text(json.dumps(catalog))
+    result = runner.invoke(cli.app, ["voices", "--get", "en_US-amy-medium"])
+    assert result.exit_code == 1 and "lists no md5" in result.output
+    assert "\x1b" not in result.output and "\x9b" not in result.output and "\x07" not in result.output
+    assert _no_files(env)
+
+
+def test_build_exits_1_when_its_voice_download_fails(env, hub):
+    fake_bin(env / "bin", "piper")
+    path = write(env, {"voice": "captions", "tts": "piper:en_US-nope-medium"})
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 1, result.output
+    assert "cannot download piper:en_US-nope-medium" in result.output
+    path = write(env, {"voice": "captions", "tts": "hub:x"})  # unreachable catalog: same
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 1 and "cannot fetch" in result.output
+
+
+def test_get_hub_needs_a_size_and_stops_at_it(env, phub, monkeypatch):
+    root, _, _ = phub
+    body = (root / "someone/nc/resolve/main/nc.onnx").read_bytes()
+    sha = hashlib.sha256(body).hexdigest()
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (
+        302, {"X-Linked-Etag": f'"{sha}"'})})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "no size" in result.output
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (
+        302, {"X-Linked-Etag": f'"{sha}"', "X-Linked-Size": "1000"})})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1 and "larger than" in result.output
+    assert _no_files(env)
+
+
+def test_a_redirect_without_a_checksum_says_where_it_went(env, phub, monkeypatch):
+    monkeypatch.setattr(_Files, "heads", {"/someone/nc/resolve/main/nc.onnx": (
+        307, {"Location": f"/someone/renamed/{OSC}nc.onnx"})})
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+    assert result.exit_code == 1
+    assert "redirects to /someone/renamed/]0;pwnednc.onnx" in result.output
+
+
+def test_an_expired_catalog_is_used_when_the_refresh_fails(env, phub, monkeypatch):
+    assert runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"]).exit_code == 0
+    cache = env / "xdg" / "piper-voices" / "hub" / "models.json"
+    old = time.time() - 5 * 86400
+    os.utime(cache, (old, old))
+    monkeypatch.setattr(piperhub, "CATALOG_URL", "http://127.0.0.1:9/models.json")
+    result = runner.invoke(cli.app, ["voices", "--get", f"hub:{GLADOS}"])
+    assert result.exit_code == 0, result.output
+    assert "using the cached PiperHub catalog" in result.output
+
+
+def test_an_unreadable_existing_file_is_a_clean_error(env, phub):
+    onnx = put_hub_voice(env / "xdg" / "piper-voices", "nc-voice")
+    onnx.chmod(0)
+    try:
+        result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
+        assert result.exit_code == 1 and "cannot read" in result.output
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+    finally:
+        onnx.chmod(0o600)
+
+
+@pytest.mark.parametrize("licence", ["Non Commercial use", "research only", "personal use only"])
+def test_more_restrictive_licences_warn(licence):
+    assert piperhub.licence_warning(licence)
+
+
+def test_source_json_strings_are_cleaned(env, phub):
+    root, entries, _ = phub
+    entries[1]["repo_note"] = "x"
+    entries[1]["name"] = f"Arctic{OSC}"
+    _set_catalog(root, entries, env)
+    assert runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"]).exit_code == 0
+    raw = _hub_files(env, "arctic-english-us-medium")[2].read_text()
+    assert "\\u001b" not in raw and "\\u0007" not in raw
+
+
+def test_onnx_reader_is_bounded(tmp_path):
+    path = tmp_path / "m.onnx"
+    graph = _pb_field(11, _pb_field(1, b"n" * 5000))  # a 5000-byte input name
+    path.write_bytes(_pb_varint(8) + _pb_varint(8) + _pb_field(7, graph))
+    assert voices.onnx_inputs(path) is None
+    many = b"".join(_pb_field(1, b"") for _ in range(300_000))  # a flood of tiny nodes
+    path.write_bytes(_pb_field(7, many + _pb_field(11, _pb_field(1, b"sid"))))
+    started = time.monotonic()
+    assert voices.onnx_inputs(path) is None
+    assert time.monotonic() - started < 2
+
+
+def test_huge_json_files_are_not_read(env, monkeypatch):
+    monkeypatch.setattr(voices, "MAX_JSON", 1000)
+    model = multi_voice(env / "xdg" / "piper-voices", "big", ARCTIC)
+    Path(f"{model}.json").write_text(json.dumps({"num_speakers": 4, "pad": "x" * 2000}))
+    assert voices._config(model) == {}

@@ -44,6 +44,8 @@ def _fail(message: str, code: int) -> typer.Exit:
 def _load(path: Path, fetch_voices: bool = False) -> Scenario:
     try:
         return load_scenario(path, fetch_voices=fetch_voices)
+    except voice_lookup.VoiceDownloadError as exc:  # the network, not the scenario: exit 1
+        raise _fail(str(exc), 1) from None
     except ScenarioError as exc:
         raise _fail(str(exc), 2) from None
 

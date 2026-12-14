@@ -44,6 +44,7 @@ from annai.voices import (
 CATALOG_URL = "https://raw.githubusercontent.com/fox3000foxy/piper-bank/main/src/data/models.json"
 PAGE_URL = "https://piperhub.org/model/"
 FILES_URL = "https://huggingface.co/"
+MAX_CATALOG = 50_000_000  # bytes: models.json is ~2 MB; a larger answer is refused
 CATALOG_TTL = 86400  # seconds a cached models.json is used before it is fetched again
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -58,8 +59,10 @@ def licence_warning(licence: str) -> str | None:
     """Why a licence needs a look before a video is published, or None."""
     if not licence.strip() or licence.strip().lower() == "not specified":
         return "PiperHub lists no licence for this voice"
-    if re.search(r"\bNC\b|non-?commercial", licence, re.IGNORECASE):
+    if re.search(r"\bNC\b|non[- ]?commercial", licence, re.IGNORECASE):
         return f"{licence} is non-commercial"
+    if re.search(r"research|personal use", licence, re.IGNORECASE):
+        return f"{licence} limits use to research or personal use"
     return None
 
 
@@ -80,9 +83,23 @@ def _cached(cache: Path, max_age: float | None) -> list[dict[str, Any]] | None:
         return None
 
 
-def fetch_catalog(cache: Path | None = None, fresh: bool = False) -> list[dict[str, Any]]:
+def fetch_catalog(cache: Path | None = None, fresh: bool = False,
+                  note: Callable[[str], None] | None = None) -> list[dict[str, Any]]:
     """PiperHub's models.json: from ``cache`` when it is less than a day old (any age with
-    ``ANNAI_OFFLINE``), else fetched and saved there. ``fresh`` always fetches."""
+    ``ANNAI_OFFLINE``), else fetched and saved there. ``fresh`` always fetches. When the
+    fetch fails, an older cached copy is used instead (said through ``note``)."""
+    try:
+        return _fetch_catalog(cache, fresh)
+    except VoiceError:
+        stale = _cached(cache, None) if cache is not None else None
+        if stale is None:
+            raise
+        if note is not None:
+            note(f"  (cannot reach PiperHub: using the cached PiperHub catalog, {cache})")
+        return stale
+
+
+def _fetch_catalog(cache: Path | None, fresh: bool) -> list[dict[str, Any]]:
     if cache is not None and not fresh:
         found = _cached(cache, None if offline() else CATALOG_TTL)
         if found is not None:
@@ -91,7 +108,9 @@ def fetch_catalog(cache: Path | None = None, fresh: bool = False) -> list[dict[s
         raise VoiceError("ANNAI_OFFLINE is set and no PiperHub catalog is cached")
     try:
         with _open(CATALOG_URL) as response:
-            raw = response.read()
+            raw = response.read(MAX_CATALOG + 1)
+        if len(raw) > MAX_CATALOG:
+            raise VoiceError(f"cannot fetch {CATALOG_URL}: larger than {MAX_CATALOG} bytes")
         entries = _entries(json.loads(raw))
     except _FETCH_ERRORS as exc:
         raise VoiceError(f"cannot fetch {CATALOG_URL}: {_why(exc)}") from None
@@ -112,6 +131,8 @@ def _file_url(slug: str, repo: Any, rel: Any) -> str:
     if not isinstance(rel, str) or not rel:
         raise VoiceError(f"hub:{slug}: the catalog names no file")
     if "://" in rel:
+        if clean(rel) != rel or not rel.isascii():
+            raise VoiceError(f"hub:{slug}: bad file URL in the catalog: {clean(rel)!r}")
         if not rel.startswith(FILES_URL):
             raise VoiceError(f"hub:{slug}: {clean(rel)} is not on Hugging Face ({FILES_URL})")
         return rel
@@ -154,10 +175,11 @@ class Checksum:
 def checksum(url: str) -> Checksum:
     """Hugging Face's checksum and size for ``url``, from a HEAD; VoiceError if it gives
     none (a weak ETag is no checksum)."""
+    shown = clean(url)
     try:
         status, headers = _head(url)
     except _FETCH_ERRORS as exc:
-        raise VoiceError(f"cannot fetch {url}: {_why(exc)}") from None
+        raise VoiceError(f"cannot fetch {shown}: {_why(exc)}") from None
     etag, size = headers.get("X-Linked-Etag"), headers.get("X-Linked-Size")
     if etag is None and status == 200:
         etag, size = headers.get("ETag"), headers.get("Content-Length")
@@ -169,13 +191,19 @@ def checksum(url: str) -> Checksum:
         kind = "sha256"
     elif _SHA1.fullmatch(digest):
         kind = "sha1"
+    elif 300 <= status < 400 and headers.get("Location"):
+        raise VoiceError(f"{shown}: redirects to {clean(headers.get('Location'))} without a "
+                         f"checksum (moved or renamed on Hugging Face?); not downloading it")
     else:
-        raise VoiceError(f"{url}: Hugging Face gives no checksum for it (no X-Linked-Etag or "
+        raise VoiceError(f"{shown}: Hugging Face gives no checksum for it (no X-Linked-Etag or "
                          f"ETag), so it cannot be verified; not downloading it")
     try:
         number = int(size) if size is not None else None
     except ValueError:
         number = None
+    if number is None or number < 0:
+        raise VoiceError(f"{shown}: Hugging Face gives no size for it (no X-Linked-Size or "
+                         f"Content-Length), so it cannot be verified; not downloading it")
     return Checksum(kind, digest, number)
 
 
@@ -191,7 +219,10 @@ def _digests(path: Path) -> tuple[str, str]:
 
 
 def _matches(path: Path, want: Checksum) -> bool:
-    sha256, sha1 = _digests(path)
+    try:
+        sha256, sha1 = _digests(path)
+    except OSError as exc:
+        raise VoiceError(f"cannot read {path}: {exc.strerror or exc}") from None
     return (sha256 if want.kind == "sha256" else sha1) == want.digest
 
 
@@ -218,15 +249,15 @@ class Plan:
         return clean(self.entry.get("license")).strip() or "not specified"
 
 
-def plan(slugs: list[str]) -> list[Plan]:
+def plan(slugs: list[str], note: Callable[[str], None] | None = None) -> list[Plan]:
     """Each slug's catalog entry, file URLs and Hugging Face checksums, all checked before
     anything is written."""
     if not slugs:
         return []
     cache = download_dir() / HUB / "models.json"
-    catalog = {e["slug"]: e for e in fetch_catalog(cache)}
+    catalog = {e["slug"]: e for e in fetch_catalog(cache, note=note)}
     if any(slug not in catalog for slug in slugs) and not offline():
-        catalog = {e["slug"]: e for e in fetch_catalog(cache, fresh=True)}  # maybe new
+        catalog = {e["slug"]: e for e in fetch_catalog(cache, fresh=True, note=note)}
     plans = []
     for slug in slugs:
         entry = catalog.get(slug)
@@ -285,12 +316,16 @@ def get(plans: list[Plan], dest_dir: Path, out: Progress, hint: bool = True) -> 
                 out.line(f"  {dest.name}  already present")
             else:
                 fetch_file(url, dest, want.size, _check(dest.name, want), out)
-            files[kind] = {"url": url, "sha256": _digests(dest)[0], "size": dest.stat().st_size}
+            try:
+                digest = _digests(dest)[0]
+            except OSError as exc:
+                raise VoiceError(f"cannot read {dest}: {exc.strerror or exc}") from None
+            files[kind] = {"url": clean(url, 2000), "sha256": digest, "size": dest.stat().st_size}
             if kind == "onnx":
                 got.append(dest)
         _write_json(dest_dir / f"{p.slug}.source.json", {
             "slug": p.slug, "name": clean(p.entry.get("name")), "page": page(p.slug),
-            "repo": p.entry.get("repo"), "files": files, "license": p.licence,
+            "repo": clean(p.entry.get("repo")), "files": files, "license": p.licence,
             "lang": clean(p.entry.get("lang"), 20), "quality": clean(p.entry.get("quality"), 20),
             "speakers": p.entry.get("voices") if isinstance(p.entry.get("voices"), int) else None,
             "fetched": datetime.date.today().isoformat()})

@@ -244,7 +244,7 @@ def resolve_preset(preset: TtsPreset, fetch: bool = False,
         try:
             get([preset.get_name], download_dir(), out or Progress(sys.stderr), hint=False)
         except VoiceError as exc:
-            raise ScenarioError(f"{where}: cannot download {preset.spec}: {exc}") from None
+            raise VoiceDownloadError(f"{where}: cannot download {preset.spec}: {exc}") from None
         model = find()
         if model is None:
             raise ScenarioError(f"{where}: {preset.spec} was downloaded to {download_dir()} "
@@ -341,11 +341,18 @@ def _varint(f) -> int:
             raise ValueError("bad varint")
 
 
-def _fields(f, end: int):
+ONNX_FIELDS = 100_000  # fields the onnx reader visits before it gives up (real models: ~1000)
+ONNX_NAME = 4096  # bytes: a longer graph input name means "not a model we judge"
+
+
+def _fields(f, end: int, budget: list[int]):
     """``(field number, start, length)`` of each length-delimited field up to ``end``; the
     others are skipped, and so are payloads the caller does not read (weights are seeked
     past, never read)."""
     while f.tell() < end:
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise ValueError("too many fields")
         key = _varint(f)
         number, wire = key >> 3, key & 7
         if wire == 0:
@@ -367,20 +374,24 @@ def onnx_inputs(model: Path) -> list[str] | None:
     """The names of an ONNX model's graph inputs (``ModelProto.graph`` = 7,
     ``GraphProto.input`` = 11, ``ValueInfoProto.name`` = 1), or None when the file cannot be
     read as one. Reads a few KB and seeks past the rest, so a 100 MB model takes
-    milliseconds; annai needs no onnx runtime for this."""
+    milliseconds; annai needs no onnx runtime for this. Bounded: at most ``ONNX_FIELDS``
+    fields visited and ``ONNX_NAME`` bytes per name, else None (not judged)."""
+    budget = [ONNX_FIELDS]
     try:
         with model.open("rb") as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(0)
-            for number, start, length in _fields(f, size):
+            for number, start, length in _fields(f, size, budget):
                 if number != 7:
                     continue
                 names = []
-                for gnum, gstart, glen in _fields(f, start + length):
+                for gnum, gstart, glen in _fields(f, start + length, budget):
                     if gnum != 11:
                         continue
-                    for vnum, vstart, vlen in _fields(f, gstart + glen):
+                    for vnum, vstart, vlen in _fields(f, gstart + glen, budget):
                         if vnum == 1:
+                            if vlen > ONNX_NAME:
+                                return None
                             f.seek(vstart)
                             names.append(f.read(vlen).decode())
                             break
@@ -404,9 +415,15 @@ class VoiceInfo:
     licence: str = ""  # hub voices: from <slug>.source.json
 
 
+MAX_JSON = 10_000_000  # bytes: a larger .onnx.json is treated as unreadable
+
+
 def _config(onnx: Path) -> dict[str, Any]:
+    path = onnx.with_name(onnx.name + ".json")
     try:
-        data = json.loads(onnx.with_name(onnx.name + ".json").read_text())
+        if path.stat().st_size > MAX_JSON:
+            return {}
+        data = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -582,16 +599,37 @@ class VoiceError(Exception):
     """A download failed: unknown name, unreachable server, bad checksum."""
 
 
+class VoiceDownloadError(ScenarioError):
+    """A voice needed at load could not be downloaded: a build error (exit 1), not a bad
+    scenario (exit 2)."""
+
+
 CHUNK = 1 << 20  # bytes per read
 _AGENT = {"User-Agent": "annai"}
 
 
+# Where a download may be redirected: Hugging Face (huggingface.co redirects LFS/xet files to
+# its CDN, e.g. us.aws.cdn.hf.co or cas-bridge.xethub.hf.co, and small files to
+# huggingface.co/api/resolve-cache/...) and GitHub's raw host (the PiperHub catalog).
+REDIRECT_HOSTS = ("huggingface.co", "hf.co", "raw.githubusercontent.com")
+
+
+def allowed_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    return any(host == h or (h != "raw.githubusercontent.com" and host.endswith("." + h))
+               for h in REDIRECT_HOSTS)
+
+
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to an https URL (Hugging Face sends downloads to its https CDN)."""
+    """Follows a redirect only to an https URL on an allowed host (``REDIRECT_HOSTS``)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).scheme != "https":
-            raise urllib.error.URLError(f"refusing a redirect to a non-https URL: {newurl}")
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https":
+            raise urllib.error.URLError(f"refusing a redirect to a non-https URL: {clean(newurl)}")
+        if target.username is not None or not allowed_host(target.hostname or ""):
+            raise urllib.error.URLError(f"refusing a redirect to {clean(newurl)}: not an allowed "
+                                        f"host ({', '.join(REDIRECT_HOSTS)})")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -655,6 +693,8 @@ def fetch_file(url: str, dest: Path, size: int | None, check: Callable[[Path], s
             for block in iter(lambda: response.read(CHUNK), b""):
                 f.write(block)
                 done += len(block)
+                if total and done > total:  # never more than announced: no filling the disk
+                    raise VoiceError(f"{dest.name}: larger than the {total} bytes announced")
                 of = f" / {megabytes(total)}" if total else ""
                 out.update(f"  {dest.name}  {megabytes(done)}{of}")
         for want in (announced, size):
@@ -667,7 +707,7 @@ def fetch_file(url: str, dest: Path, size: int | None, check: Callable[[Path], s
         raise VoiceError(f"{dest.name}: incomplete download ({done + len(exc.partial)} bytes, "
                          f"then the connection closed)") from None
     except _FETCH_ERRORS as exc:
-        raise VoiceError(f"cannot fetch {url}: {_why(exc)}") from None
+        raise VoiceError(f"cannot fetch {clean(url)}: {_why(exc)}") from None
     finally:
         if part is not None:
             part.unlink(missing_ok=True)
@@ -749,8 +789,12 @@ def plan_piper(names: list[str]) -> list[PiperPlan]:
         for rel in wanted:
             meta = files[rel] if isinstance(files[rel], dict) else {}
             if not isinstance(meta.get("md5_digest"), str) or not meta["md5_digest"]:
-                raise VoiceError(f"{name}: the catalog lists no md5 for {rel}")
+                raise VoiceError(f"{name}: the catalog lists no md5 for {clean(rel)}")
             metas.append((rel, meta))
+        for rel in wanted:  # the local name is the path's last part: printable, or refused
+            base = rel.rsplit("/", 1)[-1]
+            if clean(base) != base or base in (".onnx", ".onnx.json"):
+                raise VoiceError(f"{name}: bad file name in the catalog: {clean(rel)!r}")
         plans.append((name, entry, metas))
     return plans
 
@@ -801,7 +845,7 @@ def get(names: list[str], dest_dir: Path, out: Progress, hint: bool = True) -> l
         else:
             raise VoiceError(f"not a voice: {raw!r} (NAME, piper:NAME or hub:SLUG)")
     piper_plans = plan_piper(piper)
-    hub_plans = piperhub.plan(hub)
+    hub_plans = piperhub.plan(hub, out.line)
     make_dir(dest_dir)
     got = get_piper(piper_plans, dest_dir, out, hint)
     if hub_plans:
