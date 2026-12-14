@@ -313,6 +313,33 @@ def bad_es(tmp_path):
     return two_lang(tmp_path, es_caption=["not", "text"])  # es-us caption is a list: fails to load
 
 
+def test_set_error_is_about_the_set_not_a_language(tmp_path):
+    path = two_lang(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["scenes"]["overview"]["steps"][0]["caption"] = {"en-us": "Hi"}  # es-us missing
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    result = runner.invoke(cli.app, ["status", str(path)])
+    assert result.exit_code == 2
+    assert result.output.strip() == (
+        f"scenario {path.name}: scenes.overview.steps[0].caption: no value for es-us")
+
+
+def test_validation_error_names_its_language_once(tmp_path):
+    result = runner.invoke(cli.app, ["status", str(bad_es(tmp_path))])
+    assert result.exit_code == 2
+    assert result.output.count("scenario") == 1
+    assert "(es-us): scene 'overview', step 1: key 'caption': must be a string" in result.output
+
+
+def test_full_path_error_gets_the_tag_after_the_path():
+    path = Path("/x/s.yaml")
+    assert cli._name_language("scenario /x/s.yaml: 'style' must be a mapping", path, "es-US") == \
+        "scenario /x/s.yaml (es-us): 'style' must be a mapping"
+    assert cli._name_language("scenario s.yaml: a: no value for es-us", path, "es-US") == \
+        "scenario s.yaml: a: no value for es-us"
+    assert cli._name_language("boom", path, None) == "boom"
+
+
 def test_record_runs_every_language_in_listed_order(tmp_path, monkeypatch):
     called = []
     monkeypatch.setattr(cli, "record_scene", lambda sc, name: called.append((sc.lang, name)))
