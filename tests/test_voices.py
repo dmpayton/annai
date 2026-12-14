@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -449,7 +450,8 @@ def test_get_needs_names(env):
 
 def _no_files(env):
     dest = env / "xdg" / "piper-voices"
-    return not dest.exists() or not any(p.is_file() for p in dest.rglob("*"))
+    return not dest.exists() or not any(  # the cached PiperHub catalog is not a voice
+        p.is_file() and p != dest / "hub" / "models.json" for p in dest.rglob("*"))
 
 
 def test_get_truncated_download_is_an_error_even_without_a_checksum_check(env, hub, monkeypatch):
@@ -818,7 +820,8 @@ def test_get_hub_voice_verifies_and_records_its_source(env, phub):
     served = root / "systemofapwne/piper-en_US-glados-high/resolve/main"
     assert onnx.read_bytes() == (served / "model.onnx").read_bytes()
     assert config.read_bytes() == (served / "config.json").read_bytes()
-    assert sorted(p.name for p in onnx.parent.iterdir()) == sorted(p.name for p in (onnx, config, source))
+    assert sorted(p.name for p in onnx.parent.iterdir()) == sorted(
+        [*(p.name for p in (onnx, config, source)), "models.json"])  # + the cached catalog
     meta = json.loads(source.read_text())
     assert meta["page"] == f"https://piperhub.org/model/{GLADOS}/"
     assert meta["license"] == "not specified"
@@ -867,12 +870,15 @@ def test_get_hub_refuses_unusable_and_off_site_files(env, phub):
     root, entries, _ = phub
     result = runner.invoke(cli.app, ["voices", "--get", "hub:broken-voice"])
     assert result.exit_code == 1 and "unusable" in result.output
+    cache = env / "xdg" / "piper-voices" / "hub" / "models.json"
     entries[2]["onnx"] = "https://evil.example/nc.onnx"
     (root / "models.json").write_text(json.dumps(entries))
+    cache.unlink()
     result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
     assert result.exit_code == 1 and "not on Hugging Face" in result.output
     entries[2]["onnx"] = "../../etc/passwd"
     (root / "models.json").write_text(json.dumps(entries))
+    cache.unlink()
     result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"])
     assert result.exit_code == 1 and "bad file path" in result.output
     assert _no_files(env)
@@ -1028,3 +1034,91 @@ def test_get_offline_downloads_nothing(env, monkeypatch):
 def test_offline_values(monkeypatch, value, offline):
     monkeypatch.setenv("ANNAI_OFFLINE", value)
     assert voices.offline() is offline
+
+
+# --- remote text is cleaned before it reaches the terminal -----------------------------------
+
+ESC = "\x1b[2J\x1b]0;pwned\x07"
+
+
+@pytest.mark.parametrize("value, shown, warned", [
+    (f"MIT{ESC}", "MIT[2J]0;pwned", False),
+    ("\x1b\x07\x9b", "not specified", True),  # nothing printable left
+    ("x" * 500, "x" * 199 + "…", False),
+])
+def test_hub_licence_is_cleaned(env, phub, value, shown, warned):
+    root, entries, _ = phub
+    entries[1]["license"] = value
+    (root / "models.json").write_text(json.dumps(entries))
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"])
+    assert result.exit_code == 0, result.output
+    assert "\x1b" not in result.output and "\x07" not in result.output
+    assert f"licence: {shown}  (" in result.output
+    assert ("warning:" in result.output) is warned
+    meta = json.loads(_hub_files(env, "arctic-english-us-medium")[2].read_text())
+    assert meta["license"] == shown
+
+
+def test_speaker_names_are_cleaned_in_errors(env):
+    multi_voice(env / "xdg" / "piper-voices", "evil", {f"a{ESC}": 0, "b": 1})
+    with pytest.raises(ScenarioError) as info:
+        speak_with(env, "piper:evil@zz")
+    assert "\x1b" not in str(info.value) and "\x07" not in str(info.value)
+    assert "0 a[2J]0;pwned, 1 b" in str(info.value)
+
+
+def test_catalog_close_matches_are_cleaned(env, phub):
+    root, entries, _ = phub
+    entries[0]["slug"] = "nc-voic\x1b[1m"
+    (root / "models.json").write_text(json.dumps(entries))
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:nc-voic"])
+    assert result.exit_code == 1 and "nc-voic[1m" in result.output.split("did you mean")[1]
+    assert "\x1b" not in result.output and "\x07" not in result.output
+
+
+def test_clean():
+    assert voices.clean("a\x1bb\tc​d") == "abcd"
+    assert voices.clean(None) == ""
+    assert voices.clean("é漢") == "é漢"
+    assert len(voices.clean("y" * 1000)) == 200
+
+
+# --- the PiperHub catalog is cached for a day ------------------------------------------------
+
+def test_hub_catalog_is_cached_in_the_hub_dir_for_a_day(env, phub):
+    root, entries, _ = phub
+    assert runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"]).exit_code == 0
+    cache = env / "xdg" / "piper-voices" / "hub" / "models.json"
+    assert json.loads(cache.read_text()) == entries
+    (root / "models.json").write_text("[]")  # the cached copy still answers
+    result = runner.invoke(cli.app, ["voices", "--get", f"hub:{GLADOS}"])
+    assert result.exit_code == 0, result.output
+    # a slug the cached copy does not know refetches once before giving up
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:brand-new"])
+    assert result.exit_code == 1 and "unknown PiperHub voice" in result.output
+    assert json.loads(cache.read_text()) == []
+    (root / "models.json").write_text(json.dumps(entries))
+    old = time.time() - 2 * 86400
+    os.utime(cache, (old, old))  # stale: fetched again
+    result = runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(cache.read_text()) == entries
+
+
+def test_offline_uses_the_cached_catalog(env, phub, monkeypatch):
+    assert runner.invoke(cli.app, ["voices", "--get", "hub:nc-voice"]).exit_code == 0
+    cache = env / "xdg" / "piper-voices" / "hub" / "models.json"
+    old = time.time() - 30 * 86400
+    os.utime(cache, (old, old))
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    monkeypatch.setattr(piperhub, "CATALOG_URL", "http://127.0.0.1:9/models.json")
+    assert [e["slug"] for e in piperhub.fetch_catalog(cache)][0] == GLADOS
+    cache.unlink()
+    with pytest.raises(voices.VoiceError, match="ANNAI_OFFLINE"):
+        piperhub.fetch_catalog(cache)
+
+
+def test_hub_source_records_the_catalog_metadata(env, phub):
+    assert runner.invoke(cli.app, ["voices", "--get", "hub:arctic-english-us-medium"]).exit_code == 0
+    meta = json.loads(_hub_files(env, "arctic-english-us-medium")[2].read_text())
+    assert (meta["quality"], meta["lang"], meta["speakers"]) == ("high", "en", 2)

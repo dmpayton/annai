@@ -11,7 +11,14 @@ about it: a HEAD of its ``resolve`` URL (redirects not followed) carries ``X-Lin
 (the sha256 of an LFS/xet file, or the git blob sha1 of a small file) and
 ``X-Linked-Size``; a plain 200 carries ``ETag`` and ``Content-Length`` instead. A file with
 no such checksum is refused, as a piper voice without an md5 is. Files come only from
-https://huggingface.co/; downloads follow redirects only to https."""
+https://huggingface.co/ and the catalog only from raw.githubusercontent.com; downloads
+follow redirects only to https. The catalog is cached as ``<voices dir>/hub/models.json``
+for a day (any age offline). Remote text (licence, names, slugs) is ``clean``-ed before it
+is printed or stored.
+
+Not done: pipertts falls back to a community mirror repo on Hugging Face
+(``fox3000foxy/piper-voices-collection``) when an author's repo loses its files; annai
+does not, and reports the failure instead."""
 
 import datetime
 import difflib
@@ -20,6 +27,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,12 +37,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from annai.voices import (
-    _AGENT, _FETCH_ERRORS, CHUNK, SLUG, Progress, VoiceError, _open, _why, fetch_file,
+    _AGENT, _FETCH_ERRORS, CHUNK, HUB, SLUG, Progress, VoiceError, _open, _why, clean,
+    download_dir, fetch_file, offline,
 )
 
 CATALOG_URL = "https://raw.githubusercontent.com/fox3000foxy/piper-bank/main/src/data/models.json"
 PAGE_URL = "https://piperhub.org/model/"
 FILES_URL = "https://huggingface.co/"
+CATALOG_TTL = 86400  # seconds a cached models.json is used before it is fetched again
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SHA1 = re.compile(r"[0-9a-f]{40}")
@@ -55,15 +65,45 @@ def licence_warning(licence: str) -> str | None:
 
 # --- the catalog -----------------------------------------------------------------------------
 
-def fetch_catalog() -> list[dict[str, Any]]:
+def _entries(data: Any) -> list[dict[str, Any]] | None:
+    if not isinstance(data, list):
+        return None
+    return [e for e in data if isinstance(e, dict) and isinstance(e.get("slug"), str)]
+
+
+def _cached(cache: Path, max_age: float | None) -> list[dict[str, Any]] | None:
+    try:
+        if max_age is not None and time.time() - cache.stat().st_mtime > max_age:
+            return None
+        return _entries(json.loads(cache.read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+def fetch_catalog(cache: Path | None = None, fresh: bool = False) -> list[dict[str, Any]]:
+    """PiperHub's models.json: from ``cache`` when it is less than a day old (any age with
+    ``ANNAI_OFFLINE``), else fetched and saved there. ``fresh`` always fetches."""
+    if cache is not None and not fresh:
+        found = _cached(cache, None if offline() else CATALOG_TTL)
+        if found is not None:
+            return found
+    if offline():
+        raise VoiceError("ANNAI_OFFLINE is set and no PiperHub catalog is cached")
     try:
         with _open(CATALOG_URL) as response:
-            data = json.loads(response.read())
+            raw = response.read()
+        entries = _entries(json.loads(raw))
     except _FETCH_ERRORS as exc:
         raise VoiceError(f"cannot fetch {CATALOG_URL}: {_why(exc)}") from None
-    if not isinstance(data, list):
+    if entries is None:
         raise VoiceError(f"cannot fetch {CATALOG_URL}: not a PiperHub catalog")
-    return [e for e in data if isinstance(e, dict) and isinstance(e.get("slug"), str)]
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            _write_bytes(cache, raw)
+        except (OSError, VoiceError):
+            pass  # a cache that cannot be written only costs a fetch next time
+    return entries
 
 
 def _file_url(slug: str, repo: Any, rel: Any) -> str:
@@ -73,7 +113,7 @@ def _file_url(slug: str, repo: Any, rel: Any) -> str:
         raise VoiceError(f"hub:{slug}: the catalog names no file")
     if "://" in rel:
         if not rel.startswith(FILES_URL):
-            raise VoiceError(f"hub:{slug}: {rel} is not on Hugging Face ({FILES_URL})")
+            raise VoiceError(f"hub:{slug}: {clean(rel)} is not on Hugging Face ({FILES_URL})")
         return rel
     parts = rel.split("/")
     if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
@@ -175,8 +215,7 @@ class Plan:
 
     @property
     def licence(self) -> str:
-        licence = self.entry.get("license")
-        return licence.strip() if isinstance(licence, str) and licence.strip() else "not specified"
+        return clean(self.entry.get("license")).strip() or "not specified"
 
 
 def plan(slugs: list[str]) -> list[Plan]:
@@ -184,13 +223,16 @@ def plan(slugs: list[str]) -> list[Plan]:
     anything is written."""
     if not slugs:
         return []
-    catalog = {e["slug"]: e for e in fetch_catalog()}
+    cache = download_dir() / HUB / "models.json"
+    catalog = {e["slug"]: e for e in fetch_catalog(cache)}
+    if any(slug not in catalog for slug in slugs) and not offline():
+        catalog = {e["slug"]: e for e in fetch_catalog(cache, fresh=True)}  # maybe new
     plans = []
     for slug in slugs:
         entry = catalog.get(slug)
         if entry is None:
             close = difflib.get_close_matches(slug, list(catalog), n=5, cutoff=0.6)
-            hint = f"; did you mean {', '.join(close)}?" if close else ""
+            hint = f"; did you mean {', '.join(clean(c) for c in close)}?" if close else ""
             raise VoiceError(f"unknown PiperHub voice {slug!r}{hint} (browse: {PAGE_URL})")
         if entry.get("usable") is False or entry.get("piperPlus") is True:
             why = ("piper-plus format, needs a forked piper" if entry.get("piperPlus") is True
@@ -203,11 +245,18 @@ def plan(slugs: list[str]) -> list[Plan]:
 
 
 def _write_json(dest: Path, data: dict[str, Any]) -> None:
-    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    _write_bytes(dest, (json.dumps(data, indent=2) + "\n").encode())
+
+
+def _write_bytes(dest: Path, data: bytes) -> None:
+    """``data`` to ``dest`` through a temp file beside it (never a half-written file)."""
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
+        fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    except OSError as exc:
+        raise VoiceError(f"cannot write {dest}: {exc.strerror or exc}") from None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.replace(name, dest)
     except OSError as exc:
         raise VoiceError(f"cannot write {dest}: {exc.strerror or exc}") from None
@@ -240,8 +289,10 @@ def get(plans: list[Plan], dest_dir: Path, out: Progress, hint: bool = True) -> 
             if kind == "onnx":
                 got.append(dest)
         _write_json(dest_dir / f"{p.slug}.source.json", {
-            "slug": p.slug, "name": p.entry.get("name"), "page": page(p.slug),
+            "slug": p.slug, "name": clean(p.entry.get("name")), "page": page(p.slug),
             "repo": p.entry.get("repo"), "files": files, "license": p.licence,
+            "lang": clean(p.entry.get("lang"), 20), "quality": clean(p.entry.get("quality"), 20),
+            "speakers": p.entry.get("voices") if isinstance(p.entry.get("voices"), int) else None,
             "fetched": datetime.date.today().isoformat()})
         if hint:
             out.line(f"  use it with  audio.tts: hub:{p.slug}")

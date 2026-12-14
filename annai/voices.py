@@ -134,6 +134,14 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
                      path=path, speaker=speaker, hub=hub)
 
 
+def clean(text: Any, limit: int = 200) -> str:
+    """Text from elsewhere (a catalog, a voice's json, a server) made safe to print: only
+    printable characters (no escape sequences or other control characters), at most
+    ``limit`` of them."""
+    text = "".join(c for c in ("" if text is None else str(text)) if c.isprintable())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 # --- lookup ----------------------------------------------------------------------------------
 
 def xdg_dir() -> Path:
@@ -261,7 +269,7 @@ def speakers(config: dict[str, Any]) -> list[tuple[int, str]]:
 
 
 def _speaker_list(found: list[tuple[int, str]], limit: int) -> str:
-    shown = ", ".join(f"{i} {name}".rstrip() for i, name in found[:limit])
+    shown = ", ".join(f"{i} {clean(name, 60)}".rstrip() for i, name in found[:limit])
     more = len(found) - limit
     return shown + (f" (and {more} more)" if more > 0 else "")
 
@@ -295,7 +303,7 @@ def _with_speaker(preset: TtsPreset) -> TtsPreset:
                 f"speaker{'s' * (count != 1)} ({ids})"
                 + (f": {_speaker_list(found, SHOW_SPEAKERS)}" if count > 1 else ""))
     else:
-        raise ScenarioError(f"{where}: unknown speaker {want!r} for {preset.spec}; its {count} "
+        raise ScenarioError(f"{where}: unknown speaker {clean(want)!r} for {preset.spec}; its {count} "
                             f"speaker{'s' * (count != 1)}: {_speaker_list(found, SHOW_SPEAKERS)}")
     return replace(preset, speaker_id=sid if count > 1 else None)
 
@@ -495,7 +503,7 @@ def _open(url: str):
 
 
 def _why(exc: BaseException) -> str:
-    return str(getattr(exc, "reason", None) or exc) or type(exc).__name__
+    return clean(str(getattr(exc, "reason", None) or exc)) or type(exc).__name__
 
 
 class Progress:
@@ -624,7 +632,7 @@ def plan_piper(names: list[str]) -> list[PiperPlan]:
         entry = _lookup(catalog, name)
         if entry is None:
             close = difflib.get_close_matches(name, list(catalog), n=5, cutoff=0.6)
-            hint = f"; did you mean {', '.join(close)}?" if close else ""
+            hint = f"; did you mean {', '.join(clean(c) for c in close)}?" if close else ""
             raise VoiceError(f"unknown piper voice {name!r}{hint} "
                              f"(the list: {VOICES_URL}voices.json)")
         files = entry.get("files")
@@ -664,7 +672,7 @@ def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress,
             if rel.endswith(".onnx"):
                 got.append(dest)
         if hint:
-            out.line(f"  use it with  audio.tts: piper:{entry.get('key') or name}")
+            out.line(f"  use it with  audio.tts: piper:{clean(entry.get('key') or name)}")
     return got
 
 
