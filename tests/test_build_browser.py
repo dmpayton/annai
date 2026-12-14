@@ -1,8 +1,10 @@
 """End-to-end: record a page with a top-layer dialog, build it, check the overlay is on top."""
 
 import functools
+import json
 import os
 import subprocess
+import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,7 +15,9 @@ import pytest
 import yaml
 from PIL import Image
 
-from annai import recorder
+from typer.testing import CliRunner
+
+from annai import cli, recorder
 from annai.builder import build
 from annai.cache import timeline_path
 from annai.models import load_scenario
@@ -349,3 +353,115 @@ def test_auto_zoom_on_a_click_at_scale_two(tmp_path, base_url, monkeypatch):
     rect = rect_at(rects, times["during"])
     (x0, y0), (x1, y1) = map_point(rect, geo, bx, by), map_point(rect, geo, bx + bw, by + bh)
     assert x0 < ox < x1 and y0 < oy < y1  # the hotspot is on the button
+
+
+# ---- two languages from one scenario ----
+
+FAKE_TTS = str(Path(__file__).parent / "fixtures" / "tts" / "fake_tts.py")
+
+
+def _lang_scenario(tmp_path, base_url, *, es_caption="Escribe el nombre", es_click="#name",
+                   en_click="#name"):
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
+    tts = lambda v: [sys.executable, FAKE_TTS, "--out", "{out}", "--text", "{text}", "--voice", v]
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360", "languages": ["en-us", "es-us"],
+        "audio": {"voice": "captions", "tts": {"en-us": tts("en"), "es-us": tts("es")}},
+        "scenes": {"form": {"start": "/form.html", "hold": "1s", "steps": [
+            {"click": {"en-us": en_click, "es-us": es_click},
+             "caption": {"en-us": "Type the name", "es-us": es_caption}}]}},
+    }, allow_unicode=True, sort_keys=False))
+    return path
+
+
+def _calls(log):
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def _status(path, *args):
+    """{lang: {scene: state}} parsed from `annai status`."""
+    result = CliRunner().invoke(cli.app, ["status", str(path), *args])
+    assert result.exit_code == 0, result.output
+    blocks, lang = {}, None
+    for line in result.output.splitlines():
+        if line and not line.startswith(" "):
+            lang = blocks.setdefault(line, {})
+        elif line.strip():
+            name, state = line.split()[:2]
+            lang[name] = state
+    return blocks
+
+
+def test_two_languages_record_and_build_separately(tmp_path, base_url, monkeypatch):
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    log = tmp_path / "tts.log"
+    monkeypatch.setenv("FAKE_TTS_LOG", str(log))
+    monkeypatch.delenv("FAKE_TTS_MODE", raising=False)
+    path = _lang_scenario(tmp_path, base_url)
+    runner = CliRunner()
+
+    result = runner.invoke(cli.app, ["record", str(path)])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 0, result.output
+
+    assert (tmp_path / "out" / "s.en-us.mp4").is_file()
+    assert (tmp_path / "out" / "s.es-us.mp4").is_file()
+    assert not (tmp_path / "out" / "s.mp4").exists()
+    spoken = [(c["text"], c["argv"][c["argv"].index("--voice") + 1]) for c in _calls(log)]
+    assert ("Escribe el nombre", "es") in spoken and ("Type the name", "en") in spoken
+    assert not any(v == "en" and t == "Escribe el nombre" for t, v in spoken)
+    assert not any(v == "es" and t == "Type the name" for t, v in spoken)
+    for lang in ("en-us", "es-us"):
+        assert len(list((tmp_path / "clips" / "s" / lang / "voice").glob("*.wav"))) == 1
+
+    # Editing only the Spanish caption makes only Spanish stale.
+    before = len(_calls(log))
+    _lang_scenario(tmp_path, base_url, es_caption="Escribe tu nombre")
+    st = _status(path)
+    assert set(st["en-us"].values()) == {"ok"}
+    assert st["es-us"]["form"] == "rebuild"
+    result = runner.invoke(cli.app, ["build", str(path), "--lang", "es-us"])
+    assert result.exit_code == 0, result.output
+    new = _calls(log)[before:]
+    assert [c["text"] for c in new] == ["Escribe tu nombre"]
+    assert (tmp_path / "out" / "s.en-us.mp4").is_file()  # the earlier language's film is kept
+
+    # Editing only the Spanish click selector makes only the Spanish recording stale.
+    _lang_scenario(tmp_path, base_url, es_caption="Escribe tu nombre", es_click="#colour")
+    st = _status(path)
+    assert st["es-us"]["form"] == "stale"
+    assert "stale" not in st["en-us"].values()
+
+
+def test_first_language_failing_stops_the_rest(tmp_path, base_url, monkeypatch):
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 800)
+    monkeypatch.delenv("FAKE_TTS_LOG", raising=False)
+    path = _lang_scenario(tmp_path, base_url, en_click="#nope")
+    result = CliRunner().invoke(cli.app, ["record", str(path)])
+    assert result.exit_code == 1
+    assert not (tmp_path / "clips" / "s" / "es-us").exists()
+
+    # Build: only es-us is recorded, so en-us (first) fails and es-us is never built.
+    path = _lang_scenario(tmp_path, base_url)
+    result = CliRunner().invoke(cli.app, ["record", str(path), "--lang", "es-us"])
+    assert result.exit_code == 0, result.output
+    result = CliRunner().invoke(cli.app, ["build", str(path)])
+    assert result.exit_code == 1
+    assert not (tmp_path / "out" / "s.es-us.mp4").exists()
+    assert not (tmp_path / "out" / "s.en-us.mp4").exists()
+
+
+def test_lang_in_reverse_order_still_runs_in_scenario_order(tmp_path, base_url, monkeypatch):
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    monkeypatch.delenv("FAKE_TTS_LOG", raising=False)
+    path = _lang_scenario(tmp_path, base_url)
+    args = ["--lang", "es-us", "--lang", "en-us"]
+    result = CliRunner().invoke(cli.app, ["record", str(path), *args])
+    assert result.exit_code == 0, result.output
+    assert result.output.index("en-us\n") < result.output.index("es-us\n")
+    result = CliRunner().invoke(cli.app, ["build", str(path), *args])
+    assert result.exit_code == 0, result.output
+    assert result.output.index("s.en-us.mp4") < result.output.index("s.es-us.mp4")
