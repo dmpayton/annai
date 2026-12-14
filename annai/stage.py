@@ -8,6 +8,7 @@ import bisect
 import html
 import os
 import re
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,6 +114,17 @@ def upscale_warning(geo: Geometry, scale: int) -> str | None:
     return text + "; set output.scale: 2" if scale == 1 else text
 
 
+def draws_frame(settings: Settings, viewport: tuple[int, int]) -> bool:
+    """Whether the build renders a frame PNG (background, window, URL text) behind staged
+    pages: something shows around the page and it is not plain black. Shared by the builder
+    and the compose fingerprint (which then hashes ``frame.html``)."""
+    try:
+        geo = layout(settings, viewport, settings.output.scale)
+    except ValueError:  # the build fails on it; hash the template as if drawn
+        return True
+    return not geo.passthrough and (geo.window is not None or settings.frame.background != "#000")
+
+
 # --- the window frame (spec 6.2, 6.4) -------------------------------------------------------
 
 _THEMES = {"light": ("#e9e9ee", "#2e2e36"), "dark": ("#24242b", "#d6d6de")}
@@ -155,10 +167,27 @@ def frame_html(geo: Geometry, look: FrameLook, url_text: str | None) -> str:
 
 
 def _shown_url(base_url: str, path: str) -> str:
-    """The URL as the browser went to it (``recorder.url``), without the scheme."""
+    """The URL as the browser went to it (``recorder.url``), without the scheme and without
+    any ``user:password@`` (it would be burnt into the video); query and fragment are kept,
+    as a browser's address bar shows them."""
     path = str(path)
     full = path if _SCHEME.match(path) else base_url.rstrip("/") + "/" + path.lstrip("/")
-    return _SCHEME.sub("", full, count=1)
+    parts = urlsplit(full)
+    if not parts.netloc:
+        return _SCHEME.sub("", full, count=1)
+    host = parts.hostname or ""
+    if ":" in host:  # IPv6
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:  # not a number: leave it out rather than fail the build
+        port = None
+    text = host + (f":{port}" if port is not None else "") + parts.path
+    if parts.query:
+        text += "?" + parts.query
+    if parts.fragment:
+        text += "#" + parts.fragment
+    return text
 
 
 def url_segments(sc: "Scenario", scene: str, tl: "Timeline | None") -> list[tuple[float, str | None]]:
@@ -277,11 +306,14 @@ class Stage:
         if geo.window is None or r <= 0:
             return []
         from annai.spotlight import box_mask
-        mask = np.asarray(box_mask(w, h, r))
+        # A small mask holds the same corners as the content-size one (2r + 2, not 2r: Pillow
+        # draws a 2r x 2r rounded rectangle as an ellipse).
+        mask = np.asarray(box_mask(2 * r + 2, 2 * r + 2, r))
         spots = [(h - r, 0), (h - r, w - r)] + ([(0, 0), (0, w - r)] if geo.bar == 0 else [])
         out = []
         for cy, cx in spots:
-            a = mask[cy:cy + r, cx:cx + r, None].astype(np.uint16)
+            my, mx = (0 if cy == 0 else r + 2), (0 if cx == 0 else r + 2)
+            a = mask[my:my + r, mx:mx + r, None].astype(np.uint16)
             out.append((slice(cy, cy + r), slice(cx, cx + r),
                         slice(y + cy, y + cy + r), slice(x + cx, x + cx + r), a, 255 - a))
         return out

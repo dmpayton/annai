@@ -765,18 +765,25 @@ def test_frame_background_image_bytes_are_a_compose_input(tmp_path):
     assert record_fingerprint(sc, "a") == record
 
 
-def test_frame_asset_bytes_enter_the_compose_fingerprint_only_with_a_window(tmp_path, monkeypatch):
+def test_frame_asset_bytes_enter_the_compose_fingerprint_only_when_a_frame_is_drawn(tmp_path, monkeypatch):
     from annai import cache
     assets = tmp_path / "assets"
     shutil.copytree(cache._ASSETS, assets)
     monkeypatch.setattr(cache, "_ASSETS", assets)
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
+    (tmp_path / "c").mkdir()
+    (tmp_path / "d").mkdir()
+    # padding on black: staged, but no frame PNG is drawn
     plain = load_scenario(write(tmp_path / "a", style={"frame": {"padding": 20}}))
     framed = load_scenario(write(tmp_path / "b", style={"frame": {"window": "browser"}}))
-    names = ["a"]
-    before = {n: (compose_fingerprint(plain, n), compose_fingerprint(framed, n)) for n in names}
+    # no window, but a background shows around the page: the frame PNG is drawn
+    backed = load_scenario(write(tmp_path / "c", style={"frame": {"padding": 20,
+                                                                  "background": "#334155"}}))
+    # a background that cannot show (pass-through geometry): nothing drawn
+    hidden = load_scenario(write(tmp_path / "d", style={"frame": {"background": "#334155"}}))
+    scs = [plain, framed, backed, hidden]
+    before = [compose_fingerprint(sc, "a") for sc in scs]
     (assets / "frame.html").write_text((assets / "frame.html").read_text() + "<!-- changed -->")
-    for n in names:
-        assert compose_fingerprint(plain, n) == before[n][0]  # no window: the template is not used
-        assert compose_fingerprint(framed, n) != before[n][1]
+    after = [compose_fingerprint(sc, "a") for sc in scs]
+    assert [b != a for b, a in zip(before, after)] == [False, True, True, False]

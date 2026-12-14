@@ -17,7 +17,7 @@ from typing import Literal
 
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import Side, effective_settings, fingerprint_inputs
-from annai.stage import canvas_size
+from annai.stage import canvas_size, draws_frame
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -27,7 +27,7 @@ _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
-FRAME_ASSET = "frame.html"  # hashed only when a scenario draws a window
+FRAME_ASSET = "frame.html"  # hashed only when the build draws a frame (stage.draws_frame)
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
@@ -195,7 +195,7 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
     look = effective_settings(sc, scene)
-    if look.frame.window != "none":  # the window template draws every scene's chrome
+    if draws_frame(look, sc.viewport):  # the frame template draws every page's background
         files.append(_ASSETS / FRAME_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
     out = look.output

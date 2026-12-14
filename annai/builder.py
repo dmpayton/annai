@@ -21,7 +21,7 @@ from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
 )
 from annai.settings import effective_settings
-from annai.stage import frame_html, full_canvas, layout, upscale_warning, url_segments
+from annai.stage import draws_frame, frame_html, full_canvas, layout, upscale_warning, url_segments
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -126,7 +126,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     frame_look = video_look.frame
     # The frame PNG (background, window, title bar, URL text): only when something shows
     # around the page. Without it a staged page sits on black, as before.
-    framed = not geo.passthrough and (geo.window is not None or frame_look.background != "#000")
+    framed = draws_frame(video_look, viewport)
 
     def frame_job(text: str | None) -> RenderJob:
         """One job per distinct URL text: opaque, full canvas, device scale u."""

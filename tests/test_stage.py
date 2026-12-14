@@ -265,12 +265,12 @@ def test_layout_padding_without_room_is_an_error():
         layout(resolve({"style.frame": {"padding": 400}}), (640, 360), 1)
 
 
-def _scenario(tmp_path, scenes, **frame):
+def _scenario(tmp_path, scenes, base_url="https://app.example.com/base/", **frame):
     import yaml
 
     from annai.models import load_scenario
     (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: https://app.example.com/base/\n")
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     (tmp_path / "shot.png").write_bytes(b"")
     path = tmp_path / "s.yaml"
     path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes,
@@ -319,7 +319,7 @@ def test_frame_html_escapes_and_loads_nothing_external(tmp_path):
     geo = layout(framed(window="browser"), VP, 1)
     page = frame_html(geo, look.frame, '<script>alert(1)</script>?a=1&b=2')
     assert "<b>" not in page and "<script>" not in page
-    assert _html.escape('<b>"T"&</b>') in page or "&lt;b&gt;" in page
+    assert _html.escape('<b>"T"&</b>') in page
     assert "&lt;script&gt;alert(1)&lt;/script&gt;?a=1&amp;b=2" in page
     for bad in ("http:", "https:", "url(//", "@import"):
         assert bad not in page
@@ -384,3 +384,30 @@ def test_stage_plain_window_rounds_all_four_corners():
     for cy, cx in ((y, x), (y, x + w - 1), (y + h - 1, x), (y + h - 1, x + w - 1)):
         assert tuple(out[cy, cx]) == (0, 200, 0)
     assert tuple(out[y + h // 2, x]) == (255, 0, 0)
+
+
+def test_url_segments_hide_credentials(tmp_path):
+    sc = _scenario(tmp_path, {"a": {"start": "/", "steps": [
+        {"go": "/login?token=abc#top"}, {"go": "https://bob:hunter2@other.test:8443/x?y=1"}]}},
+        base_url="https://demo:s3cret@staging.example.com/")
+    segs = url_segments(sc, "a", _tl([(1, 2.0), (2, 3.0)]))
+    assert segs == [(0.0, "staging.example.com/"),
+                    (1.0, "staging.example.com/login?token=abc#top"),
+                    (2.0, "other.test:8443/x?y=1")]
+    assert not any("s3cret" in t or "hunter2" in t or "@" in t for _, t in segs)
+
+
+def test_corner_patches_equal_the_full_size_mask():
+    from annai.spotlight import box_mask
+    for frame in ({"window": "plain"}, {"window": "plain", "radius": 7},
+                  {"window": "plain", "radius": 40}):
+        geo = layout(framed(**frame), VP, 1)
+        x, y, w, h = geo.content
+        r = geo.radius
+        full = np.asarray(box_mask(w, h, r))
+        patches = Stage._corner_patches(geo)
+        assert len(patches) == 4
+        for ry, rx, by, bx, a, rest in patches:
+            assert np.array_equal(a[..., 0], full[ry, rx])
+            assert np.array_equal(rest[..., 0], 255 - full[ry, rx].astype(np.uint16))
+            assert (by.start, bx.start) == (y + ry.start, x + rx.start)
