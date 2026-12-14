@@ -316,9 +316,11 @@ class Scenario(BaseModel):
 
 def _read_yaml(path: Path, what: str) -> dict:
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ScenarioError(f"cannot read {what} {path}: {exc.strerror}") from None
+    except UnicodeDecodeError:
+        raise ScenarioError(f"{what} {path}: not valid UTF-8") from None
     except yaml.YAMLError as exc:
         raise ScenarioError(f"{what} {path}: invalid YAML: {exc}") from None
     if not isinstance(data, dict):

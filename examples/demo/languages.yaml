@@ -22,7 +22,7 @@ intro:
     es-us: "Taskboard"
   subtitle:
     en-us: "A short tour"
-    es-us: "Un recorrido corto"
+    es-us: "Un recorrido breve"
 outro:
   card:
     en-us: "That's Taskboard"
@@ -44,7 +44,7 @@ scenes:
       - highlight: ".api-key"
         caption:
           en-us: "Secrets like this sync key are blurred in every scene."
-          es-us: "Los secretos, como esta clave de sincronizacion, se difuminan en cada escena."
+          es-us: "Los secretos, como esta clave de sincronización, se difuminan en cada escena."
         hold:
           en-us: 3s
           es-us: 4.5s           # the Spanish voice runs longer: give just that language more time
@@ -55,9 +55,9 @@ scenes:
       - click: "#add-task"
         caption:
           en-us: "Add a task from the board."
-          es-us: "Agrega una tarea desde el tablero."
+          es-us: "Añade una tarea desde el tablero."
       - fill: { css: "#title", value: { en-us: "Water the office plants", es-us: "Regar las plantas de la oficina" } }
         caption:
           en-us: "Give it a title."
-          es-us: "Dale un titulo."
+          es-us: "Dale un título."
         hold: 1.5s

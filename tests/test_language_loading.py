@@ -183,3 +183,28 @@ def test_languages_example_loads_each_language(monkeypatch):
     assert langs == ["en-US", "es-US"]
     titles = {load_scenario(EXAMPLE, lang=t).title for t in langs}
     assert len(titles) == 2
+    es = load_scenario(EXAMPLE, lang="es-US")
+    assert es.scenes["add_task"].steps[0].caption == "Añade una tarea desde el tablero."
+
+
+def test_scenario_text_is_read_as_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    import builtins
+    import io
+    real = io.open
+
+    def cp1252_open(file, mode="r", *args, **kw):  # what a Windows locale would do by default
+        args = list(args)
+        if "b" not in mode:
+            if len(args) >= 2 and args[1] in (None, "locale"):  # pathlib passes encoding positionally
+                args[1] = "cp1252"
+            elif len(args) < 2 and kw.get("encoding") in (None, "locale"):
+                kw["encoding"] = "cp1252"
+        return real(file, mode, *args, **kw)
+
+    monkeypatch.setattr(io, "open", cp1252_open)
+    monkeypatch.setattr(builtins, "open", cp1252_open)
+    path = project(tmp_path, "site: demo\n")
+    path.write_bytes("site: demo\ntitle: Recorrido por sincronización\nscenes:\n  a: {steps: [{caption: título ñ}]}\n".encode("utf-8"))
+    sc = load_scenario(path)
+    assert sc.title == "Recorrido por sincronización"
+    assert sc.scenes["a"].steps[0].arg == "título ñ"

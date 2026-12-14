@@ -71,7 +71,7 @@ annai build tour.yaml      # out/tour.mp4
 annai record SCENARIO [SCENE ...] [--lang TAG]   record all scenes, or only those named
 annai status SCENARIO [--lang TAG]               per scene: ok / rebuild / stale / missing
 annai build  SCENARIO [--strict] [--max-size 10M] [--lang TAG]
-annai voices [--get NAME ...]       list TTS engines and voices, or download piper voices
+annai voices [--get NAME ...]                    list TTS engines and voices, or download piper voices
 annai --version
 ```
 
@@ -774,8 +774,8 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
 - Outputs are `out/<name>.<lang>.<ext>` and `out/<name>.<lang>.json` (for
   example `out/tour.es-us.mp4`), with the tag in lower case. Clips live under
   `clips/<name>/<lang>/`.
-- `record`, `build` and `status` run every language, one block per language in
-  the output. `--lang es-us` (repeatable) runs only the ones you name; a tag the
+- `record`, `build` and `status` run every language; `record` and `status` print
+  one block per language. `--lang es-us` (repeatable) runs only the ones you name; a tag the
   scenario does not list is a usage error. A failure in one language stops the
   command with exit 1, and languages already finished keep their outputs.
 - Staleness is per language: editing the Spanish caption or Spanish voice
@@ -786,15 +786,15 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
 
 Non-Latin scripts: captions and cards are drawn by Chromium with the default
 font stack (Inter, Helvetica Neue, Arial, sans-serif), and Chromium falls back
-to whatever font the machine has for a character that stack lacks. On a machine
-with CJK, Arabic and Devanagari fonts installed, test captions and cards in
-Chinese, Japanese, Korean, Arabic and Hindi rendered with every glyph present.
-Without one, expect those characters to show as empty boxes (not tested here), so install a font
-for each script on the machine that runs `annai build`, or name one for that
-language with a set under `style:`, for example
-`style: {caption_font: {en-us: Inter, ja-jp: Noto Sans JP}}`. Right-to-left
-layout is not supported: Arabic and Hebrew text is shaped correctly, but boxes,
-cards and captions are not mirrored.
+to whatever font the machine has for a character that stack lacks. CJK, Arabic
+and Devanagari render when a font for the script is installed; without one,
+expect empty boxes (not tested). Install a font for each script on the machine
+that runs `annai build`, or name one for that language with a set under
+`style:`, for example `style: {caption_font: {en-us: Inter, ja-jp: Noto Sans JP}}`.
+The caption and card pages set no `lang` attribute, so characters shared by
+Chinese, Japanese and Korean may be drawn with another language's regional
+glyph forms. Right-to-left layout is not supported: Arabic text is shaped
+correctly, but boxes, cards and captions are not mirrored.
 
 Prefer finding elements by css or a test id (`css: "[data-testid=add-task]"`)
 over their visible text (`role` with `name`, or `text`). Text lookups break when
