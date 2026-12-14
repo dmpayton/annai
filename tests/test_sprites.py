@@ -105,15 +105,22 @@ def test_default_cursor_sprite_is_byte_identical_to_before():
     assert cursor_hotspot() == CURSOR_HOTSPOT == (3, 3)
 
 
-@pytest.mark.parametrize("style, min_alpha", [("arrow", 200), ("hand", 200), ("dot", 100)])
-def test_cursor_styles_hotspot_and_corner(style, min_alpha):
-    # the dot's fill is translucent (alpha 140), so its centre cannot reach 200
+@pytest.mark.parametrize("style", ["arrow", "hand", "dot"])
+def test_cursor_styles_hotspot_and_corner(style):
     arr = cursor_sprite(style)
     hx, hy = cursor_hotspot(style)
     h, w = arr.shape[:2]
     assert arr.dtype == np.uint8 and arr.shape[2] == 4 and not arr.flags.writeable
     assert 0 <= hx < w and 0 <= hy < h
-    assert arr[hy + 2, hx + 1, 3] > min_alpha or arr[hy, hx, 3] > min_alpha
+    alpha = int(arr[hy, hx, 3])  # the hotspot pixel itself
+    if style == "dot":
+        assert abs(alpha - 140) <= 5  # the dot's translucent fill
+    elif style == "hand":
+        assert alpha > 200  # the fingertip
+    else:
+        # the arrow's tip is the polygon's vertex, so its pixel is only partly covered;
+        # the pixel straight below it is inside the outline
+        assert alpha > 120 and arr[hy + 1, hx, 3] > 200
     assert arr[0, w - 1, 3] == 0 and arr[h - 1, w - 1, 3] == 0
     if style == "dot":
         assert all(abs(int(a) - b) <= 2 for a, b in zip(arr[hy, hx], (17, 24, 39, 140)))

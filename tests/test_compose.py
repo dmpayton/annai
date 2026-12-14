@@ -485,12 +485,30 @@ def test_cursor_style_hotspot_sits_on_the_pointer(grey_mp4, style):
     t = tl(cursor=[(0.1, 30.0, 20.0)])
     clip = scene_clip(grey_mp4, t, [], Style(), cursor_look(style=style, size=1.0))
     try:
-        f = clip.get_frame(1.0)
-        # a pixel within 2 px of the pointer position is covered by the sprite
-        patch = f[19:22, 29:32].astype(int)
-        assert not (abs(patch - GREY) <= 4).all()
+        f = clip.get_frame(1.0).astype(int)
+        # the pointer's own pixel is covered by the sprite; just above the sprite's top
+        # (the fingertip, or the dot's rim, radius 10) the page is untouched
+        above = {"hand": 6, "dot": 14}[style]
+        assert (abs(f[20, 30] - GREY) > 30).any()
+        assert is_grey(f[20 - above, 30], tol=4)
+        if style == "dot":
+            assert f[20 - 10, 30].min() > 200  # the white rim, 10 px above the centre
     finally:
         compose.close_clip(clip)
+
+
+def test_cursor_none_still_draws_the_ripple(grey_mp4):
+    t = tl(cursor=[(0.1, 32.0, 24.0)], clicks=[(0.5, 32.0, 24.0)])
+    clicked = scene_clip(grey_mp4, t, [], Style(accent="#0000ff"), cursor_look(style="none"))
+    plain = scene_clip(grey_mp4, tl(cursor=[(0.1, 32.0, 24.0)]), [], Style(accent="#0000ff"),
+                       cursor_look(style="none"))
+    try:
+        f = clicked.get_frame(0.5 + 0.01)
+        assert not (f == plain.get_frame(0.5 + 0.01)).all()  # the ripple is drawn
+        assert white_pixels(f) == 0  # and no cursor
+    finally:
+        compose.close_clip(clicked)
+        compose.close_clip(plain)
 
 
 def test_cursor_size_changes_the_footprint(grey_mp4):
