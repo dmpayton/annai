@@ -21,7 +21,7 @@ from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir, still_html,
 )
 from annai.settings import effective_settings
-from annai.stage import full_canvas, layout, upscale_warning
+from annai.stage import frame_html, full_canvas, layout, upscale_warning, url_segments
 from annai.timeline import load_timeline
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
@@ -74,6 +74,17 @@ def _exact(png: Path, size: tuple[int, int]) -> Path | np.ndarray:
     return np.asarray(rgb, dtype=np.uint8).copy()
 
 
+def _canvas_array(png: Path, size: tuple[int, int]) -> np.ndarray:
+    """A rendered frame as an RGB array of exactly ``size`` (resized when a pixel off)."""
+    with Image.open(png) as img:
+        rgb = img.convert("RGB")
+    if rgb.size != size:
+        rgb = rgb.resize(size, Image.LANCZOS)
+    arr = np.asarray(rgb, dtype=np.uint8).copy()
+    arr.flags.writeable = False  # shared by every stage that shows this URL text
+    return arr
+
+
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
@@ -100,7 +111,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     frame = (viewport[0] * scale, viewport[1] * scale)  # the page: every recording's frame size
     # The canvas (output.size / aspect) and where the page sits on it, video-wide. Cards and
     # captions are canvas-space: they render at the canvas CSS size with device scale u.
-    geo = layout(video_look, viewport, scale)
+    try:
+        geo = layout(video_look, viewport, scale)
+    except ValueError as e:
+        raise BuildError(str(e)) from None
     u = geo.u
     canvas_css = (round(geo.canvas[0] / u), round(geo.canvas[1] / u))
     page_stage = StageInputs(geo=geo)
@@ -109,6 +123,34 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     if upscaled:
         warnings.warn(upscaled, stacklevel=2)
     jobs: dict[tuple, RenderJob] = {}
+    frame_look = video_look.frame
+    # The frame PNG (background, window, title bar, URL text): only when something shows
+    # around the page. Without it a staged page sits on black, as before.
+    framed = not geo.passthrough and (geo.window is not None or frame_look.background != "#000")
+
+    def frame_job(text: str | None) -> RenderJob:
+        """One job per distinct URL text: opaque, full canvas, device scale u."""
+        key = ("frame", text)
+        if key not in jobs:  # the HTML inlines the background image: build it once
+            jobs[key] = RenderJob(html=frame_html(geo, frame_look, text), file=None,
+                                  viewport=canvas_css, element=None, transparent=False, scale=u)
+        return jobs[key]
+
+    def segments(name: str, tl) -> list[tuple[float, str | None]]:
+        if not framed:
+            return []
+        out = url_segments(sc, name, tl)
+        for _, text in out:
+            frame_job(text)
+        return out
+
+    def stage_for(segs: list[tuple[float, str | None]], pngs) -> StageInputs:
+        if not segs:
+            return page_stage
+        return StageInputs(geo=geo, backgrounds=tuple((t, frames[pngs[frame_job(text)]])
+                                                      for t, text in segs))
+
+    frames: dict[Path, np.ndarray] = {}
 
     def caption_job(html: str) -> RenderJob:
         """One job per distinct page: the HTML already holds the text and the scene's look."""
@@ -164,7 +206,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                          for start, end, text in caption_spans(tl, sc.scenes[name])]
                 for _, _, page in spans:
                     caption_job(page)
-                plans.append((name, "video", (tl, spans)))
+                plans.append((name, "video", (tl, spans, segments(name, tl))))
             else:
                 scene = sc.scenes[name]
                 hold = scene.hold if scene.hold is not None else timing.still_hold
@@ -175,7 +217,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                         if scene.caption else None)
                 if page is not None:
                     caption_job(page)
-                plans.append((name, "still", (scene, hold, job, page)))
+                plans.append((name, "still", (scene, hold, job, page, segments(name, None))))
         if resized:
             # Even when not --strict: frames of another size cannot be concatenated (the
             # writer would produce a short, garbled mp4), and resizing would misplace the
@@ -192,13 +234,16 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 f"scenes recorded at another scale than output.scale {scale}: {found}. "
                 f"Re-record them: annai record {sc.path.name} {' '.join(n for n, _ in rescaled)}")
         pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
+        for key, job in jobs.items():
+            if key[0] == "frame" and pngs[job] not in frames:
+                frames[pngs[job]] = _canvas_array(pngs[job], geo.canvas)
         for name, kind, data in plans:
             if kind == "card":
                 job, hold = data
                 clips.append(image_clip(_exact(pngs[job], geo.canvas), hold, [], geo.canvas,
                                         looks[name], card_stage, scale=u))
             elif kind == "video":
-                tl, spans = data
+                tl, spans, segs = data
                 captions = [(s, e, pngs[caption_job(page)]) for s, e, page in spans]
 
                 def wrong_size(got) -> BuildError:
@@ -210,18 +255,18 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
 
                 try:
                     clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name],
-                                      page_stage)
+                                      stage_for(segs, pngs))
                 except FrameSizeError as e:  # staged: checked against the page before drawing
                     raise wrong_size(e.size) from None
                 clips.append(clip)
                 if tuple(clip.size) != geo.canvas:  # pass-through: the canvas is the page
                     raise wrong_size(clip.size)
             else:
-                scene, hold, job, page = data
+                scene, hold, job, page, segs = data
                 captions = [(0.0, hold, pngs[caption_job(page)])] if page is not None else []
                 image = pngs[job] if job is not None else fit_image(scene.still, frame)
-                clips.append(image_clip(image, hold, captions, frame, looks[name], page_stage,
-                                        scale=u))
+                clips.append(image_clip(image, hold, captions, frame, looks[name],
+                                        stage_for(segs, pngs), scale=u))
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")

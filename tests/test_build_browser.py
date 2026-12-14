@@ -219,3 +219,42 @@ def test_vertical_output_letterboxes_the_page(tmp_path, base_url, monkeypatch):
     assert frame[640, 4].min() > 200 and frame[640, 715].min() > 200
     caption = frame[bottom + 150:]
     assert (caption.max(axis=2) > 200).any() and (caption.reshape(-1, 3) < 60).all(axis=1).any()
+
+
+def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch):
+    """A recorded scene with ``style.frame.window: browser``: mid-scene the white page fills
+    ``geo.content`` and the dark default background surrounds the window."""
+    from annai.settings import effective_settings
+    from annai.stage import layout
+
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
+    path = tmp_path / "f.yaml"
+    path.write_text(yaml.safe_dump({
+        "site": "demo", "viewport": "640x360",
+        "style": {"frame": {"window": "browser", "title": "Fixture", "theme": "dark"}},
+        "scenes": {"home": {"start": "/index.html", "hold": "1s", "steps": [{"hold": "1s"}]},
+                   "shot": {"still": "shot.png", "hold": "1s"}},
+    }, sort_keys=False))
+    Image.new("RGB", (640, 360), (0, 200, 0)).save(tmp_path / "shot.png")
+    sc = load_scenario(path)
+    record_scene(sc, "home")
+    out = build(sc)
+    geo = layout(effective_settings(sc), sc.viewport, 1)
+    tl = load_timeline(timeline_path(sc, "home"))
+    frame = decode_frame(out, (tl.end - tl.start) / 2)
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path)) / "framed.png"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep)
+    x, y, w, h = geo.content
+    wx, wy, ww, wh = geo.window
+    assert np.median(frame[y + 30:y + h - 10, x + 10:x + w - 10]) > 200  # the white page
+    assert abs(frame[4, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12  # the background
+    assert abs(frame[wy + wh // 2, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12
+    assert frame[wy + 3:wy + geo.bar - 3, wx + ww - 12].mean() < 70  # the dark title bar
+    # one frame PNG per URL text: the page's URL and the still's file name
+    assert len(list((tmp_path / "clips" / "f" / "render").glob("*.png"))) == 2
+    still = decode_frame(out, (tl.end - tl.start) + 0.5)  # the still, mid-hold
+    assert abs(still[y + h // 2, x + w // 2].astype(int) - (0, 200, 0)).max() <= 12
+    assert abs(still[4, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12

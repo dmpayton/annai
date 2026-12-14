@@ -227,3 +227,160 @@ def test_resize_into_waits_for_every_strip_before_raising():
         with pytest.raises(RuntimeError, match="boom"):
             resize_into(img, (0.0, 0.0, 1280.0, 720.0), dst, raw, pool)
         assert len(done) == 8  # all strips ran to the end before the error surfaced
+
+
+# --- the browser-window frame (Task 10) ------------------------------------------------------
+
+import html as _html  # noqa: E402
+
+from annai.settings import FrameLook  # noqa: E402
+from annai.stage import frame_html, url_segments  # noqa: E402
+
+
+def framed(**frame):
+    return resolve({"output": {"size": "1080p"}, "style.frame": frame})
+
+
+def test_layout_browser_window_at_ui_scale_1_5():
+    geo = layout(framed(window="browser"), VP, 1)
+    assert geo.u == 1.5 and geo.canvas == (1920, 1080)
+    assert geo.bar == 60 and geo.radius == 18
+    # padding 48 * 1.5 = 72: room 1776 x (1080 - 144 - 60 = 876); k = 876 / 720
+    assert geo.content == (181, 132, 1558, 876)
+    assert geo.window == (181, 72, 1558, 936)
+    assert not geo.passthrough
+
+
+def test_layout_plain_window_has_no_bar_and_padding_alone_is_staged():
+    geo = layout(framed(window="plain", padding=0, radius=0), VP, 1)
+    assert geo.bar == 0 and geo.radius == 0 and geo.window == geo.content == (0, 0, 1920, 1080)
+    pad = layout(resolve({"style.frame": {"padding": 20}}), VP, 1)
+    assert pad.canvas == VP and pad.window is None and pad.radius == 0
+    assert pad.content == (36, 20, 1208, 680) and not pad.passthrough  # 1240 x 680 room
+    assert layout(DEFAULT_SETTINGS, VP, 1).passthrough
+
+
+def test_layout_padding_without_room_is_an_error():
+    with pytest.raises(ValueError, match="padding"):
+        layout(resolve({"style.frame": {"padding": 400}}), (640, 360), 1)
+
+
+def _scenario(tmp_path, scenes, **frame):
+    import yaml
+
+    from annai.models import load_scenario
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    (tmp_path / "sites" / "demo.yaml").write_text("base_url: https://app.example.com/base/\n")
+    (tmp_path / "shot.png").write_bytes(b"")
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes,
+                                    **({"style": {"frame": frame}} if frame else {})}))
+    return load_scenario(path)
+
+
+def _tl(steps, start=1.0):
+    return Timeline(viewport=VP, start=start, end=9.0, steps=steps, captions=[], cursor=[],
+                    clicks=[], highlights=[])
+
+
+def test_url_segments_follow_go_steps(tmp_path):
+    sc = _scenario(tmp_path, {
+        "a": {"start": "/home", "steps": [{"click": "#x"}, {"go": "/list?q=1"},
+                                          {"go": "http://other.test/p"}]},
+        "b": {"steps": [{"click": "#x"}, {"go": "/late"}]},
+        "c": {"still": "shot.png"}})
+    tl = _tl([(1, 1.2), (2, 2.5), (3, 4.0)])
+    assert url_segments(sc, "a", tl) == [(0.0, "app.example.com/base/home"),
+                                         (1.5, "app.example.com/base/list?q=1"),
+                                         (3.0, "other.test/p")]
+    assert url_segments(sc, "b", _tl([(1, 1.0), (2, 3.25)])) == [
+        (0.0, None), (2.25, "app.example.com/base/late")]
+    assert url_segments(sc, "c", None) == [(0.0, "shot.png")]
+
+
+def test_url_segments_go_at_the_start_replaces_the_first_entry(tmp_path):
+    sc = _scenario(tmp_path, {"a": {"steps": [{"go": "/first"}, {"click": "#x"}]}})
+    assert url_segments(sc, "a", _tl([(1, 0.9), (2, 1.5)])) == [
+        (0.0, "app.example.com/base/first")]
+
+
+def test_url_segments_fixed_text_or_hidden(tmp_path):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    scenes = {"a": {"start": "/home", "steps": [{"go": "/b"}]}}
+    sc = _scenario(tmp_path / "x", scenes, url="taskboard.app")
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "taskboard.app")]
+    sc = _scenario(tmp_path / "y", scenes, url=False)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]
+
+
+def test_frame_html_escapes_and_loads_nothing_external(tmp_path):
+    look = replace_frame(window="browser", title='<b>"T"&</b>', theme="dark")
+    geo = layout(framed(window="browser"), VP, 1)
+    page = frame_html(geo, look.frame, '<script>alert(1)</script>?a=1&b=2')
+    assert "<b>" not in page and "<script>" not in page
+    assert _html.escape('<b>"T"&</b>') in page or "&lt;b&gt;" in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;?a=1&amp;b=2" in page
+    for bad in ("http:", "https:", "url(//", "@import"):
+        assert bad not in page
+    assert "{{" not in page
+    # geometry in CSS px (canvas px / u)
+    assert "width: 1280px" in page.replace("1280.0000px", "1280px")
+    # an image background is inlined
+    from PIL import Image
+    Image.new("RGB", (4, 4), (10, 20, 30)).save(tmp_path / "bg.png")
+    look2 = replace_frame(window="browser", background=tmp_path / "bg.png")
+    page2 = frame_html(geo, look2.frame, None)
+    assert "data:image/png;base64," in page2 and str(tmp_path) not in page2
+
+
+def test_frame_html_sanitizes_values_set_in_code():
+    geo = layout(framed(window="browser"), VP, 1)
+    look = FrameLook(window="browser", background="red;}</style><script>x()</script>",
+                     theme="dark")
+    page = frame_html(geo, look, None)
+    assert "<script>" not in page and "x()" not in page
+
+
+def test_frame_html_url_false_hides_the_field():
+    geo = layout(framed(window="browser"), VP, 1)
+    assert 'id="url"' in frame_html(geo, FrameLook(window="browser"), None)
+    assert 'id="url"' not in frame_html(geo, FrameLook(window="browser", url=False), None)
+
+
+def replace_frame(**frame):
+    from dataclasses import replace
+    return replace(DEFAULT_SETTINGS, frame=FrameLook(**frame))
+
+
+def test_stage_frame_puts_the_page_in_the_window_and_rounds_its_corners():
+    geo = layout(framed(window="browser", radius=20), VP, 1)
+    x, y, w, h = geo.content
+    r = geo.radius
+    assert r == 30
+    bg = black(geo)
+    bg[...] = (0, 0, 200)
+    wx, wy, ww, wh = geo.window
+    bg[wy:wy + geo.bar, wx:wx + ww] = (50, 50, 50)  # the title bar
+    # (the PNG paints the content rect black inside the rounded window only: its corners
+    # outside the radius show the background, as here)
+    out = Stage(geo, [(0.0, bg)], OverlayPlan()).frame(red_page(), 0.0)
+    assert tuple(out[y + h // 2, x + w // 2]) == (255, 0, 0)  # the page inside the window
+    assert tuple(out[y + 1, x + 1]) == (255, 0, 0)  # top corners: under the bar, square
+    assert tuple(out[y + h - 1, x]) == (0, 0, 200)  # bottom corners: the background
+    assert tuple(out[y + h - 1, x + w - 1]) == (0, 0, 200)
+    assert tuple(out[y + h - 1, x + w // 2]) == (255, 0, 0)  # the bottom edge between them
+    assert tuple(out[y + h - r, x + r]) == (255, 0, 0)
+    assert tuple(out[wy + 5, wx + ww // 2]) == (50, 50, 50)  # the bar
+    assert tuple(out[5, 5]) == (0, 0, 200)
+
+
+def test_stage_plain_window_rounds_all_four_corners():
+    geo = layout(framed(window="plain"), VP, 1)
+    x, y, w, h = geo.content
+    bg = black(geo)
+    bg[...] = (0, 200, 0)
+    out = Stage(geo, [(0.0, bg)], OverlayPlan()).frame(red_page(), 0.0)
+    for cy, cx in ((y, x), (y, x + w - 1), (y + h - 1, x), (y + h - 1, x + w - 1)):
+        assert tuple(out[cy, cx]) == (0, 200, 0)
+    assert tuple(out[y + h // 2, x]) == (255, 0, 0)

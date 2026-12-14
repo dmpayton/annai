@@ -552,3 +552,55 @@ def test_render_at_scale_two_is_twice_the_pixels(tmp_path, chromium):
     w, h = read_png(out[one]).size
     assert read_png(out[two]).size == (2 * w, 2 * h)
     assert read_png(out[card]).size == (2 * VIEWPORT[0], 2 * VIEWPORT[1])
+
+
+@pytest.mark.browser
+def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
+    """The window frame at 1920x1080 (u = 1.5): dots, title and URL in the bar, the content
+    rect black, the shadow darkening the background under the window."""
+    import numpy as np
+
+    from annai.settings import resolve
+    from annai.stage import frame_html, layout
+
+    grad = np.zeros((90, 160, 3), np.uint8)
+    grad[..., 0] = np.linspace(20, 230, 160)[None, :]
+    grad[..., 2] = np.linspace(230, 60, 90)[:, None]
+    Image.fromarray(grad).save(tmp_path / "grad.png")
+    keep = Path(os.environ.get("ANNAI_FRAME_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    variants = {
+        "dark": {"window": "browser", "theme": "dark", "title": "Taskboard"},
+        "light": {"window": "browser", "theme": "light", "title": "Taskboard"},
+        "gradient": {"window": "browser", "theme": "light", "title": "Taskboard",
+                     "background": tmp_path / "grad.png"},
+    }
+    out = {}
+    for name, frame in variants.items():
+        look = resolve({"output": {"size": "1080p"}, "style.frame": frame})
+        geo = layout(look, VIEWPORT, 1)
+        job = RenderJob(html=frame_html(geo, look.frame, "taskboard.app/boards/42"), file=None,
+                        viewport=(1280, 720), element=None, transparent=False, scale=geo.u)
+        png = render_all([job], tmp_path / "cache", chromium)[job]
+        (keep / f"frame-{name}.png").write_bytes(png.read_bytes())
+        out[name] = np.asarray(read_png(png))[..., :3].astype(int)
+    assert out["dark"].shape == (1080, 1920, 3)
+    a = out["dark"]
+    x, y, w, h = geo.content
+    wx, wy, ww, wh = geo.window
+    r = geo.radius  # the bottom corners are rounded: the background shows there
+    assert a[y + 1:y + h - r, x + 1:x + w - 1].max() <= 8  # the content rect is black
+    assert a[y + h - r:y + h - 1, x + r:x + w - r].max() <= 8
+    assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the default background
+    below = a[wy + wh + 30, wx + ww // 2]
+    assert below.sum() < a[10, 10].sum() - 15  # the shadow darkens the background
+    bar = a[wy:wy + geo.bar, wx:wx + ww]
+    assert ((bar[..., 0] > 200) & (bar[..., 1] < 140) & (bar[..., 2] < 140))[:, :150].any()  # red dot
+    light = bar.min(axis=2) > 150  # dark theme: light text
+    assert light[:, 110:400].sum() > 30, "no title text"
+    assert light[:, ww // 2 - 250:ww // 2 + 250].sum() > 60, "no URL text"
+    b = out["light"]
+    assert b[wy + 5, wx + ww // 2].min() > 180  # light bar
+    assert (b[wy:wy + geo.bar, wx:wx + ww].max(axis=2) < 110).sum() > 60  # dark text on it
+    g = out["gradient"]
+    assert g[5, 1900, 0] > g[5, 20, 0] + 100 and g[5, 20, 2] > g[1075, 20, 2] + 60  # the image

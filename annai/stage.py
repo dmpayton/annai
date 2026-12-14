@@ -5,20 +5,24 @@ The canvas is ``output.size`` / ``output.aspect`` (spec 5.2), else the recording
 ``Stage`` draws a frame of it in numpy and Pillow (spec 8.2): no MoviePy compositing."""
 
 import bisect
+import html
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
 
-from annai.settings import SIZE_PRESETS, OutputLook, Settings
+from annai.models import is_safe_color
+from annai.settings import SIZE_PRESETS, FrameLook, OutputLook, Settings, effective_settings
 
 if TYPE_CHECKING:
     from moviepy import VideoClip, VideoFileClip
 
-    from annai.models import Scene
+    from annai.models import Scenario, Scene
     from annai.overlay import OverlayPlan
     from annai.timeline import Timeline
 
@@ -65,16 +69,32 @@ class Geometry:
     passthrough: bool
 
 
+BAR = 40  # CSS px, the browser window's title bar
+
+
 def layout(settings: Settings, viewport: tuple[int, int], scale: int) -> Geometry:
-    """Contain the page in the canvas (no window and no padding yet), centred."""
+    """Contain the page in the canvas inside the frame's padding and title bar, centred
+    (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
+    the padding leaves no room for the page."""
     width, height = canvas_size(settings.output, viewport, scale)
     page = (viewport[0] * scale, viewport[1] * scale)
-    k = min(width / page[0], height / page[1])
+    u = min(width, height) / min(viewport)
+    frame = settings.frame
+    windowed = frame.window != "none"
+    bar = round(BAR * u) if frame.window == "browser" else 0
+    pad = round(frame.padding * u)
+    room = (width - 2 * pad, height - 2 * pad - bar)
+    if room[0] < 2 or room[1] < 2:
+        raise ValueError(f"style.frame.padding {frame.padding} leaves no room for the page on "
+                         f"the {width}x{height} canvas")
+    k = min(room[0] / page[0], room[1] / page[1])
     cw, ch = _even(page[0] * k), _even(page[1] * k)
+    wx, wy = (width - cw) // 2, (height - ch - bar) // 2
     return Geometry(
-        canvas=(width, height), page=page, u=min(width, height) / min(viewport),
-        content=((width - cw) // 2, (height - ch) // 2, cw, ch),
-        window=None, bar=0, radius=0, passthrough=(width, height) == page)
+        canvas=(width, height), page=page, u=u, content=(wx, wy + bar, cw, ch),
+        window=(wx, wy, cw, ch + bar) if windowed else None, bar=bar,
+        radius=round(frame.radius * u) if windowed else 0,
+        passthrough=(width, height) == page and not windowed and pad == 0)
 
 
 def full_canvas(geo: Geometry) -> Geometry:
@@ -91,6 +111,79 @@ def upscale_warning(geo: Geometry, scale: int) -> str | None:
     text = (f"output {geo.canvas[0]}x{geo.canvas[1]} upscales the {geo.page[0]}x{geo.page[1]} "
             f"recording")
     return text + "; set output.scale: 2" if scale == 1 else text
+
+
+# --- the window frame (spec 6.2, 6.4) -------------------------------------------------------
+
+_THEMES = {"light": ("#e9e9ee", "#2e2e36"), "dark": ("#24242b", "#d6d6de")}
+_SHADOW = "0 24px 64px rgba(0,0,0,.45)"
+_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+
+def _css_px(v: float) -> str:
+    return f"{v:.4f}".rstrip("0").rstrip(".") + "px"
+
+
+def frame_html(geo: Geometry, look: FrameLook, url_text: str | None) -> str:
+    """The frame page for one URL text: the background over the whole canvas, the window at
+    ``geo.window`` with its title bar, and the content rect painted black (the page is pasted
+    there). Rendered at the canvas CSS size with device scale ``geo.u``, so every position is
+    a canvas px divided by ``u``. Loads nothing by URL: system fonts, the image inlined."""
+    from annai.render import _fill, data_uri  # render imports cache, which imports this module
+    u = geo.u
+    background = look.background
+    if isinstance(background, Path):
+        background = f'url("{data_uri(background)}") center/cover no-repeat'
+    elif not is_safe_color(background):  # a FrameLook built in code: never into the CSS
+        background = "#000"
+    else:
+        background = background.strip()
+    wx, wy, ww, wh = geo.window or (0, 0, 0, 0)
+    theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
+    url = ("" if look.url is False
+           else f'<div id="url">{html.escape(url_text or "")}</div>')
+    return _fill("frame.html", {
+        "width": _css_px(geo.canvas[0] / u), "height": _css_px(geo.canvas[1] / u),
+        "background": background,
+        "window_x": _css_px(wx / u), "window_y": _css_px(wy / u),
+        "window_w": _css_px(ww / u), "window_h": _css_px(wh / u),
+        "bar": _css_px(geo.bar / u), "radius": _css_px(geo.radius / u),
+        "shadow": _SHADOW if look.shadow and geo.window is not None else "none",
+        "theme_bg": theme_bg, "theme_fg": theme_fg,
+        "title": html.escape(look.title or ""), "url": url,
+    })
+
+
+def _shown_url(base_url: str, path: str) -> str:
+    """The URL as the browser went to it (``recorder.url``), without the scheme."""
+    path = str(path)
+    full = path if _SCHEME.match(path) else base_url.rstrip("/") + "/" + path.lstrip("/")
+    return _SCHEME.sub("", full, count=1)
+
+
+def url_segments(sc: "Scenario", scene: str, tl: "Timeline | None") -> list[tuple[float, str | None]]:
+    """The URL text of a scene over time, ``(start, text)`` relative to the cut: the start
+    page, then each ``go`` step from its logged time (spec 6.4). Navigations caused by clicks
+    are not seen. A still shows its file name; ``url: false`` None; a string that string."""
+    url = effective_settings(sc).frame.url  # video-wide
+    if url is False:
+        return [(0.0, None)]
+    if isinstance(url, str):
+        return [(0.0, url)]
+    s = sc.scenes[scene]
+    if tl is None:
+        return [(0.0, s.still.name if s.still is not None else None)]
+    base = sc.site.base_url
+    out: list[tuple[float, str | None]] = [(0.0, _shown_url(base, s.start) if s.start else None)]
+    for index, t in sorted(tl.steps, key=lambda e: e[1]):
+        if not 1 <= index <= len(s.steps) or s.steps[index - 1].verb != "go":
+            continue
+        at, text = max(0.0, round(t - tl.start, 3)), _shown_url(base, s.steps[index - 1].arg)
+        if at <= out[-1][0]:
+            out[-1] = (out[-1][0], text)
+        else:
+            out.append((at, text))
+    return out
 
 
 # --- the staged frame path (spec 8.2) ------------------------------------------------------
@@ -171,6 +264,27 @@ class Stage:
         self._content = self._canvas[y:y + h, x:x + w]
         self._resize = (w, h) != (pw, ph)
         self._covered = (x, y, w, h) == (0, 0, cw, ch)  # no background shows
+        self._corners = self._corner_patches(geo)
+
+    @staticmethod
+    def _corner_patches(geo: Geometry) -> list[tuple[slice, slice, slice, slice, np.ndarray,
+                                                     np.ndarray]]:
+        """The window's rounded corners on the content rect: per corner, its slices in the
+        content and in the canvas and the mask's alpha (and 255 - alpha) there, ``uint16``.
+        Bottom corners always; top ones too without a title bar (``plain``)."""
+        x, y, w, h = geo.content
+        r = min(geo.radius, w // 2, h // 2)
+        if geo.window is None or r <= 0:
+            return []
+        from annai.spotlight import box_mask
+        mask = np.asarray(box_mask(w, h, r))
+        spots = [(h - r, 0), (h - r, w - r)] + ([(0, 0), (0, w - r)] if geo.bar == 0 else [])
+        out = []
+        for cy, cx in spots:
+            a = mask[cy:cy + r, cx:cx + r, None].astype(np.uint16)
+            out.append((slice(cy, cy + r), slice(cx, cx + r),
+                        slice(y + cy, y + cy + r), slice(x + cx, x + cx + r), a, 255 - a))
+        return out
 
     def frame(self, src: np.ndarray, t: float) -> np.ndarray:
         plan, page, blend = self.plan, self._page, self._blend
@@ -181,16 +295,18 @@ class Stage:
             self._apply_spotlight(src, spot[0], plan.dim, spot[1], plan.spot_radius, out_buf=page)
         for b in plan.page_blits(t):
             blend(page, b)
+        background = self._backgrounds[max(0, bisect.bisect_right(self._starts, t) - 1)]
         if not self._covered:
-            i = max(0, bisect.bisect_right(self._starts, t) - 1)
-            np.copyto(self._canvas, self._backgrounds[i])
+            np.copyto(self._canvas, background)
         if self._resize:
             pw, ph = self.geo.page
             resize_into(Image.fromarray(page), (0.0, 0.0, float(pw), float(ph)), self._content,
                         self._raw_bytes)
         else:
             self._content[...] = page
-        # 7. the window's rounded corners (Task 10)
+        for ry, rx, by, bx, a, rest in self._corners:  # 7. the window's rounded corners
+            d = self._content[ry, rx]
+            d[...] = (d * a + background[by, bx] * rest + 127) // 255
         for b in plan.caption_blits(t):
             blend(self._canvas, b)
         return self._canvas

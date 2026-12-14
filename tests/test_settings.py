@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    CaptionLook, CursorLook, DEFAULT_SETTINGS, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, CursorLook, DEFAULT_SETTINGS, FrameLook, HighlightLook, OutputLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -305,7 +305,10 @@ DEFAULTS_YAML: dict = {
                          "ripple_color": "#e8590c"},
               # highlight.color likewise: the accent written out
               "highlight": {"color": "#e8590c", "padding": 6, "ring": True, "spotlight": False,
-                            "dim": 0.55}},
+                            "dim": 0.55},
+              # the contextual defaults without a window
+              "frame": {"window": "none", "title": None, "url": True, "theme": "light",
+                        "padding": 0, "radius": 12, "shadow": True, "background": "#000"}},
     "timing": {
         "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
         "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
@@ -330,6 +333,9 @@ SAMPLES: dict = {
     "style.highlight.color": "#f43f5e", "style.highlight.padding": 10,
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
     "output.scale": 2, "output.size": "1440p", "output.aspect": "9:16",
+    "style.frame.window": "browser", "style.frame.title": "Taskboard",
+    "style.frame.url": False, "style.frame.theme": "dark", "style.frame.padding": 64,
+    "style.frame.radius": 20, "style.frame.shadow": False, "style.frame.background": "#334155",
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -432,6 +438,7 @@ class _Settings:
     cursor: CursorLook = CursorLook()
     highlight: HighlightLook = HighlightLook()
     output: OutputLook = OutputLook()
+    frame: FrameLook = FrameLook()
 
 
 # --- style.caption ---------------------------------------------------------------------------
@@ -689,3 +696,87 @@ def test_output_canvas_keys_are_not_hashed_by_value(tmp_path):
 def test_output_scale_rejects_other_values(tmp_path, bad):
     with pytest.raises(ScenarioError, match=r"output: key 'scale': must be one of 1, 2, got "):
         load_scenario(write(tmp_path, output={"scale": bad}))
+
+
+# --- style.frame ---------------------------------------------------------------------------
+
+def test_frame_defaults_depend_on_the_window():
+    assert DEFAULT_SETTINGS.frame == FrameLook()
+    assert FrameLook() == FrameLook(window="none", title=None, url=True, theme="light", padding=0,
+                                    radius=12, shadow=True, background="#000")
+    framed = resolve({"style.frame": {"window": "browser"}}).frame
+    assert (framed.padding, framed.background) == (48, "#1e293b")
+    plain = resolve({"style.frame": {"window": "plain", "padding": 10, "background": "red"}}).frame
+    assert (plain.padding, plain.background) == (10, "red")
+
+
+def test_frame_explicit_contextual_defaults_hash_as_implicit(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    implicit = load_scenario(write(tmp_path / "a", style={"frame": {"window": "browser"}}))
+    explicit = load_scenario(write(tmp_path / "b", style={"frame": {
+        "window": "browser", "padding": 48, "background": "#1e293b", "radius": 12,
+        "url": True, "theme": "light", "shadow": True}}))
+    for name in ("a",):
+        assert compose_fingerprint(implicit, name) == compose_fingerprint(explicit, name)
+        assert record_fingerprint(implicit, name) == record_fingerprint(explicit, name)
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"window": "tabs"}, "style: key 'frame.window': must be one of none, browser, plain"),
+    ({"theme": "blue"}, "style: key 'frame.theme': must be one of light, dark"),
+    ({"padding": 401}, "style: key 'frame.padding': must be a whole number from 0 to 400"),
+    ({"radius": 41}, "style: key 'frame.radius': must be a whole number from 0 to 40"),
+    ({"shadow": "yes"}, "style: key 'frame.shadow': must be true or false"),
+    ({"url": [1]}, "style: key 'frame.url': must be true, false or a string"),
+    ({"title": {"a": 1}}, "style: key 'frame.title': must be a string"),
+    ({"background": "nope.png"}, "style: key 'frame.background': not a colour, and file not found"),
+])
+def test_parse_frame_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks({"frame": raw}, BASE, "style", ["style.frame"])
+    assert str(info.value).startswith(match)
+
+
+def test_frame_url_text_and_booleans():
+    tree = parse_blocks({"frame": {"url": "app.example.com"}}, BASE, "style", ["style.frame"])
+    assert resolve(tree).frame.url == "app.example.com"
+    tree = parse_blocks({"frame": {"url": False}}, BASE, "style", ["style.frame"])
+    assert resolve(tree).frame.url is False
+
+
+def test_frame_is_not_a_scene_style_block(tmp_path):
+    with pytest.raises(ScenarioError, match="frame"):
+        load_scenario(write(tmp_path, scenes={"a": {"steps": [{"go": "/a"}],
+                                                    "style": {"frame": {"window": "browser"}}}}))
+
+
+def test_frame_background_image_bytes_are_a_compose_input(tmp_path):
+    (tmp_path / "bg.png").write_bytes(b"one")
+    sc = load_scenario(write(tmp_path, style={"frame": {"window": "browser",
+                                                        "background": "bg.png"}}))
+    inputs, files = fingerprint_inputs(sc, "a", "compose")
+    assert inputs["style.frame.background"] == tmp_path / "bg.png"
+    assert files == [tmp_path / "bg.png"]
+    before = compose_fingerprint(sc, "a")
+    record = record_fingerprint(sc, "a")
+    (tmp_path / "bg.png").write_bytes(b"two")
+    assert compose_fingerprint(sc, "a") != before
+    assert record_fingerprint(sc, "a") == record
+
+
+def test_frame_asset_bytes_enter_the_compose_fingerprint_only_with_a_window(tmp_path, monkeypatch):
+    from annai import cache
+    assets = tmp_path / "assets"
+    shutil.copytree(cache._ASSETS, assets)
+    monkeypatch.setattr(cache, "_ASSETS", assets)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    plain = load_scenario(write(tmp_path / "a", style={"frame": {"padding": 20}}))
+    framed = load_scenario(write(tmp_path / "b", style={"frame": {"window": "browser"}}))
+    names = ["a"]
+    before = {n: (compose_fingerprint(plain, n), compose_fingerprint(framed, n)) for n in names}
+    (assets / "frame.html").write_text((assets / "frame.html").read_text() + "<!-- changed -->")
+    for n in names:
+        assert compose_fingerprint(plain, n) == before[n][0]  # no window: the template is not used
+        assert compose_fingerprint(framed, n) != before[n][1]

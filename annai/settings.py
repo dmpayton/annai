@@ -142,6 +142,17 @@ def color_or_image() -> Parser:
     return parse
 
 
+def bool_or_text() -> Parser:
+    """``true``, ``false`` or a string (numbers are taken as their text)."""
+    def parse(value: Any, dotted: str, base: Path) -> bool | str:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (str, int, float)):
+            return str(value)
+        raise _fail(dotted, "must be true, false or a string")
+    return parse
+
+
 def existing_file() -> Parser:
     def parse(value: Any, dotted: str, base: Path) -> Path:
         return _existing(value, base, dotted)
@@ -288,7 +299,18 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "dim": Key(number(0.1, 0.9), 0.55, "compose"),
     },
     "style.zoom": {},
-    "style.frame": {},
+    # Site and scenario only (not a scene block). padding and background default by window
+    # (resolve): 48 and #1e293b with a window, 0 and #000 without.
+    "style.frame": {
+        "window": Key(choice("none", "browser", "plain"), "none", "compose"),
+        "title": Key(text(), None, "compose"),
+        "url": Key(bool_or_text(), True, "compose"),
+        "theme": Key(choice("light", "dark"), "light", "compose"),
+        "padding": Key(number(0, 400, integer=True), None, "compose"),
+        "radius": Key(number(0, 40, integer=True), 12, "compose"),
+        "shadow": Key(boolean(), True, "compose"),
+        "background": Key(color_or_image(), None, "compose", is_file=True),
+    },
 }
 TOP_BLOCKS = tuple(b for b in SCHEMA if "." not in b)  # timing, output, audio
 STYLE_BLOCKS = tuple(b.split(".", 1)[1] for b in SCHEMA if b.startswith("style."))
@@ -418,19 +440,39 @@ class OutputLook:
 
 
 @dataclass(frozen=True)
+class FrameLook:
+    """``style.frame``, video-wide. ``url``: True shows the scene's page URL, False hides the
+    field, a string is shown as is. ``padding`` (CSS px) and ``background`` (a safe colour or
+    an image path) are resolved: their defaults depend on ``window`` (see ``resolve``)."""
+    window: str = "none"
+    title: str | None = None
+    url: bool | str = True
+    theme: str = "light"
+    padding: int = 0
+    radius: int = 12
+    shadow: bool = True
+    background: str | Path = "#000"
+
+
+WINDOW_PADDING = 48  # px around a window when padding is not set
+WINDOW_BACKGROUND = "#1e293b"  # behind a window when background is not set
+
+
+@dataclass(frozen=True)
 class Settings:
     timing: Timing = Timing()
     caption: CaptionLook = CaptionLook()
     cursor: CursorLook = CursorLook()
     highlight: HighlightLook = HighlightLook()
     output: OutputLook = OutputLook()
+    frame: FrameLook = FrameLook()
 
 
 # Block -> the dataclass its keys resolve into; the Settings field is the block's last name
 # segment (``style.cursor`` -> ``Settings.cursor``). Blocks without keys yet are absent.
 SECTIONS: dict[str, type] = {"timing": Timing, "style.caption": CaptionLook,
                              "style.cursor": CursorLook, "style.highlight": HighlightLook,
-                             "output": OutputLook}
+                             "output": OutputLook, "style.frame": FrameLook}
 assert all(block in SECTIONS for block, keys in SCHEMA.items() if keys), \
     "every SCHEMA block with keys needs a SECTIONS entry"
 
@@ -450,6 +492,13 @@ def resolve(tree: Tree) -> Settings:
         given = tree.get(block, {})
         values = {k: given.get(k, key.default) for k, key in SCHEMA[block].items()}
         sections[block.rsplit(".", 1)[-1]] = cls(**values)
+    frame = sections["frame"]
+    window = frame.window != "none"
+    sections["frame"] = replace(
+        frame,
+        padding=frame.padding if frame.padding is not None else (WINDOW_PADDING if window else 0),
+        background=(frame.background if frame.background is not None
+                    else WINDOW_BACKGROUND if window else "#000"))
     settings = Settings(**sections)
     t = settings.timing
     if t.glide_max < t.glide_min:

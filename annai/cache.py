@@ -27,6 +27,7 @@ _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
+FRAME_ASSET = "frame.html"  # hashed only when a scenario draws a window
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
@@ -193,8 +194,11 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     parts.append(_json(list(COMPOSE_ASSETS)))
     files = [*files, *assets]
     _settings_inputs(sc, scene, "compose", parts, files)
+    look = effective_settings(sc, scene)
+    if look.frame.window != "none":  # the window template draws every scene's chrome
+        files.append(_ASSETS / FRAME_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
-    out = effective_settings(sc, scene).output
+    out = look.output
     canvas = canvas_size(out, sc.viewport, out.scale)
     if canvas != (sc.viewport[0] * out.scale, sc.viewport[1] * out.scale):
         parts.append(_json(["canvas", f"{canvas[0]}x{canvas[1]}"]))

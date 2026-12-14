@@ -145,15 +145,17 @@ def test_spotlight_gate():
     assert ms <= 8.0, f"spotlight median {ms:.2f} ms per 2560x1440 frame"
 
 
-def test_stage_frame_gate():
+@pytest.mark.parametrize("frame", [{}, {"window": "browser"}, {"window": "plain"}])
+def test_stage_frame_gate(frame):
     """A 2560x1440 page into a 1920x1080 canvas with the spotlight, three sprites (ring, ripple,
-    cursor) and a caption: the staged per-frame cost."""
+    cursor) and a caption, with and without a window (its rounded corners blended): the staged
+    per-frame cost."""
     from annai.compose import scaled
     from annai.settings import resolve
     from annai.stage import Stage, layout, scene_plan
 
     look = resolve({"output": {"scale": 2, "size": "1080p"},
-                    "style.highlight": {"spotlight": True}})
+                    "style.highlight": {"spotlight": True}, "style.frame": frame})
     geo = layout(look, (1280, 720), 2)
     assert geo.page == (2560, 1440) and geo.canvas == (1920, 1080) and not geo.passthrough
     tl = Timeline(viewport=(1280, 720), start=0.0, end=4.0, steps=[], captions=[], scale=2,
@@ -165,6 +167,7 @@ def test_stage_frame_gate():
     plan, rects = scene_plan(tl, None, [(0.0, 4.0, caption)], look, (37, 99, 235), geo)
     t = 1.05
     assert len(plan.page_blits(t)) == 3 and plan.spot(t) and plan.caption_blits(t)
+    assert (geo.radius > 0) == bool(frame)
     stage = Stage(geo, [(0.0, np.zeros((1080, 1920, 3), np.uint8))], plan, rects)
     rng = np.random.default_rng(0)
     page = rng.integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
