@@ -10,6 +10,7 @@ from annai.sprites import (
     RING_PAD,
     ripple_sprites,
     parse_color,
+    ring_margin,
     ring_sprite,
     cursor_hotspot,
     cursor_sprite,
@@ -157,3 +158,35 @@ def test_ripple_scale():
     assert max(ring) - c >= 2 * 27 - 2
     # the ring is twice as wide
     assert sum(1 for x in range(c, len(row)) if row[x, 3] > 30) >= 5
+
+
+RING_SHA256 = "57a0e3179f3c2ef16e31e46307eb91aca4f7d316f2964eb584cc54ffe82d3599"
+
+
+def test_default_ring_sprite_is_byte_identical_to_before():
+    arr = ring_sprite(100, 40, (255, 0, 0))
+    assert hashlib.sha256(arr.tobytes()).hexdigest() == RING_SHA256
+    assert np.array_equal(ring_sprite(100, 40, (255, 0, 0), RING_PAD, 1.0), arr)
+    assert ring_margin() == RING_MARGIN == 22
+
+
+def test_ring_padding_grows_the_sprite():
+    zero, wide = ring_sprite(100, 40, (255, 0, 0), 0), ring_sprite(100, 40, (255, 0, 0), 12)
+    assert wide.shape[0] - zero.shape[0] == 24 and wide.shape[1] - zero.shape[1] == 24  # 12 per side
+    m = ring_margin(12)
+    assert m == 12 + RING_MARGIN - RING_PAD and wide.shape == (40 + 2 * m, 100 + 2 * m, 4)
+    cy = wide.shape[0] // 2
+    px = wide[cy, m - 12 + 1]  # the border, 12 px out from the element
+    assert px[3] > 200 and px[0] > 200 and px[1] < 80
+    assert wide[cy, m - 1, 3] == 0  # inside the padding: transparent
+    assert not wide.flags.writeable
+
+
+def test_ring_scale_multiplies_every_length():
+    m = ring_margin(6, 2.0)
+    assert m == 2 * RING_MARGIN
+    arr = ring_sprite(100, 40, (255, 0, 0), 6, 2.0)
+    assert arr.shape == (40 + 2 * m, 100 + 2 * m, 4)
+    cy = arr.shape[0] // 2
+    border = [x for x in range(m) if arr[cy, x, 3] > 200 and arr[cy, x, 0] > 200 and arr[cy, x, 1] < 80]
+    assert len(border) >= 2 * sprites.RING_BORDER - 1  # twice as thick

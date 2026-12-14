@@ -11,7 +11,14 @@ RING_RADIUS = 10
 RING_BORDER = 4
 RING_HALO = 4
 RING_GLOW = 12
-RING_MARGIN = RING_PAD + RING_HALO + RING_GLOW
+
+
+def ring_margin(pad: int = RING_PAD, scale: float = 1.0) -> int:
+    """The ring sprite's margin around the element: padding, halo and glow, times ``scale``."""
+    return round(pad * scale) + round(RING_HALO * scale) + round(RING_GLOW * scale)
+
+
+RING_MARGIN = ring_margin()
 RIPPLE_FRAMES = 4
 RIPPLE_R0, RIPPLE_R1 = 8, 28
 RIPPLE_A0, RIPPLE_A1 = 0.9, 0.2
@@ -158,27 +165,34 @@ def _rrect_layer(size, box, radius, width, rgba):
 
 
 @cache
-def ring_sprite(w: int, h: int, accent: tuple[int, int, int]) -> np.ndarray:
+def ring_sprite(w: int, h: int, accent: tuple[int, int, int], pad: int = RING_PAD,
+                scale: float = 1.0) -> np.ndarray:
+    """The ring around a ``w``x``h`` element, ``pad`` px out from it; every length (padding,
+    radius, border, halo, glow) is multiplied by ``scale``. The element's top-left sits at
+    (``ring_margin(pad, scale)``, same) in the sprite."""
     k = _SS
-    size = (w + 2 * RING_MARGIN, h + 2 * RING_MARGIN)
+    margin = ring_margin(pad, scale)
+    p = round(pad * scale)
+    r = round(RING_RADIUS * scale)
+    hl = round(RING_HALO * scale)
+    border_w = max(1, round(RING_BORDER * scale))
+    size = (w + 2 * margin, h + 2 * margin)
     big = (size[0] * k, size[1] * k)
-    x0 = y0 = RING_MARGIN - RING_PAD
-    x1, y1 = x0 + w + 2 * RING_PAD, y0 + h + 2 * RING_PAD  # exclusive edges
-    r = RING_RADIUS
-    hl = RING_HALO
+    x0 = y0 = margin - p
+    x1, y1 = x0 + w + 2 * p, y0 + h + 2 * p  # exclusive edges
 
     def box(grow):
         return ((x0 - grow) * k, (y0 - grow) * k, (x1 + grow) * k - 1, (y1 + grow) * k - 1)
 
     glow = _rrect_layer(
-        big, box(hl), (r + hl) * k, (RING_BORDER + hl) * k, (*accent, 140)
-    ).filter(ImageFilter.GaussianBlur(RING_GLOW / 2.5 * k))
+        big, box(hl), (r + hl) * k, (border_w + hl) * k, (*accent, 140)
+    ).filter(ImageFilter.GaussianBlur(RING_GLOW * scale / 2.5 * k))
     halo = _rrect_layer(big, box(hl), (r + hl) * k, hl * k, (255, 255, 255, int(255 * 0.55)))
-    border = _rrect_layer(big, box(0), r * k, RING_BORDER * k, (*accent, 255))
+    border = _rrect_layer(big, box(0), r * k, border_w * k, (*accent, 255))
     img = Image.alpha_composite(Image.alpha_composite(glow, halo), border)
     arr = np.asarray(img.resize(size, Image.LANCZOS), dtype=np.uint8).copy()
     # Keep the interior fully transparent (glow bleeds inward otherwise).
-    arr[y0 + RING_BORDER : y1 - RING_BORDER, x0 + RING_BORDER : x1 - RING_BORDER, 3] = 0
+    arr[y0 + border_w : y1 - border_w, x0 + border_w : x1 - border_w, 3] = 0
     return _ro(arr)
 
 

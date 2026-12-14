@@ -123,3 +123,22 @@ def test_default_build_gate(tmp_path):
     times = time_builds(perf_fixture(tmp_path))
     best = min(times)
     assert best <= 1.2 * BASELINE_SECONDS, f"best {best:.2f}s of {times}, baseline {BASELINE_SECONDS}s"
+
+
+def median_ms(fn, runs: int = 50) -> float:
+    fn()  # warm the caches (LUT, mask)
+    times = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        fn()
+        times.append(time.perf_counter() - start)
+    return sorted(times)[runs // 2] * 1000
+
+
+def test_spotlight_gate():
+    from annai.spotlight import apply_spotlight
+    rng = np.random.default_rng(0)
+    frame = rng.integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
+    buf = np.empty_like(frame)
+    ms = median_ms(lambda: apply_spotlight(frame, (900, 500, 700, 300), 0.55, 16, 20, out_buf=buf))
+    assert ms <= 8.0, f"spotlight median {ms:.2f} ms per 2560x1440 frame"

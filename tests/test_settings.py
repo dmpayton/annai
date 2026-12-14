@@ -9,7 +9,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint
 from annai.models import ScenarioError, load_scenario
 from annai.settings import (
-    CaptionLook, CursorLook, DEFAULT_SETTINGS, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
+    CaptionLook, CursorLook, DEFAULT_SETTINGS, HighlightLook, SCENE_STYLE_BLOCKS, SCHEMA, Settings, Timing, argv, boolean, choice, color,
     color_or_image, duration, effective_settings, effective_tree, existing_file, fingerprint_inputs,
     int_choice, items, length_px_or_percent, merge, number, parse_blocks, resolve, text,
 )
@@ -302,7 +302,10 @@ DEFAULTS_YAML: dict = {
                           "background": "rgba(20,16,24,.86)", "max_width": None, "margin": 22},
               # ripple_color is written as the accent (the fixture's), which is the default
               "cursor": {"style": "arrow", "size": 1.0, "ripple": True,
-                         "ripple_color": "#e8590c"}},
+                         "ripple_color": "#e8590c"},
+              # highlight.color likewise: the accent written out
+              "highlight": {"color": "#e8590c", "padding": 6, "ring": True, "spotlight": False,
+                            "dim": 0.55}},
     "timing": {
         "glide_speed": 1600, "glide_min": "0.2s", "glide_max": "700ms", "click_pause": "0.4s",
         "scroll_pause": "1.2s", "settle": "0.5s", "drag_pause": "0.2s", "step_hold": 0,
@@ -323,6 +326,8 @@ SAMPLES: dict = {
     "style.caption.margin": 40,
     "style.cursor.style": "hand", "style.cursor.size": 1.5, "style.cursor.ripple": False,
     "style.cursor.ripple_color": "#f59e0b",
+    "style.highlight.color": "#f43f5e", "style.highlight.padding": 10,
+    "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
 }
 
 # "block.key" -> why it does not move exactly its own side's fingerprint.
@@ -422,6 +427,7 @@ class _Settings:
     audio: _Audio = _Audio()
     caption: CaptionLook = CaptionLook()
     cursor: CursorLook = CursorLook()
+    highlight: HighlightLook = HighlightLook()
 
 
 # --- style.caption ---------------------------------------------------------------------------
@@ -566,3 +572,51 @@ def test_ripple_color_equal_to_the_accent_is_the_default(tmp_path):
     assert effective_settings(sc).cursor.ripple_color is None
     sc = load_scenario(write(tmp_path, style={"cursor": {"ripple_color": "#f59e0b"}}))
     assert effective_settings(sc).cursor.ripple_color == "#f59e0b"
+
+
+# --- style.highlight -------------------------------------------------------------------------
+
+HIGHLIGHT = ["style.highlight"]
+
+
+@pytest.mark.parametrize("raw,match", [
+    ({"color": "red;}"}, "style: key 'highlight.color': invalid colour"),
+    ({"padding": -1}, "style: key 'highlight.padding': must be a whole number from 0 to 64"),
+    ({"padding": 65}, "style: key 'highlight.padding': must be a whole number from 0 to 64"),
+    ({"padding": 2.5}, "style: key 'highlight.padding': must be a whole number from 0 to 64"),
+    ({"ring": "no"}, "style: key 'highlight.ring': must be true or false"),
+    ({"spotlight": 1}, "style: key 'highlight.spotlight': must be true or false"),
+    ({"dim": 0.05}, "style: key 'highlight.dim': must be a number from 0.1 to 0.9"),
+    ({"dim": 0.95}, "style: key 'highlight.dim': must be a number from 0.1 to 0.9"),
+    ({"glow": 1}, "style: unknown key 'highlight.glow'"),
+])
+def test_parse_highlight_errors(raw, match):
+    with pytest.raises(ScenarioError) as info:
+        parse_blocks({"highlight": raw}, BASE, "style", HIGHLIGHT)
+    assert str(info.value).startswith(match)
+
+
+def test_highlight_defaults_and_resolve():
+    assert DEFAULT_SETTINGS.highlight == HighlightLook(color=None, padding=6, ring=True,
+                                                       spotlight=False, dim=0.55)
+    tree = parse_blocks({"highlight": {"color": "#f43f5e", "padding": 10, "spotlight": True,
+                                       "dim": 0.6}}, BASE, "style", HIGHLIGHT)
+    assert resolve(tree).highlight == HighlightLook(color="#f43f5e", padding=10, ring=True,
+                                                    spotlight=True, dim=0.6)
+
+
+def test_highlight_scene_override_is_per_key(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"highlight": {"padding": 10, "spotlight": True}},
+                             scenes={"a": {"steps": [{"go": "/"}],
+                                           "style": {"highlight": {"ring": False}}},
+                                     "b": {"steps": [{"go": "/"}]}}))
+    assert effective_settings(sc, "a").highlight == HighlightLook(padding=10, ring=False, spotlight=True)
+    assert effective_settings(sc, "b").highlight == HighlightLook(padding=10, spotlight=True)
+
+
+def test_highlight_color_equal_to_the_accent_is_the_default(tmp_path):
+    sc = load_scenario(write(tmp_path, style={"accent": "#f59e0b",
+                                              "highlight": {"color": "#F59E0B"}}))
+    assert effective_settings(sc).highlight.color is None
+    sc = load_scenario(write(tmp_path, style={"highlight": {"color": "#f59e0b"}}))
+    assert effective_settings(sc).highlight.color == "#f59e0b"

@@ -571,3 +571,81 @@ def test_scene_override_hides_the_cursor_in_that_scene_only(tmp_path, grey_mp4):
     finally:
         compose.close_clip(a)
         compose.close_clip(b)
+
+
+# --- the highlight block ----------------------------------------------------------
+
+def hl_look(**kw):
+    from annai.settings import HighlightLook
+    return Settings(timing=look(fade=0).timing, highlight=HighlightLook(**kw))
+
+
+def blue_pixels(frame):
+    f = frame.astype(int)
+    return int(((f[..., 2] - f[..., 0] > 60) & (f[..., 2] - f[..., 1] > 60)).sum())
+
+
+def test_ring_colour_is_separate_from_the_ripple(grey_mp4):
+    h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0)
+    t = tl(highlights=[h], clicks=[(1.0, 32.0, 40.0)])
+    clip = scene_clip(grey_mp4, t, [], Style(accent="#0000ff"), hl_look(color="#ff0000"))
+    try:
+        f = clip.get_frame(1.01)
+        r, g, b = (int(v) for v in f[24, 17])  # the ring's left border
+        assert r > 200 and g < 80 and b < 80
+        assert blue_pixels(f) > 5  # the ripple keeps the accent
+    finally:
+        compose.close_clip(clip)
+
+
+def test_ring_padding(grey_mp4):
+    h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0)
+    clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"), hl_look(padding=4))
+    plain = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"), hl_look())
+    try:
+        # the border is 4 px wide from x = 22 - padding: 16..19 by default, 18..21 at padding 4
+        r, g, b = (int(v) for v in clip.get_frame(1.0)[24, 21])
+        assert b > 200 and r < 80
+        assert is_grey(plain.get_frame(1.0)[24, 21])  # inside the default ring
+    finally:
+        compose.close_clip(clip)
+        compose.close_clip(plain)
+
+
+def test_spotlight_without_ring(grey_mp4):
+    h = Highlight(boxes=[(0.5, 22, 19, 20, 10)], until=1.5)
+    clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"),
+                      hl_look(ring=False, spotlight=True, dim=0.5))
+    try:
+        assert is_grey(clip.get_frame(0.3)[2, 2])  # before the highlight
+        f = clip.get_frame(1.0)
+        assert abs(int(f[2, 2, 0]) - GREY // 2) <= 4  # outside: dimmed
+        assert is_grey(f[24, 32])  # inside the box
+        assert blue_pixels(f) == 0  # no ring
+        assert is_grey(clip.get_frame(1.7)[2, 2])  # after it
+    finally:
+        compose.close_clip(clip)
+
+
+def test_spotlight_is_drawn_under_the_ring(grey_mp4):
+    h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0)
+    clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"),
+                      hl_look(spotlight=True, dim=0.5))
+    try:
+        f = clip.get_frame(1.0)
+        r, g, b = (int(v) for v in f[24, 17])
+        assert b > 200 and r < 80  # the ring is not dimmed
+        assert abs(int(f[2, 2, 0]) - GREY // 2) <= 4
+    finally:
+        compose.close_clip(clip)
+
+
+def test_ring_and_spotlight_off_draw_nothing(grey_mp4):
+    h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0)
+    clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"), hl_look(ring=False))
+    plain = scene_clip(grey_mp4, tl(), [], Style(accent="#0000ff"), hl_look())
+    try:
+        assert (clip.get_frame(1.0) == plain.get_frame(1.0)).all()
+    finally:
+        compose.close_clip(clip)
+        compose.close_clip(plain)

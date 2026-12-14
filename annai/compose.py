@@ -21,11 +21,11 @@ from annai.models import Scene, Style
 from annai.render import caption_position, safe_accent
 from annai.settings import DEFAULT_SETTINGS, CaptionLook, Settings
 from annai.sprites import (
-    RING_MARGIN,
     RIPPLE_FRAMES,
     cursor_hotspot,
     cursor_sprite,
     parse_color,
+    ring_margin,
     ring_sprite,
     ripple_sprites,
 )
@@ -225,12 +225,22 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
     base = source.subclipped(tl.start, end)
     length = base.duration
     accent = parse_color(safe_accent(style))
+    hl = look.highlight
+    scale = getattr(tl, "scale", 1)  # the recording's scale: a timeline field from Task 7
+    runs = sorted((run for h in tl.highlights for run in ring_runs(h, tl.start, length)),
+                  key=lambda run: run.start)
+    if hl.spotlight and runs:
+        from annai.spotlight import SPOT_RADIUS, spotlight_transform  # it imports this module
+        base = base.transform(spotlight_transform(runs, round(hl.padding * scale), hl.dim,
+                                                  round(SPOT_RADIUS * scale), length))
     layers: list[VideoClip] = [base]
 
-    for h in tl.highlights:
-        for run in ring_runs(h, tl.start, length):
-            layers.append(_moving(ring_sprite(run.w, run.h, accent), run.points,
-                                  run.start, run.end, RING_MARGIN, RING_MARGIN))
+    if hl.ring:
+        ring_rgb = parse_color(hl.color) if hl.color else accent
+        margin = ring_margin(hl.padding, scale)
+        for run in runs:
+            layers.append(_moving(ring_sprite(run.w, run.h, ring_rgb, hl.padding, scale),
+                                  run.points, run.start, run.end, margin, margin))
 
     timing = look.timing
     layers += _caption_layers(captions, tl.viewport, length, timing.caption_fade, look.caption)
