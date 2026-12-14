@@ -409,7 +409,7 @@ def test_explicit_defaults(tmp_path, where):
 
 @pytest.mark.parametrize("dotted", sorted(SAMPLES))
 def test_schema_sides(tmp_path, dotted):
-    if dotted in EXCEPTIONS:
+    if dotted == "audio.voice":  # remove once tts exists (Task 17): captions cannot load yet
         pytest.skip(EXCEPTIONS[dotted])
     block, key = dotted.rsplit(".", 1)
     base_dir, other_dir = tmp_path / "base", tmp_path / "other"
@@ -421,6 +421,8 @@ def test_schema_sides(tmp_path, dotted):
     after = load_scenario(write(other_dir, **nest(block, key, SAMPLES[dotted])))
     moved = {side for side, fp in (("record", record_fingerprint), ("compose", compose_fingerprint))
              if fp(before, "a") != fp(after, "a")}
+    if dotted in EXCEPTIONS:
+        pytest.skip(EXCEPTIONS[dotted])
     assert moved == {SCHEMA[block][key].side}
 
 

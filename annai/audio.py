@@ -224,36 +224,51 @@ def freeze_point(calm: np.ndarray, deadline: float, earliest: float) -> float:
     return max(0.0, deadline - 1 / FPS)
 
 
+def _frames_up(seconds: float) -> float:
+    """``seconds`` rounded up to whole frames, so a freeze never leaves a fraction of one."""
+    return math.ceil(seconds * FPS - 1e-9) / FPS
+
+
 def plan_file_voice(length: float, tail: float, fade: float, voice: float,
                     calm: np.ndarray) -> tuple[list[Freeze], float]:
     """Freezes for a voice file of ``voice`` s in a clip ``length`` s long whose last ``tail``
     s are the recorded end tail. The voice starts at ``fade``; when it (plus ``VOICE_PAD``)
-    runs past ``length - tail``, the picture freezes for the overrun at a calm frame before
-    then. Returns the freezes and the voice's start (source time)."""
+    runs past ``length - tail``, the picture freezes for the overrun (whole frames) at a calm
+    frame in ``[fade, length - tail)``, never before ``fade``. Returns the freezes and the
+    voice's start (source time: place it at ``mapped(start, freezes)``)."""
     content = length - tail
     over = fade + voice + VOICE_PAD - content
     if over <= 1e-9:
         return [], fade
-    return [(freeze_point(calm, content, fade), over)], fade
+    return [(max(fade, freeze_point(calm, content, fade)), _frames_up(over))], fade
 
 
 def plan_caption_voice(spans: list[tuple[float, float, str]], durations: list[float],
                        length: float, tail: float, fade: float, calm: np.ndarray,
                        gap: float = CAPTION_GAP) -> tuple[list[Freeze], list[float]]:
-    """Freezes for speaking each caption span (``durations`` s each). Caption *k* is spoken
-    from ``max(start_k, fade)``; when its speech plus ``gap`` runs past the next caption's
-    start (the last: ``length - tail``), the picture freezes for the overrun at a calm frame
-    in ``[start_k, next start)``. Every freeze shifts all that follows (``mapped``). Returns
-    the freezes and each caption's speech start (source time)."""
+    """Freezes for speaking each caption span (``durations`` s each), and each caption's
+    speech start as an OUTPUT time of the frozen clip (already mapped: callers place the
+    voices there and must not map them again).
+
+    Caption *k* is spoken from ``speak = max(start_k, fade)`` (nothing during the fade-in),
+    and never before the previous speech plus ``gap`` has ended. When its speech plus ``gap``
+    runs past the next caption's start (the last: ``length - tail``), the picture freezes for
+    the overrun (whole frames) at the latest calm frame in ``[speak, next start)``, never
+    before ``speak``, so the speech absorbs it. Every freeze shifts all that follows. Two
+    speeches never overlap, even when several captions start before the fade ends."""
     freezes: list[Freeze] = []
     starts: list[float] = []
+    free = -math.inf  # output time the previous speech (plus gap) ends
     for k, ((start, _, _), seconds) in enumerate(zip(spans, durations)):
         speak = max(start, fade)
-        deadline = spans[k + 1][0] if k + 1 < len(spans) else length - tail
-        over = (mapped(speak, freezes) + seconds + gap) - mapped(deadline, freezes)
+        deadline = max(spans[k + 1][0] if k + 1 < len(spans) else length - tail, speak)
+        out = max(mapped(speak, freezes), free)
+        over = out + seconds + gap - mapped(deadline, freezes)
         if over > 1e-9:
-            freezes.append((freeze_point(calm, deadline, start), over))
-        starts.append(speak)
+            at = max(speak, freeze_point(calm, deadline, speak))
+            freezes.append((at, _frames_up(over)))
+        starts.append(out)
+        free = out + seconds + gap
     return freezes, starts
 
 

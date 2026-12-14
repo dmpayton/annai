@@ -196,7 +196,7 @@ def test_plan_file_voice_longer_voice_freezes_once_at_a_calm_frame():
     assert start == 0.4
     [(at, more)] = freezes
     assert at == pytest.approx(7.2)
-    assert more == pytest.approx(0.4 + 10.0 + 0.3 - 9.1)
+    assert more == pytest.approx(0.4 + 10.0 + 0.3 - 9.1)  # 1.6 s: whole frames already
 
 
 def test_plan_file_voice_uses_the_given_tail():
@@ -205,6 +205,15 @@ def test_plan_file_voice_uses_the_given_tail():
     freezes, _ = plan_file_voice(10.0, 1.5, 0.4, 8.0, calm)  # 8.7 > 8.5
     assert extra(freezes) == pytest.approx(0.2)
     assert plan_file_voice(10.0, 0.9, 0.4, 8.0, calm)[0] == []  # 8.7 <= 9.1
+
+
+def test_plan_file_voice_rounds_up_to_frames_and_never_freezes_before_the_fade():
+    calm = np.zeros(250, bool)
+    [(at, more)], _ = plan_file_voice(1.0, 0.9, 0.4, 1.0, calm)  # content ends at 0.1
+    assert at == pytest.approx(0.4)  # not 0.1 - 1/FPS: the voice starts at the fade
+    assert more == pytest.approx(1.6)  # 1.7 - 0.1, whole frames
+    [(_, more)], _ = plan_file_voice(10.0, 0.9, 0.4, 8.41, np.ones(250, bool))
+    assert more == pytest.approx(0.04)  # 0.01 s over: one frame
 
 
 def test_plan_caption_voice_without_overrun():
@@ -218,25 +227,53 @@ def test_plan_caption_voice_one_overrun_freezes_before_the_next_caption():
     calm[[40, 60]] = True  # 1.6 s, 2.4 s
     spans = [(1.0, 3.0, "a"), (3.0, 6.0, "b")]
     freezes, starts = plan_caption_voice(spans, [2.5, 1.0], 10.0, 0.9, 0.4, calm)
-    assert starts == [1.0, 3.0]
     [(at, more)] = freezes
     assert at == pytest.approx(2.4)  # the latest calm frame in [1.0, 3.0)
-    assert more == pytest.approx(1.0 + 2.5 + 0.25 - 3.0)
-    assert mapped(starts[1], freezes) == pytest.approx(3.0 + more)  # b is heard after the freeze
+    assert more == pytest.approx(0.76)  # 1.0 + 2.5 + 0.25 - 3.0 = 0.75, whole frames up
+    assert starts == pytest.approx([1.0, 3.0 + more])  # output times: b is heard after it
 
 
 def test_plan_caption_voice_overruns_are_cumulative_and_the_last_runs_into_the_tail():
     calm = np.ones(250, bool)
     spans = [(1.0, 3.0, "a"), (3.0, 9.1, "b")]
     freezes, starts = plan_caption_voice(spans, [2.5, 6.5], 10.0, 0.9, 0.4, calm)
-    assert len(freezes) == 2
     (a_at, a_more), (b_at, b_more) = freezes
     assert 1.0 <= a_at < 3.0 and 3.0 <= b_at < 9.1
-    assert a_more == pytest.approx(0.75)
-    assert b_more == pytest.approx(3.0 + 6.5 + 0.25 - 9.1)  # into length - tail
-    # b starts after a's freeze; the picture after both is later by both
-    assert mapped(starts[1], freezes) == pytest.approx(3.0 + a_more)
+    assert a_more == pytest.approx(0.76)
+    assert b_more == pytest.approx(0.68)  # 3.76 + 6.75 - 9.86 = 0.65, whole frames up
+    assert starts == pytest.approx([1.0, 3.0 + a_more])
     assert mapped(9.1, freezes) == pytest.approx(9.1 + a_more + b_more)
+
+
+def no_overlap(starts, durations, fade, gap=0.25):
+    ends = [s + d for s, d in zip(starts, durations)]
+    assert all(s >= fade - 1e-9 for s in starts)  # nothing spoken during the fade-in
+    for k in range(len(starts) - 1):
+        assert ends[k] + gap <= starts[k + 1] + 1e-9
+
+
+def test_plan_caption_voice_never_freezes_before_the_speech():
+    """Calm only during the fade-in: the freeze still falls inside the speech, and the next
+    caption's speech waits for it (review repro)."""
+    calm = np.zeros(250, bool)
+    calm[: round(0.5 * FPS)] = True
+    spans = [(0.0, 1.0, "a"), (1.0, 4.0, "b")]
+    freezes, starts = plan_caption_voice(spans, [1.0, 1.0], 10.0, 0.9, 0.5, calm)
+    [(at, more)] = freezes
+    assert 0.5 <= at < 1.0 and more == pytest.approx(0.76)
+    assert starts == pytest.approx([0.5, 1.76])
+    no_overlap(starts, [1.0, 1.0], 0.5)
+
+
+def test_plan_caption_voice_two_captions_before_the_fade():
+    calm = np.ones(250, bool)
+    spans = [(0.0, 0.2, "a"), (0.2, 4.0, "b"), (4.0, 6.0, "c")]
+    durations = [1.0, 1.5, 0.5]
+    freezes, starts = plan_caption_voice(spans, durations, 10.0, 0.9, 0.5, calm)
+    no_overlap(starts, durations, 0.5)
+    assert all(at >= 0.5 for at, _ in freezes)
+    # c still waits for b: its start is after b's speech plus the gap
+    assert starts[2] >= starts[1] + 1.5 + 0.25 - 1e-9
 
 
 def test_plan_caption_voice_a_caption_at_zero_is_spoken_from_the_fade():
