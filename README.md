@@ -1,7 +1,7 @@
 # annai
 
 Record scripted browser scenes from a YAML scenario, then build them into one
-H.264 mp4. Playwright records each scene clean (no cursor, captions or other
+H.264 mp4 (plus optional webm and gif). Playwright records each scene clean (no cursor, captions or other
 overlay in the page) and logs a timeline of what happened; MoviePy then
 composites the cursor, captions, highlight ring, click ripple and fades onto the
 clips and encodes the video. Because the overlay is added at build time, editing
@@ -251,6 +251,346 @@ blur: [".api-key"]           # selectors blurred on recorded pages and HTML/SVG 
 cards) and raster stills are not blurred. It may be set on the site, the scenario, or both. The scenario's `style:`
 overrides the site's key by key.
 
+## Customizing the video
+
+Everything below is optional: a scenario that sets none of it builds exactly as
+before. The examples/demo/showcase.yaml scenario switches most of it on.
+
+Settings live in blocks. `timing`, `output` and `audio` are top-level keys of
+the scenario or the site file; `caption`, `cursor`, `highlight`, `zoom` and
+`frame` live under `style:` (next to the older `accent`, `caption_font`, `logo`
+and templates). A scene's own `style:` may set `caption`, `cursor`, `highlight`
+and `zoom` for that scene only. Per key, the scene wins over the scenario, the
+scenario over the site, and the site over the default. A `null` value means "not
+set". Unknown keys and out-of-range values are load errors naming the dotted key
+(`style: key 'caption.size': must be a whole number from 12 to 96, got 3000`),
+exit 2. A file named by a key (music, a frame background) must exist.
+
+Each key is either record-side (the browser waits or moves differently, so a
+change needs a re-record) or compose-side (only the drawing changes, so a change
+needs a rebuild); see [status](#clips-status-and-caching).
+
+### Captions
+
+```yaml
+style:
+  caption_font: Inter
+  caption:
+    position: top                       # top | bottom (default bottom)
+    size: 28                            # font size in px, 12-96 (default 31)
+    color: "#0f172a"                    # text (default #fff)
+    background: "rgba(255,255,255,.92)" # the box (default rgba(20,16,24,.86))
+    max_width: 70%                      # px (200-4000) or NN% (10-100) (default min(1500px, 90vw))
+    margin: 40                          # px from the canvas edge, 0-400 (default 22)
+  caption_template: ./caption.html      # optional, replaces the built-in page
+```
+
+With the defaults the caption is pixel for pixel what it always was. A
+`caption_template` is an HTML file filled in one pass from `{{text}}`
+(required, HTML-escaped), `{{font}}`, `{{size}}`, `{{color}}`, `{{background}}`,
+`{{max_width}}`, `{{accent}}`, `{{width}}` and `{{shadow}}`. Unknown
+placeholders and a missing `{{text}}` are load errors. Mind the units:
+`{{size}}` and `{{max_width}}` are CSS lengths (`31px`, `min(1500px, 90vw)`),
+`{{width}}` is the canvas width in CSS px with its unit (`1920px`), and
+`{{shadow}}` is a bare number of px. The page needs an element with
+`id="wrap"` (the PNG is cut from it, on a transparent background) and should
+leave `{{shadow}}` px of transparent room on each side, as the built-in page
+does. Use the placeholders in `<style>` and text, not inside a double-quoted
+attribute (`{{font}}` contains double quotes). A template can load URLs, but
+those are not offline and not fingerprinted; the template's own bytes are.
+
+The caption is centred on the video canvas, `margin` px from its top or
+bottom edge. `highlight` scrolls its target clear of a fixed 140 px band at the
+caption's edge of the page, whatever `size` and `margin` are, so with a very
+large caption a highlighted element can still end up under it. `position: top`
+moves that band to the top, which is the one record-side effect of captions: a
+scene with a `highlight` or `run` step, or a `setup`, is `stale` after you
+change `position`.
+
+### Timing
+
+```yaml
+timing:                 # site or scenario
+  glide_speed: 1200     # cursor px/s                     record
+  glide_min: 0.3s       # shortest glide                  record
+  glide_max: 1s         # longest glide (>= glide_min)    record
+  click_pause: 0.6s     # after a click                   record
+  scroll_pause: 1.5s    # after a scroll                  record
+  settle: 0.8s          # end of every scene              record
+  drag_pause: 0.3s      # around a drag                   record
+  step_hold: 0.5s       # after each step with no hold    record
+  fade: 0.6s            # scene fade in and out           compose
+  caption_fade: 0.25s   #                                 compose
+  ripple: 0.5s          # click ripple length             compose
+  still_hold: 4s        # default hold of a still         compose
+  card_hold: 3.5s       # default hold of a card          compose
+```
+
+| Key | Default | Range | Side |
+| --- | --- | --- | --- |
+| `glide_speed` | 1600 px/s | above 0, at most 20000 | record |
+| `glide_min` | 0.2 s | 0 to 5 s | record |
+| `glide_max` | 0.7 s | `glide_min` to 5 s | record |
+| `click_pause` | 0.4 s | 0 to 10 s | record |
+| `scroll_pause` | 1.2 s | 0 to 10 s | record |
+| `settle` | 0.5 s | 0 to 10 s | record |
+| `drag_pause` | 0.2 s | 0 to 10 s | record |
+| `step_hold` | 0 s | 0 to 60 s | record |
+| `fade` | 0.4 s | 0 to 2 s | compose |
+| `caption_fade` | 0.15 s | 0 to 1 s | compose |
+| `ripple` | 0.35 s | 0.1 to 2 s | compose |
+| `still_hold` | 3 s | above 0, at most 600 s | compose |
+| `card_hold` | 3 s | above 0, at most 600 s | compose |
+
+Durations take the usual forms (`0.5s`, `500ms`, `1.5`). `step_hold` is the
+pause after every step that has no `hold:` of its own; a step's `hold: 0` is
+"no pause", overriding it, and a `hold:` step (a pause by itself) never gets
+`step_hold` on top. A scene always ends with `settle` plus 0.4 s of tail,
+whatever `fade` is; a `fade` longer than that starts earlier and dims the end
+of the last step, and `fade: 0` gives hard cuts.
+
+### Cursor
+
+```yaml
+style:
+  cursor:
+    style: hand             # arrow | hand | dot | none (default arrow)
+    size: 1.4               # multiplier, 0.5-3 (default 1)
+    ripple: true            # the click ripple (default true)
+    ripple_color: "#f59e0b" # default: the accent
+scenes:
+  email:
+    style: { cursor: { style: none, ripple: false } }   # hidden in this scene
+```
+
+`hand` points with a fingertip hotspot; `dot` is a translucent dark disc with a
+white outline (good for touch-style demos); `none` draws no cursor, and the
+ripple has its own switch.
+
+### Highlight and spotlight
+
+```yaml
+style:
+  accent: "#2563eb"
+  highlight:
+    color: "#f43f5e"    # ring colour (default: the accent)
+    padding: 10         # px between element and ring, 0-64 (default 6)
+    ring: true          # draw the ring (default true)
+    spotlight: true     # dim everything but the element (default false)
+    dim: 0.6            # how dark the spotlight is, 0.1-0.9 (default 0.55)
+```
+
+The spotlight darkens the page outside the padded element and fades in and out
+over 0.25 s at the start and end of each highlight, so two highlights in a row
+fade out and in again. The ring, ripple and cursor are not dimmed. With
+`ring: false` and `spotlight: true` you get a pure spotlight; with both off a
+`highlight` step draws nothing but still gives auto-zoom a target.
+
+### Output: scale, size, aspect and formats
+
+```yaml
+output:
+  scale: 2              # 1 | 2: film at this device scale factor     record
+  size: 1080p           # 720p | 1080p | 1440p | 4k | WIDTHxHEIGHT    compose
+  aspect: "16:9"        # 16:9 | 9:16 | 1:1 | 4:5                     compose
+  formats: [mp4, webm, gif]   # mp4 is required and always written    compose
+  gif_width: 720        # px, even, 160-1920                          compose
+  gif_fps: 12           # 5-25                                        compose
+```
+
+`scale` is about sharpness: `2` records 2x pixels (a 1280x720 viewport is filmed
+as 2560x1440) so text stays crisp, and every drawn sprite and caption is
+rendered at that density too. Annai does it with Chromium's
+`--force-device-scale-factor`, which makes the browser paint more per frame and
+Playwright may repeat frames on a busy machine; the picture stays correct but
+motion can look steppy. Keep a machine quiet while recording at 2x. `size` and
+`aspect` are about the canvas: they decide the shape and pixel size of the
+finished video. With neither, the canvas is the recorded size (viewport times
+`scale`) and nothing is resampled. `scale` changes what is filmed (a re-record,
+and the build refuses clips recorded at another scale); `size` and `aspect`
+only change the build.
+
+A preset sets the short side (`720p` is 720, `1080p` 1080, `1440p` 1440, `4k`
+2160); `aspect` sets the long side (default `16:9`, so `1080p` is 1920x1080,
+`9:16` is 1080x1920, `1:1` 1080x1080, `4:5` 1080x1350). `aspect` alone keeps
+the recorded short side. `size: WIDTHxHEIGHT` (even, at most 7680 a side) gives
+the canvas directly and cannot be combined with `aspect`. The page is contained,
+never cropped, centred on the frame background (black without a frame). If it
+is shown larger than it was recorded the build warns once, for example `output
+1920x1080 upscales the 1280x720 recording; set output.scale: 2`.
+
+The mp4 (H.264, plus AAC when there is audio) is always written. `webm` is VP9
+(Opus with audio) and `gif` loops forever with no audio; both are transcoded
+from the finished mp4 with the bundled ffmpeg, so the webm is one generation
+softer than a direct encode. Outputs land at `out/<name>.mp4`, `.webm`, `.gif`;
+all of them are written to part files and moved into place only when every one
+succeeded. `--max-size` applies to the mp4 only. GIF frame delays are whole
+centiseconds, so `gif_fps` values that do not divide 100 are rounded (12 plays
+at 12.5 fps; 5, 10, 20 and 25 are exact). `gif_width` defaults to the canvas
+width capped at 960 and is never wider than the canvas.
+
+### Frame
+
+```yaml
+style:
+  frame:
+    window: browser            # none | browser | plain (default none)
+    title: "Taskboard"         # title bar text
+    url: true                  # true: the page URL; false: hide the field; or fixed text
+    theme: dark                # light | dark title bar (default light)
+    padding: 64                # px around the window (default 48 with a window, else 0)
+    radius: 12                 # window corner radius, 0-40 (default 12)
+    shadow: true               # drop shadow (default true)
+    background: ./brand/bg.png # a colour, or an image path (default #1e293b with a window, else #000)
+```
+
+`browser` draws a title bar with traffic lights, title and address field;
+`plain` is the rounded page without a bar. The frame is video-wide (site or
+scenario, not per scene). The page is fitted inside the padding, cards fill the
+whole canvas with no window, and a still is shown in the window like a page
+(its address field shows the file name). Like card backgrounds, `background` is
+a colour if it parses as one and otherwise an image path. With `window: none`,
+padding 0 and the recorded canvas size nothing is drawn around the page and the
+build takes the same fast path as without the block.
+
+The address field starts at `base_url` plus the scene's `start` and changes at
+each `go` step. It shows the whole URL minus the scheme and any credentials
+(`user:pass@` is stripped), but query strings are shown: if one carries a token,
+set `url:` to fixed text so it never reaches the video.
+
+### Zoom and pan
+
+```yaml
+style:
+  zoom:
+    auto: true            # zoom on actions automatically (default false)
+    scale: 1.8            # zoom for an action, 1-max_scale (default 1.8)
+    max_scale: 2.5        # cap on fitted and explicit zooms, 1-4 (default 2.5)
+    ease: 0.6s            # length of each move, 0.1-3 s
+    easing: ease-in-out   # ease-in-out | ease-out | ease-in | linear
+    linger: 1.2s          # stay zoomed this long after an action, 0-10 s
+    on: [click, fill, select, highlight]   # any of click, fill, select, hover, drag, highlight
+scenes:
+  add_task:
+    steps:
+      - click: { role: button, name: "Add task" }
+        zoom: 2           # zoom to 2x and stay (sticky)
+      - fill: { css: "#title", value: "Water the plants" }   # pans to the field
+      - zoom: out         # a step of its own: ease back out
+      - highlight: ".col-todo .card"
+        zoom: 1.5
+```
+
+`style.zoom` is the automatic mode and the look of every move; it can be set per
+scene. With `auto: true` the camera eases to the element of each step whose verb
+is in `on`, holds for `linger` after the step, and eases back, unless the next
+target comes first. A step's `zoom:` key takes a number from 1 to the scene's
+`max_scale` (1 means out) or `out`; it is sticky: the camera stays there and
+later steps with a target pan to it, whether or not `auto` is on, until a
+`zoom: out`, another explicit zoom or the end of the scene. `zoom:` as the only
+key is a step of its own that does nothing in the browser; its target is the open
+highlight, else the cursor, else the page centre. `zoom: null` is an error. A
+pan is skipped when the target is already inside the middle 60% of the view,
+and the view never leaves the page.
+
+The default `scale` is capped at `max_scale` (set `max_scale: 1.5` and the
+default zoom is 1.5); a written `scale` above it is an error. A box target
+zooms to the smaller of `scale`, `max_scale` and the factor that makes the
+element plus a margin fill the page, never below 1.
+
+Where it points: new recordings log the bounding box of each element the cursor
+goes to (a focus box), and zoom fits those boxes. Clips recorded before this
+feature have none: they stay `ok`, and zoom falls back to a point (a click's
+position, or where the cursor stopped) at the fixed `scale`. Re-record to get
+boxes. Zoom is compose-side, so the pass-through fast path is lost only in
+scenes where the camera actually moves: `auto: true` on a scene with no
+matching targets, and no explicit zoom, still builds as fast as before. A frame
+or a resized canvas puts every scene on the staged path.
+
+When the camera moves, the page, spotlight, ring, ripple and cursor zoom
+together, while captions, the frame and the fades stay put.
+
+### Audio and voice
+
+```yaml
+audio:                        # site or scenario
+  music: brand/bed.ogg        # any file ffmpeg reads
+  music_volume: 0.25          # 0-1 (default 0.25)
+  music_fade: 1.5s            # in at the start, out at the end (default 1s)
+  music_loop: true            # repeat to the video length (default true)
+  duck: 0.35                  # music level while a voice plays, 0-1; 1 = no ducking
+  voice_volume: 1.0           # 0-2 (default 1)
+  voice: captions             # default for scenes and cards: captions | false
+  tts: [espeak-ng, -w, "{out}", --stdin]
+intro: { card: "Taskboard", voice: vo/intro.wav }
+scenes:
+  overview:
+    voice: vo/overview.wav    # this scene's voiceover file
+  add_task:
+    voice: captions           # speak this scene's captions with `tts`
+  board:
+    voice: false              # silent even if audio.voice says captions
+```
+
+One music track runs under the whole video, cards included, from 0 (looped to
+the length if `music_loop`), fading in and out over `music_fade` and ducked by
+`duck` (with short ramps) while any voice plays. Mono music and voice files are
+upmixed to stereo at -3 dB, so a mono file is 3 dB quieter than the same level
+in a stereo file. A scenario cannot switch off music the site file set: `null`
+does not override it, so set `music_volume: 0` instead. With any audio the mp4
+has AAC 160 kb/s and the webm Opus; without audio the mp4 has no audio track.
+
+A scene or card `voice:` is a file (must exist at load), `captions` or `false`;
+`audio.voice` is the default for those that set none. A file starts just after
+the scene's fade-in. `captions` speaks each caption of the scene from the later
+of its start and the end of the fade-in, using `audio.tts` (see below). A card
+has no captions, so `voice: captions` written on a card is an error
+(`audio.voice: captions` just leaves cards silent). A file literally named
+`captions` is written `./captions`.
+
+A voice is never cut off and never overlaps the next caption. Where it would, the
+picture freezes at the latest calm frame (no glide in progress, no ripple, no
+fade or camera move) at or before the point it must wait for, and the cursor,
+ring and captions freeze with it. Cards and stills just hold longer (at least
+fade, voice, 0.3 s and fade). When a scene's freezes add up to more than 1 s the
+build warns and names the fix:
+
+```
+scene 'add_task', step 3: voice overruns by 2.4 s (frozen picture); add 'hold: 2.4s' to step 3 for a live picture (needs a re-record)
+```
+
+The `hold:` makes the browser wait during recording, so the picture stays alive
+while the voice plays, at the price of a re-record.
+
+### Text to speech
+
+annai runs nothing unless you configure `audio.tts`, and it ships no engine.
+`tts` is an argv list, run directly without a shell, once per distinct caption
+text:
+
+```yaml
+audio:
+  voice: captions
+  tts: [piper, --model, ./en_US-amy-medium.onnx, --output_file, "{out}"]   # text on stdin
+  # tts: [espeak-ng, -w, "{out}", --stdin]
+  # tts: [espeak-ng, -w, "{out}", --, "{text}"]
+```
+
+`{out}` (required) is the wav the command must write. `{text}` is the caption
+text; without it the text is written to the command's stdin as UTF-8, which is
+the safe default: a caption that starts with `-` passed as `{text}` looks like an
+option, so when you do use `{text}` put it after `--`. Other `{...}` words are
+load errors. Line breaks and runs of spaces in a caption collapse to single
+spaces, and that is what is spoken. A relative first element such as
+`./voices/say.sh` resolves against the directory you run annai from, not the
+scenario's. A caption that is only whitespace is not spoken. Each call has 120 s;
+a non-zero exit or an empty file fails the build with the last lines of the
+command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv and
+the text and pruned after a successful build, so a rebuild with unchanged captions
+runs no TTS. Only the argv is hashed, not the engine or its model: after
+upgrading the engine or changing the voice model, delete `clips/<name>/voice/`
+to re-speak everything.
+
 ## Hooks
 
 Hooks are Python files loaded by path.
@@ -327,6 +667,18 @@ Editing only caption text (a step `caption:`, a scene `caption:`, a style
 colour) gives `rebuild`, never `stale`. Cards and stills are never `missing`
 or `stale`.
 
+Customization keys sort the same way. These are record-side and give `stale`
+when changed: `timing.glide_speed`, `glide_min`, `glide_max`, `click_pause`,
+`scroll_pause`, `settle`, `drag_pause`, `step_hold`; `output.scale`; and
+`style.caption.position` (only for a scene with a `highlight` or `run` step or a
+`setup`). Everything else gives `rebuild`: the rest of `timing`, `output.size`,
+`aspect`, `formats`, `gif_width`, `gif_fps`, all of `audio`, and
+`style.caption`, `cursor`, `highlight`, `zoom` and `frame`. So are a step's
+`zoom:` key and a scene or card `voice:`. A standalone `- zoom:` step is a new
+step, so adding one is `stale`, like adding a caption step. Writing a key at its
+default changes nothing. `rebuild` is also shown when a listed output file is
+missing.
+
 Changes to the app being recorded (its own pages, scripts and styles) do not
 change a scene's status; only the scenario, the site file and the hook, still and
 logo files it references do (filmed inputs make a scene stale, the rest rebuild). Re-record by name after changing the app; the new take shows `rebuild` until the next build.
@@ -348,3 +700,19 @@ itself.
 - Blur is the one thing annai injects into recorded pages (a `<style>` element
   with id `annai-blur`). Everything else is added at build.
 - The build re-encodes the whole video every time (roughly 2x realtime).
+- The address bar in a frame follows `start` and `go` steps only: a page a click
+  navigated to is not seen, so the URL stays as it was.
+- Clips recorded before focus boxes existed zoom to a fixed scale at the click
+  or cursor position instead of fitting the element. Re-record to fix it.
+- A voice that outruns its scene freezes the picture (see
+  [Audio and voice](#audio-and-voice)); add a `hold:` and re-record for a live one.
+- `webm` and `gif` are transcoded from the finished mp4, not encoded from the
+  frames, and `--max-size` applies to the mp4 only.
+- `output.scale: 2` roughly quadruples the pixels to decode, so a build is
+  slower, and recording at 2x on a slow or busy machine may drop frames
+  (Playwright repeats them).
+- In scenes that are staged (a frame, a resized canvas or a moving camera) captions
+  stack above the cursor; in pass-through scenes they are drawn below it (D10).
+- 4k output is slow: expect several times the build time of 1080p.
+- Remote URLs in a `caption_template`, `card_template` or HTML stills are neither
+  offline nor tracked.

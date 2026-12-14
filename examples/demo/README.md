@@ -6,6 +6,7 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
+showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
 sites/demo.yaml        base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
@@ -13,6 +14,7 @@ steps/summarize_board.py  run hook: captions progress and highlights the Done co
 emails/reminder.html   still shown as its own scene
 brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
+brand/bed.ogg          a 20 s quiet pad, the showcase's music bed
 ```
 
 ## Run it
@@ -67,3 +69,33 @@ for them until you run `annai build`.
   `drag` verb) drive them.
 - Board state lives in `localStorage`; the "Reset demo" button or the
   `reset_board.py` setup hook clears it.
+
+## The showcase
+
+`showcase.yaml` is the same Taskboard tour with the customization features switched
+on, to try them side by side with `demo.yaml`:
+
+- `output: {scale: 2, size: 1080p, formats: [mp4, webm, gif], gif_width: 640}`: filmed at 2x,
+  built at 1920x1080, and a webm and a 640 px gif written next to the mp4;
+- `timing` tweaks (slower glides, longer click pause, a `step_hold`, longer fades);
+- top captions on a dark custom background, a hand cursor, and a spotlight highlight in its
+  own colour;
+- `zoom: {auto: true}`, plus one explicit sticky `zoom: 2` on the Add task click and a
+  `zoom: out` step;
+- a dark browser frame on the intro card's background image;
+- music from `brand/bed.ogg` (a generated pad), ducked under any voice;
+- a still scene with `style: {cursor: {style: none}}`;
+- a commented-out `audio.tts` + `voice: captions` block: install `espeak-ng` or `piper`,
+  uncomment it, and every caption is spoken (the picture waits for the voice). annai runs
+  nothing unless you configure it.
+
+```sh
+python -m http.server 8765 -d examples/demo/site &
+annai record examples/demo/showcase.yaml      # about 40 s
+annai build  examples/demo/showcase.yaml      # out/showcase.mp4, .webm and .gif
+kill %1
+```
+
+Expect the build to take about as long as the video (roughly 40 s for the 43 s video on a desktop) and
+the gif to be several MB. Edit a caption and `annai status` shows `rebuild` for that scene;
+change `timing.click_pause` and the recorded scenes show `stale`.
