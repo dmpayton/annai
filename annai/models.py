@@ -4,6 +4,7 @@ A scenario may name base files with ``extends``; their raw YAML is merged under 
 scenario's (``annai.extends.merge``) before anything is parsed. Strings read from a base keep
 that base's folder, so relative paths written there resolve against it."""
 
+import datetime
 import math
 import re
 from pathlib import Path
@@ -27,14 +28,18 @@ DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
 _SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 SCENARIO_KEYS = ("title", "extends", "base_url", "auth", "browser", "viewport", "intro", "outro",
-                 "scenes", "blur", "style", "timing", "output", "audio", "languages")
+                 "scenes", "blur", "style", "timing", "output", "audio", "languages", "device", "devices")
 SECTION_KEYS = {"auth": ("hook",), "browser": ("executable",)}  # one-key mappings
 SITE_HINT = ("key 'site': site files are gone: move sites/{name}.yaml into a base file and add "
              "\"extends: <base>.yaml\" (see README \"Sharing settings\")")
 # The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
-SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style", "voice")
+SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style", "voice", "device",
+              "email")
+DEVICES = ("desktop", "phone", "tablet")
+EMAIL_KEYS = ("from", "to", "subject", "date")
+EMAIL_STILLS = (".html", ".htm", ".eml")
 CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html",
              "voice")
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
@@ -252,6 +257,8 @@ class Scene(BaseModel):
     # A voiceover file (resolved, exists at load), "captions" (speak the captions) or False
     # (silent); None: audio.voice decides.
     voice: Path | Literal["captions", False] | None = None
+    device: str | None = None  # as written; None: the scenario's device decides
+    email: dict[str, str] | None = None  # the header keys that were set (EMAIL_KEYS)
 
 
 class Card(BaseModel):
@@ -307,6 +314,8 @@ class Scenario(BaseModel):
     style: Style = Style()
     settings: dict = {}  # a settings Tree: timing, output, audio and the style blocks
     lang: str | None = None  # the canonical tag of the language loaded (None: no languages:)
+    device: str | None = None  # as written; None: not set (desktop)
+    devices: dict[str, tuple[int, int]] = {}  # the touch viewports written, by preset
 
     def ordered_scene_names(self) -> list[str]:
         names = list(self.scenes)
@@ -595,16 +604,76 @@ def effective_style(sc: "Scenario") -> Style:
     return sc.style
 
 
-def _parse_viewport(value: Any) -> tuple[int, int]:
+def _parse_viewport(value: Any, key: str = "viewport") -> tuple[int, int]:
+    """``WIDTHxHEIGHT``; ``key`` names the setting in the errors (``viewport``, or
+    ``key 'devices.phone.viewport'``)."""
     match = re.fullmatch(r"\s*(\d+)\s*x\s*(\d+)\s*", str(value))
     if not match:
-        raise ScenarioError(f"viewport: expected WIDTHxHEIGHT, got {value!r}")
+        raise ScenarioError(f"{key}: expected WIDTHxHEIGHT, got {value!r}")
     width, height = int(match.group(1)), int(match.group(2))
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise ScenarioError(
-            f"viewport: width and height must be positive even numbers (H.264 yuv420p), "
+            f"{key}: width and height must be positive even numbers (H.264 yuv420p), "
             f"got {width}x{height}")
     return width, height
+
+
+def _parse_device(value: Any) -> str | None:
+    if value is None:
+        return None
+    if value not in DEVICES:
+        raise ScenarioError(
+            f"key 'device': must be one of {', '.join(DEVICES)}, got {value!r}")
+    return value
+
+
+def _parse_devices(raw: Any, where: str) -> dict[str, tuple[int, int]]:
+    """The ``devices:`` presets: only phone and tablet, each with a portrait ``viewport``."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ScenarioError("key 'devices': must be a mapping")
+    _reject_unknown(raw, ("phone", "tablet"), where, "devices.")
+    out: dict[str, tuple[int, int]] = {}
+    for preset, body in raw.items():
+        if body is None:
+            continue
+        if not isinstance(body, dict):
+            raise ScenarioError(f"key 'devices.{preset}': must be a mapping")
+        _reject_unknown(body, ("viewport",), where, f"devices.{preset}.")
+        if body.get("viewport") is None:
+            continue
+        key = f"key 'devices.{preset}.viewport'"
+        width, height = _parse_viewport(body["viewport"], key)
+        if preset == "phone" and width >= height:
+            raise ScenarioError(
+                f"{key}: must be portrait (width < height), got {width}x{height}")
+        out[preset] = (width, height)
+    return out
+
+
+def _parse_email(name: str, raw: Any, still: Path | None) -> dict[str, str] | None:
+    """A scene's ``email:`` header: text values by key (YAML numbers and dates become their
+    text); null keys are dropped. Only an .html, .htm or .eml still can carry one."""
+    if raw is None:
+        return None
+    which = f"scene {name!r}"
+    if still is None:
+        raise ScenarioError(f"{which}: 'email' is only allowed on a still scene")
+    if still.suffix.lower() not in EMAIL_STILLS:
+        raise ScenarioError(f"{which}: key 'email': needs an .html, .htm or .eml still")
+    if not isinstance(raw, dict):
+        raise ScenarioError(f"{which}: key 'email': must be a mapping")
+    _reject_unknown(raw, EMAIL_KEYS, which, "email.")
+    out = {}
+    for key, value in raw.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(
+                value, (str, int, float, datetime.date)):
+            raise ScenarioError(f"{which}: key 'email.{key}': must be a string")
+        out[key] = str(value)
+    return out
 
 
 def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
@@ -642,8 +711,10 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     style = _parse_scene_style(name, raw.get("style"), root)
     try:
         voice = _voice(raw.get("voice"), root)
+        device = _parse_device(raw.get("device"))
     except ScenarioError as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
+    email = _parse_email(name, raw.get("email"), still)
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -660,6 +731,8 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             hold=hold,
             style=style,
             voice=voice,
+            device=device,
+            email=email,
         )
     except (ValueError, ValidationError) as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
@@ -748,6 +821,8 @@ def _build(path: Path, inherited: dict, data: dict, languages: list[str],
     if not isinstance(raw_style, dict):
         raise ScenarioError(f"{where}: 'style' must be a mapping")
     settings = _parse_settings(data, raw_style, root, where)
+    device = _parse_device(data.get("device"))
+    devices = _parse_devices(data.get("devices"), where)
     style = _parse_style(raw_style, root, "style")
     intro = _parse_card("intro", data.get("intro"), root)
     outro = _parse_card("outro", data.get("outro"), root)
@@ -783,6 +858,8 @@ def _build(path: Path, inherited: dict, data: dict, languages: list[str],
             style=style,
             settings=settings,
             lang=lang,
+            device=device,
+            devices=devices,
         )
     except ValidationError as exc:
         raise ScenarioError(f"{where}: {_fmt_validation(exc)}") from None

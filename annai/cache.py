@@ -36,7 +36,7 @@ _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
 # settings.fingerprint_inputs, and only when they differ from the defaults.
-NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice")
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice", "device", "email")
 NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
 NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
 # The Style keys the card dump has always hashed; new flat style keys are settings inputs.
