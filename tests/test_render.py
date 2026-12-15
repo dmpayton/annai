@@ -395,6 +395,43 @@ def test_job_requires_exactly_one_source():
         RenderJob(html="x", file=Path("a"), viewport=VIEWPORT, element=None, transparent=False)
 
 
+def test_offline_route_serves_the_still_once():
+    """The top frame's first load of the still goes through; every later navigation, to the
+    still too, is answered 204; a subframe's load of the still too."""
+    from annai.render import _offline_route
+
+    class Frame:
+        def __init__(self, parent=None):
+            self.parent_frame = parent
+
+    class Route:
+        def __init__(self, url, frame, navigation=True):
+            self.request = type("R", (), {
+                "url": url, "frame": frame, "resource_type": "document",
+                "is_navigation_request": lambda self: navigation})()
+            self.answer = None
+
+        def continue_(self):
+            self.answer = "continue"
+
+        def fulfill(self, status, body):
+            self.answer = status
+
+        def abort(self):
+            self.answer = "abort"
+
+    doc = Path("/tmp/x/p.html")
+    handle = _offline_route(doc)
+    top = Frame()
+    answers = []
+    for url, frame in ((doc.as_uri(), Frame(top)), (doc.as_uri(), top), (doc.as_uri(), top),
+                       (doc.as_uri() + "?x", top)):
+        route = Route(url, frame)
+        handle(route)
+        answers.append(route.answer)
+    assert answers == [204, "continue", 204, 204]
+
+
 def test_render_dir(tmp_path):
     from annai.models import Scenario
     sc = Scenario.model_construct(root=tmp_path, name="demo")

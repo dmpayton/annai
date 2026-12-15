@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
@@ -339,22 +340,26 @@ _FILE_TYPES = ("image", "stylesheet", "font")
 
 
 def _offline_route(document: Path | None):
-    """The route handler of an offline render, navigations first: the top frame's load of
-    ``document`` (a file job's page) goes through; every other navigation, a subframe's too,
-    gets an empty 204 (the browser stays on the page, a frame stays blank). Then ``data:``
+    """The route handler of an offline render, navigations first: the top frame's first load
+    of ``document`` (a file job's page) goes through, once; every other navigation, a later
+    load of ``document`` (a self refresh, which would drop the blur sheet) and a subframe's
+    too, gets an empty 204 (the browser stays on the page, a frame stays blank). Then ``data:``
     URLs load, and images, stylesheets and fonts that are files in the document's folder
     (symlinks resolved; never a directory); every other request is aborted. Every request is
     answered, so nothing waits on the handler."""
     folder = document.parent if document is not None else None
+    served = False
 
     def handle(route) -> None:
+        nonlocal served
         try:
             request = route.request
             url = request.url
             path = _file_path(url)
             if request.is_navigation_request():
-                if (document is not None and path == document
+                if (not served and document is not None and path == document
                         and request.frame.parent_frame is None):
+                    served = True
                     route.continue_()
                 else:
                     route.fulfill(status=204, body="")
@@ -395,7 +400,8 @@ def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
     No script runs in the page, Playwright's included (with JavaScript off a main-world
     evaluation never returns, so ``add_style_tag`` would block): the blur is added through
     the DevTools protocol, and every wait has a deadline (``OFFLINE_TIMEOUT_MS``); running
-    out of it is a RenderError naming ``job.label`` (or the file)."""
+    out of it, or any other Playwright or protocol error, is a RenderError naming
+    ``job.label`` (or the file). Nothing is written then (``_capture`` writes the PNG last)."""
     w, h = job.viewport
     extra = {"device_scale_factor": job.scale} if job.scale != 1 else {}
     what = job.label or (job.file.name if job.file is not None else "an email body")
@@ -418,6 +424,8 @@ def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
         except PlaywrightTimeoutError:
             raise RenderError(f"{what}: the offline render did not finish within "
                               f"{OFFLINE_TIMEOUT_MS / 1000:g} s") from None
+        except PlaywrightError as exc:  # a DevTools protocol error too: fail closed, named
+            raise RenderError(f"{what}: the offline render failed: {exc}") from exc
     finally:
         context.close()
 

@@ -461,7 +461,6 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     image still, at ``output.scale: 2`` into 720p: the desktop page fills the canvas; the
     touch scenes sit in their device bodies on the window background, the phone with the tap
     dot on the button; the image fills the phone's screen; one device frame per geometry."""
-    from annai.builder import scene_geometry
     from annai.compose import clip_duration
     from annai.cache import clip_path
     from annai.settings import effective_settings
@@ -489,7 +488,7 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     assert "1280x720" in info
 
     video = layout(effective_settings(sc), sc.viewport, 2)
-    geos = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in sc.scenes}
+    geos = {n: _geometry(sc, n, video) for n in sc.scenes}
     lengths = {}
     for name in ("desk", "phone", "tab"):
         tl = load_timeline(timeline_path(sc, name))
@@ -593,6 +592,15 @@ def server():
     srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
     yield srv
     srv.shutdown()
+
+
+def _geometry(sc, name, video):
+    from annai.builder import scene_geometry
+    from annai.devices import is_email
+    from annai.mail import email_view
+    from annai.settings import effective_settings
+    header = email_view(sc, name)[0] if is_email(sc.scenes[name]) else None
+    return scene_geometry(sc, name, effective_settings(sc, name), video, header)
 
 
 def executable_for_tests():
@@ -746,12 +754,58 @@ def test_offline_timeouts_name_the_scene(tmp_path, monkeypatch):
         _offline(tmp_path / "c", file=page)
 
 
+@pytest.mark.parametrize("delay", ["0", "0.2", "0;url=p.html?x", "0.2;url=p.html#y"])
+def test_offline_html_still_that_reloads_itself_stays_blurred(tmp_path, monkeypatch, delay):
+    """A still that refreshes itself is not loaded again (the reload would drop the blur
+    sheet): the top frame loads the still once. The screenshot waits until the refresh has
+    long fired, so a reload would show; the render finishes, blurred."""
+    from annai import render
+    capture = render._capture
+
+    def late(page, job, target):
+        page.wait_for_timeout(600)
+        capture(page, job, target)
+
+    monkeypatch.setattr(render, "_capture", late)
+    page = tmp_path / "p.html"
+    page.write_text(f"<meta http-equiv=refresh content='{delay}'>" + _SECRET)
+    plain = _offline(tmp_path / "a", file=page, viewport=(400, 100))
+    blurred = _offline(tmp_path / "b", file=page, viewport=(400, 100), blur=(".s",),
+                       label="scene r")
+    assert _variance(blurred) < _variance(plain) * 0.6, delay
+
+
+def test_offline_browser_errors_name_the_scene_and_cache_nothing(tmp_path, monkeypatch):
+    """A Playwright or DevTools protocol error in an offline render is a RenderError naming
+    the scene, and no PNG is written: the build fails closed."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    from annai import render
+
+    def broken(context, page, css):
+        raise PlaywrightError("Protocol error (CSS.setStyleSheetText): No style sheet")
+
+    monkeypatch.setattr(render, "_add_style", broken)
+    with pytest.raises(render.RenderError, match=r"^scene q: the offline render failed: "
+                                                 r".*No style sheet"):
+        _offline(tmp_path, html=_SECRET, blur=(".s",), label="scene q")
+    assert list((tmp_path / "cache").glob("*")) == []
+
+    def bad_capture(page, job, target):
+        raise PlaywrightError("Target page, context or browser has been closed")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(render, "_capture", bad_capture)
+    with pytest.raises(render.RenderError, match=r"^scene q: the offline render failed"):
+        _offline(tmp_path, html=_SECRET, label="scene q")
+    assert list((tmp_path / "cache").glob("*")) == []
+
+
 def test_email_scenes_build_on_desktop_and_phone(tmp_path):
     """One video of a desktop email (an HTML still in the mail window), a phone email (the
     same still under the header strip) and a phone .eml with a cid: image: the body shows
     green in each, the mail window's title bar is the light theme's colour, and above the
     phone's body is the header strip."""
-    from annai.builder import scene_geometry
     from annai.settings import effective_settings
     from annai.stage import layout
 
@@ -781,7 +835,7 @@ def test_email_scenes_build_on_desktop_and_phone(tmp_path):
     out = build(sc)
     size = (1280, 720)
     video = layout(effective_settings(sc), sc.viewport, 1)
-    geos = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in sc.scenes}
+    geos = {n: _geometry(sc, n, video) for n in sc.scenes}
     keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
     keep.mkdir(parents=True, exist_ok=True)
     frames = {}
