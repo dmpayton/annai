@@ -576,6 +576,9 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
         # anything well off the bar's colour
         ink = abs(bar - (0xE9, 0xE9, 0xEE)).max(axis=2) > 60
         assert ink[:, :w // 4].sum() >= 3 and ink[:, -w // 4:].sum() >= 3, name
+        # ...and both ends sit past the rounded corner, as on a real phone
+        cols = np.flatnonzero(ink.any(axis=0)) + 6
+        assert cols.min() >= geo.radius - 1 and (w - 1 - cols.max()) >= geo.radius - 1, name
         return top + status
 
     for name, frame in (("phone", f), ("tab", tab)):

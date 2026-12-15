@@ -805,6 +805,19 @@ def test_device_html_draws_body_screen_and_camera_and_loads_nothing():
     assert "background: #64748b" in page  # the window's default background
 
 
+def test_device_html_status_bar_is_inset_past_the_screens_rounded_corners():
+    import re
+    for device, screen in (("phone", (390, 844)), ("tablet", (820, 1180))):
+        look = phone_look("1080p")
+        geo = layout(look, (1280, 720), 1, screen=screen)
+        page = device_html(geo, look.frame, {"subject": "s"})
+        css = lambda sel: float(re.search(sel + r" \{[^}]*?padding: 0 ([\d.]+)px", page).group(1))
+        radius, old = geo.radius / geo.u, 0.05 * geo.content[2] / geo.u
+        assert css("#status") >= radius - 0.01, device  # clock and glyphs clear the corner curve
+        assert css("#status") >= old - 0.01, device
+        assert css("#strip") == pytest.approx(old, abs=0.01), device  # unchanged
+
+
 def test_device_html_dark_theme_no_shadow_and_safe_values():
     from dataclasses import replace
     look = phone_look("1080p")

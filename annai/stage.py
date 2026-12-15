@@ -385,7 +385,9 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
         "camera_d": px(dot), "camera_color": camera_color,
         "theme_bg": theme_bg, "theme_fg": theme_fg,
         "status_bg": status_bg, "status_fg": status_fg,
-        "strip_pad": px(0.05 * w), "strip_gap": px(0.04 * mail),
+        "strip_pad": px(0.05 * w),
+        "status_pad": px(max(geo.radius, 0.05 * w)),  # clear of the screen's rounded corners
+        "strip_gap": px(0.04 * mail),
         "subject_size": px(0.27 * mail), "meta_size": px(0.21 * mail),
         "divider": _css_px(1 / u),  # one device px, as mail.html's
         "strips": "".join(strips),

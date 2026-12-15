@@ -891,7 +891,7 @@ scenes:
   the canvas.
 - **Status and address bars.** Every phone and tablet scene has a status bar at the top of
   the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
-  battery at the right, dark on light or white on near-black by `frame.theme`. A web scene
+  battery at the right, dark on light or white on near-black by `frame.theme`. The clock and icons start where the screen's rounded corners end. A web scene
   adds a 44 px address bar under it: a rounded pill with a lock and the host only, no path.
   The host follows the desktop frame's rules: `frame.host` replaces `base_url`'s host,
   a `go` to another site shows that site, a fixed-text `url:` is shown as written, and
