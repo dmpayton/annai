@@ -36,6 +36,7 @@ COMPOSE_ASSETS = ("caption.html", "card.html")
 # The frame page a scene's frame is drawn with (frame.html, device.html or mail.html) is
 # hashed only when one is drawn: stage.frame_asset names it.
 HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
+SMS_ASSET = "sms.html"  # hashed only in SMS scenes: their screen is drawn from it
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
@@ -243,9 +244,10 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
             if email:  # the scene's header keys (an .eml's own are in its bytes, below)
                 parts.append(_json(["email", s.email or {}]))
+            files = [s.still]
             if s.sms is not None:
                 parts.append(_json(["sms", s.sms.model_dump()]))
-            files = [s.still]
+                files.append(_ASSETS / SMS_ASSET)
     if style.caption_template is not None:  # a template changes every caption's PNG
         files.append(style.caption_template)
     assets = [_ASSETS / name for name in COMPOSE_ASSETS]

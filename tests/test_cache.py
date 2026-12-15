@@ -1055,6 +1055,23 @@ def test_mail_html_is_hashed_for_email_scenes_only(monkeypatch, tmp_path):
     assert {n: after[n] != again[n] for n in names} == {"a": True, "m": False, "s": True}
 
 
+def test_sms_template_is_hashed_for_sms_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    root = tmp_path / "m"
+    root.mkdir()
+    (root / "m.html").write_text("<p>hi</p>")
+    path = root / "t.yaml"
+    sms = {"device": "phone", "sms": {"name": "Taskboard", "messages": [{"them": "Hi"}]}}
+    path.write_text(yaml.safe_dump({"base_url": "http://x",
+                                    "scenes": {"a": REC, "t": sms, "s": {"still": "m.html"}}}))
+    sc = load_scenario(path)
+    names = ("a", "t", "s")
+    before = {n: compose_fingerprint(sc, n) for n in names}
+    _touch(assets, "sms.html")
+    after = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: before[n] != after[n] for n in names} == {"a": False, "t": True, "s": False}
+
+
 def test_compose_assets_unchanged():
     from annai import cache
     assert cache.COMPOSE_ASSETS == ("caption.html", "card.html")

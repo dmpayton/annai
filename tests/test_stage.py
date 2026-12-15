@@ -997,6 +997,18 @@ def test_device_html_status_bar_colours_follow_the_theme():
     assert "--status-bg: #0b0b0e; --status-fg: #fff" in dark  # white glyphs, near-black
 
 
+def test_device_html_status_colours_can_be_given():
+    from dataclasses import replace
+    look = phone_look("1080p").frame
+    geo = bars_geo(strips=(("status", 28),))
+    given = "--status-bg: #0d8564; --status-fg: #fff"
+    assert given in device_html(geo, look, status=("#0d8564", "#fff"))
+    assert given in device_html(geo, replace(look, theme="dark"), status=("#0d8564", "#fff"))
+    unsafe = device_html(geo, look, status=("red;}</style><b>", "#fff"))
+    assert "--status-bg: #e9e9ee; --status-fg: #1c1c22" in unsafe and "<b>" not in unsafe
+    assert device_html(geo, look, status=None) == device_html(geo, look)
+
+
 def test_device_html_status_only_and_mail_strip_under_the_status_bar():
     look = phone_look("1080p").frame
     page = device_html(bars_geo((("status", 28),)), look)

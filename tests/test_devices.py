@@ -123,7 +123,10 @@ def test_devices_example_loads():
     devices = {n: scene_device(sc, n) for n in sc.scenes}
     assert {"desktop", "phone", "tablet"} <= set(devices.values())
     assert any(is_email(s) for s in sc.scenes.values())
-    assert any(s.still and s.still.suffix == ".png" and devices[n] == "phone" for n, s in sc.scenes.items())
+    text = sc.scenes["text_alert"]
+    assert devices["text_alert"] == "phone" and text.still is None
+    assert text.sms is not None and len(text.sms.messages) == 9
+    assert not (Path(__file__).parents[1] / "examples" / "demo" / "screens" / "text-alert.png").exists()
 
 
 # --- status and address bars (Task 10) -------------------------------------------------------

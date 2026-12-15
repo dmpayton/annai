@@ -1,4 +1,5 @@
 """SMS scenes: the sms: key, its screen and its fingerprints."""
+import html
 import re
 
 import pytest
@@ -7,6 +8,7 @@ import yaml
 from annai.cache import compose_fingerprint, record_fingerprint, status
 from annai.devices import page_viewport, top_strips
 from annai.models import ScenarioError, Sms, load_scenario
+from annai.sms import darken, sms_accent, sms_html, sms_status
 
 REC = {"start": "/", "steps": [{"go": "/"}]}
 SMS = {"name": "Taskboard", "messages": [{"them": "3 tasks are overdue"}, {"me": "Snooze"}]}
@@ -137,3 +139,274 @@ def test_an_sms_scene_leaves_the_other_scenes_fingerprints_alone(tmp_path):
     more = load(tmp_path, {"scenes": {"a": REC, "t": sms_scene()}})
     assert record_fingerprint(more, "a") == record_fingerprint(plain, "a")
     assert compose_fingerprint(more, "a") == compose_fingerprint(plain, "a")
+
+
+# --- the screen (Task 2) ---------------------------------------------------------------------
+
+def test_darken():
+    assert darken("#0f9d76") == "#0d8564"
+    assert darken("#FFF") == "#d9d9d9"
+    assert darken("#0F9D76", 0) == "#0f9d76"
+
+
+def test_accent_defaults(tmp_path):
+    assert sms_accent(load(tmp_path, {"scenes": {"t": sms_scene()}}), "t") == "#0f9d76"
+    brand = {"style": {"accent": "#2563eb"}}
+    assert sms_accent(load(tmp_path, {**brand, "scenes": {"t": sms_scene()}}), "t") == "#2563eb"
+    named = {"style": {"accent": "rebeccapurple"}}
+    assert sms_accent(load(tmp_path, {**named, "scenes": {"t": sms_scene()}}), "t") == "#0f9d76"
+    own = load(tmp_path, {**brand, "scenes": {"t": sms_scene(accent="#C00")}})
+    assert sms_accent(own, "t") == "#cc0000"
+
+
+def test_android_status_bar_is_the_darker_accent(tmp_path):
+    sc = load(tmp_path, {"device": "phone", "scenes": {"a": REC, "t": sms_scene()}})
+    assert sms_status(sc, "t") == ("#0d8564", "#fff")
+    assert sms_status(sc, "a") is None
+
+
+def test_sms_html_android(tmp_path):
+    sc = load(tmp_path, {"scenes": {"t": sms_scene(time="Today 8:02 AM", messages=[
+        {"them": "a"}, {"me": "b"}, {"me": "c"}, {"them": "d"}])}})
+    page = sms_html(sc, "t")
+    assert '<body class="android"' in page and "--accent: #0f9d76" in page
+    assert "--bubble-max: 74%" in page
+    assert re.findall(r'class="(msg [^"]*)"', page) == [
+        "msg them group-start group-end", "msg me group-start", "msg me group-end",
+        "msg them group-start group-end"]
+    for text in ("Today 8:02 AM", "Taskboard", "Text message"):
+        assert f">{text}<" in page
+    assert all(f'id="{i}"' in page for i in ("appbar", "back", "call", "menu", "thread",
+                                             "messages", "time", "composer", "field", "send"))
+    for banned in ("src=", "url(", "<script", "@import", "<link", "http:", "https:"):
+        assert banned not in page  # loads nothing (inline SVG has no xmlns URL)
+
+
+def test_sms_html_options(tmp_path):
+    def page(**sms):
+        return sms_html(load(tmp_path, {"scenes": {"t": sms_scene(**sms)}}), "t")
+    assert 'id="time"' not in page()
+    assert ">Escribe<" in page(placeholder="Escribe")
+    tablet = load(tmp_path, {"scenes": {"t": {**sms_scene(), "device": "tablet"}}})
+    assert "--bubble-max: 60%" in sms_html(tablet, "t")
+
+
+def test_sms_html_escapes_every_text(tmp_path):  # Review Focus: markup-looking text
+    evil = '<img src=x onerror=alert(1)>&"'
+    sc = load(tmp_path, {"scenes": {"t": sms_scene(
+        name=evil, time=evil, placeholder=evil,
+        messages=[{"them": evil}, {"me": evil}])}})
+    page = sms_html(sc, "t")
+    assert "<img" not in page and "onerror=alert(1)>" not in page
+    assert page.count(html.escape(evil)) == 5
+
+
+def test_sms_html_text_reads_in_its_own_direction(tmp_path):  # Review Focus: RTL
+    data = {"languages": ["ar"], "scenes": {"t": sms_scene(
+        name="مهام", messages=[{"them": "مرحبا"}, {"me": "OK"}])}}
+    page = sms_html(load(tmp_path, data, lang="ar"), "t")
+    assert '<html lang="ar">' in page
+    assert page.count('dir="auto"') == 2 + 1 + 1  # 2 bubbles, name, field
+
+
+# --- the screen in Chromium (Task 2) ---------------------------------------------------------
+
+import os  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+LOOKS = ["android"]
+LONG = [{"them" if i % 2 else "me": f"Message number {i} " * (1 + i % 3)} for i in range(40)]
+TABLET = {"devices": {"tablet": {"viewport": "1180x820"}}}  # landscape
+
+
+def _executable():
+    return os.environ.get("ANNAI_CHROMIUM") or None
+
+
+def measure(sc, scene="t"):
+    """Open the scene's screen at its page viewport (JavaScript on, only to measure) and
+    return ``(page, close)``."""
+    from playwright.sync_api import sync_playwright
+    width, height = page_viewport(sc, scene)
+    pw = sync_playwright().start()
+    browser = pw.chromium.launch(headless=True, executable_path=_executable())
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page.set_content(sms_html(sc, scene))
+
+    def close():
+        browser.close()
+        pw.stop()
+    return page, close
+
+
+def box(page, sel):
+    b = page.locator(sel).bounding_box()
+    return b["x"], b["y"], b["x"] + b["width"], b["y"] + b["height"]
+
+
+def boxes(page, sel):
+    return [box(page, f"{sel} >> nth={i}") for i in range(page.locator(sel).count())]
+
+
+def style_of(page, sel, prop):
+    return page.locator(sel).first.evaluate(f"e => getComputedStyle(e).{prop}")
+
+
+def screen(tmp_path, look, device="phone", **sms):
+    extra = TABLET if device == "tablet" else {}
+    return load(tmp_path, {**extra, "scenes": {"t": {**sms_scene(look=look, **sms),
+                                                      "device": device}}})
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+@pytest.mark.parametrize("device", ["phone", "tablet"])
+def test_long_conversation_is_bottom_anchored(tmp_path, look, device):
+    sc = screen(tmp_path, look, device, messages=LONG)
+    page, close = measure(sc)
+    try:
+        width, height = page_viewport(sc, "t")
+        msgs = boxes(page, ".msg")
+        composer, thread = box(page, "#composer"), box(page, "#thread")
+        assert composer[1] - 80 <= msgs[-1][3] <= composer[1]
+        assert msgs[0][3] <= thread[1]  # the oldest are cut off under the app bar
+        assert 0 <= composer[0] and composer[2] <= width and composer[3] <= height
+    finally:
+        close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+def test_short_conversation_starts_under_the_header(tmp_path, look):
+    sc = screen(tmp_path, look)
+    page, close = measure(sc)
+    try:
+        width = page_viewport(sc, "t")[0]
+        first = box(page, ".msg >> nth=0")
+        assert 0 <= first[1] - box(page, "#appbar")[3] <= 60
+        assert all(b[0] < 40 for b in boxes(page, ".them .bubble"))
+        assert all(b[2] > width - 40 for b in boxes(page, ".me .bubble"))
+        assert style_of(page, "#appbar", "backgroundColor") == "rgb(15, 157, 118)"
+        assert style_of(page, ".me .bubble", "backgroundColor") == "rgb(15, 157, 118)"
+        assert style_of(page, ".me .bubble", "color") == "rgb(255, 255, 255)"
+    finally:
+        close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+def test_bubbles_wrap_inside_the_screen(tmp_path, look):
+    sc = screen(tmp_path, look, messages=[{"me": "https://taskboard.example/" + "x" * 200},
+                                          {"them": "line one\nline two"}, {"them": "short"}])
+    page, close = measure(sc)
+    try:
+        width = page_viewport(sc, "t")[0]
+        bubbles = boxes(page, ".bubble")
+        for b in bubbles:
+            assert b[2] <= width - 10 and b[2] - b[0] <= 0.74 * width + 1
+        fits = page.locator(".bubble").evaluate_all(
+            "es => es.map(e => e.scrollWidth <= e.clientWidth)")
+        assert fits == [True, True, True]  # the text wraps inside its bubble
+        two, short = bubbles[1], bubbles[2]
+        assert (two[3] - two[1]) - (short[3] - short[1]) >= 16
+    finally:
+        close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+def test_rtl_text_reads_right_to_left_on_its_side(tmp_path, look):
+    sc = screen(tmp_path, look, messages=[{"them": "مرحبا بك في تاسكبورد"}, {"me": "שלום"}])
+    page, close = measure(sc)
+    try:
+        width = page_viewport(sc, "t")[0]
+        for sel in (".them .bubble", ".me .bubble"):
+            assert style_of(page, sel, "direction") == "rtl"
+        assert box(page, ".them .bubble")[0] < 40
+        assert box(page, ".me .bubble")[2] > width - 40
+    finally:
+        close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_long_name_stays_on_one_line(tmp_path, look):
+    sc = screen(tmp_path, look, name="Taskboard reminders for the facilities team " * 3)
+    page, close = measure(sc)
+    try:
+        width = page_viewport(sc, "t")[0]
+        name = box(page, "#name")
+        size = float(style_of(page, "#name", "fontSize").removesuffix("px"))
+        assert name[3] - name[1] <= 1.6 * size
+        if look == "android":
+            assert name[2] <= box(page, "#call")[0]
+            for sel in ("#call", "#menu"):
+                b = box(page, sel)
+                assert 0 <= b[0] and b[2] <= width
+    finally:
+        close()
+
+
+@pytest.mark.browser
+def test_offline_render_paints_the_app_bar_and_the_page(tmp_path):
+    from PIL import Image
+
+    from annai.render import RenderJob, render_all
+    sc = load(tmp_path, {"scenes": {"t": sms_scene()}})
+    job = RenderJob(html=sms_html(sc, "t"), file=None, viewport=(390, 816), element=None,
+                    transparent=False, offline=True, label="scene t")
+    png = render_all([job], tmp_path / "cache", _executable())[job]
+    with Image.open(png) as img:
+        rgb = img.convert("RGB")
+        assert max(abs(a - b) for a, b in zip(rgb.getpixel((195, 10)), (15, 157, 118))) <= 12
+        assert min(rgb.getpixel((195, 400))) >= 255 - 12
+
+
+def _decode_at(path, t, size):
+    import imageio_ffmpeg
+    import numpy as np
+    w, h = size
+    proc = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", str(path),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True)
+    return np.frombuffer(proc.stdout, np.uint8).reshape(h, w, 3)
+
+
+def _bars(sc, name, out, size):
+    """The frame at 0.5 s and the colours of the status bar's and the app bar's centres."""
+    from annai.builder import scene_geometry
+    from annai.settings import effective_settings
+    from annai.stage import layout
+    video = layout(effective_settings(sc), sc.viewport, effective_settings(sc).output.scale)
+    g = scene_geometry(sc, name, effective_settings(sc, name), video)
+    f = _decode_at(out, 0.5, size)
+    x, y, w, h = g.content
+    return f, f[y - g.bar // 2, x + w // 2], f[y + 6, x + w // 2]
+
+
+def _near(px, rgb, tol=12):
+    return abs(px.astype(int) - rgb).max() <= tol
+
+
+@pytest.mark.browser
+def test_demo_text_alert_builds(tmp_path):
+    from PIL import Image
+
+    from annai.builder import build
+    demo = yaml.safe_load((Path(__file__).parents[1] / "examples" / "demo" / "devices.yaml")
+                          .read_text())
+    path = tmp_path / "d.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "1280x720",
+        "output": {"scale": 2, "size": "1080p"},
+        "style": {"accent": "#0f9d76", "frame": {"window": "browser", "theme": "dark"}},
+        "scenes": {"text_alert": demo["scenes"]["text_alert"]}}, sort_keys=False))
+    sc = load_scenario(path)
+    out = build(sc)
+    frame, bar, app = _bars(sc, "text_alert", out, (1920, 1080))
+    assert _near(bar, (0x0d, 0x85, 0x64)) and _near(app, (0x0f, 0x9d, 0x76))
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep / "text_alert.png")

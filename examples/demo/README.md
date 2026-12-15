@@ -7,7 +7,7 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
-devices.yaml          desktop, phone and tablet scenes in one video, plus a phone text-message still and two email scenes (see "Devices" below)
+devices.yaml          desktop, phone and tablet scenes in one video, plus a phone SMS scene and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
 base.yaml              shared settings, extended by the three scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
@@ -16,7 +16,6 @@ steps/summarize_board.py  run hook: captions progress and highlights the Done co
 emails/reminder.html   still shown as its own scene
 emails/reminder-body.html  the reminder without its own header block, for the email scene that draws one
 emails/overdue.eml     an email still for the phone: an HTML body with the logo inline through cid:
-screens/text-alert.png a 1080x2340 text-message screenshot, shown as a phone still
 brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
 brand/bed.ogg          a 20 s quiet pad, the showcase's music bed (see below)
@@ -120,8 +119,8 @@ change `timing.click_pause` and the recorded scenes show `stale`.
 
 ## Devices
 
-`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), a phone
-text-message still (`screens/text-alert.png`), a landscape tablet scene, and two email
+`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), a phone SMS
+scene drawn from the YAML (`sms:`), a landscape tablet scene, and two email
 scenes (`emails/overdue.eml` on a phone, `emails/reminder-body.html` on the desktop). The
 site has a viewport meta tag and one `@media (max-width: 700px)` block, so the phone
 shows the stacked board.

@@ -41,7 +41,19 @@ scenes:
 
   text_alert:
     device: phone
-    still: screens/text-alert.png # your own screenshot: fills the phone's screen, no bars
+    sms:                          # an SMS screen drawn from the YAML: no screenshot needed
+      name: Taskboard             # the contact in the app bar
+      time: "Today 8:02 AM"       # the separator above the first message
+      messages:                   # them: on the left, me: on the right; the accent comes from base.yaml
+        - them: "3 tasks are overdue: Renew the domain name, Reply to the venue about catering, Submit the expense report"
+        - me: "Snooze the domain one to Friday"
+        - them: "Done. ‘Renew the domain name’ is now due Fri Dec 19."
+        - me: "Mark catering done"
+        - them: "Nice! ‘Reply to the venue about catering’ is complete. 1 task still overdue."
+        - me: "Who has the expense report?"
+        - them: "Sam Rivera. Reply REMIND to nudge them."
+        - me: "REMIND"
+        - them: "Reminder sent to Sam."
     caption: "A text message tells you when tasks are overdue."
     hold: 3s
 

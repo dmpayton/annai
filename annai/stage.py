@@ -319,14 +319,15 @@ _LOCK = ('<svg viewBox="0 0 10 12"><path d="M2.8 5.2V3.6a2.2 2.2 0 0 1 4.4 0v1.6
 
 
 def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None = None,
-                host: str | None = None) -> str:
+                host: str | None = None, status: tuple[str, str] | None = None) -> str:
     """The frame page of a device window: the background over the canvas, the body at
     ``geo.window``, the screen (in the body colour: the page is pasted there) with its
     ``geo.strips`` stacked at its top, and the camera dot centred on the top bezel. The strips:
     ``status`` (the clock, signal, Wi-Fi and battery), ``address`` (a pill with a lock and
-    ``host``, escaped) and ``mail`` (the email header strip of ``header``). Rendered at device
-    scale ``geo.u`` like ``frame_html``: every length is a canvas px divided by ``u``. Loads
-    nothing by URL."""
+    ``host``, escaped) and ``mail`` (the email header strip of ``header``). ``status`` is the
+    status bar's ``(background, glyphs)`` colours (an SMS scene's): used when both are safe
+    colours, else the theme's. Rendered at device scale ``geo.u`` like ``frame_html``: every
+    length is a canvas px divided by ``u``. Loads nothing by URL."""
     from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
     bx, by, bw, bh = geo.window or (0, 0, 0, 0)
@@ -336,6 +337,8 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
     body_color, camera_color = _DEVICE_THEMES.get(look.theme, _DEVICE_THEMES["light"])
     theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
     status_bg, status_fg = _STATUS_THEMES.get(look.theme, _STATUS_THEMES["light"])
+    if status is not None and all(is_safe_color(c) for c in status):
+        status_bg, status_fg = (c.strip() for c in status)
 
     def px(v: float) -> str:  # canvas px to CSS px (``_css_px`` writes 0 as a bare "px")
         text = _css_px(v / u)

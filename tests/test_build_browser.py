@@ -909,3 +909,34 @@ def test_email_scenes_build_on_desktop_and_phone(tmp_path):
         assert g.device == "phone" and g.bar > 0
         assert near(f[y + h // 2, x + w // 2], green), name
         assert not near(f[y - g.bar // 2, x + w // 2], green), name
+
+
+def test_sms_scene_builds_with_a_tinted_status_bar(tmp_path):
+    """A phone SMS scene on a dark frame: the status bar is the darker accent, the app bar
+    under it the accent."""
+    from annai.cache import status
+    from annai.settings import effective_settings
+    from annai.stage import layout
+
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360", "output": {"size": "720p"},
+        "style": {"frame": {"theme": "dark"}},
+        "scenes": {"t": {"device": "phone", "hold": "1s", "sms": {
+            "name": "Taskboard", "accent": "#0f9d76",
+            "messages": [{"them": "Hi"}, {"me": "Hello"}]}}}}, sort_keys=False))
+    sc = load_scenario(path)
+    out = build(sc)
+    g = _geometry(sc, "t", layout(effective_settings(sc), sc.viewport, 1))
+    f = decode_at(out, 0.5, (1280, 720))
+    x, y, w, h = g.content
+
+    def near(px, rgb, tol=12):
+        return abs(px.astype(int) - rgb).max() <= tol
+
+    assert near(f[y - g.bar // 2, x + w // 2], (0x0D, 0x85, 0x64))  # the status bar
+    assert near(f[y + 6, x + w // 2], (0x0F, 0x9D, 0x76))  # the app bar
+    assert status(sc)["t"] == "ok"
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(f).save(keep / "sms-android.png")

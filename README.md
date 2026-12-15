@@ -844,9 +844,9 @@ scenes:
     device: phone
     start: /alerts/
     steps: [...]
-  sms:
+  inbox:
     device: phone
-    still: screens/text-alert.png
+    still: screens/inbox.png
   dashboard:
     device: tablet
     start: /dashboard/
@@ -896,8 +896,8 @@ scenes:
   The host follows the desktop frame's rules: `frame.host` replaces `base_url`'s host,
   a `go` to another site shows that site, a fixed-text `url:` is shown as written, and
   `url: false` hides the address bar and gives its height to the page. An email scene has
-  its header strip under the status bar; an HTML or SVG still the status bar only; an
-  image still (`.png`, `.jpg`, ...) no bars at all, since a phone screenshot has its own.
+  its header strip under the status bar; an HTML or SVG still and an SMS scene (see "SMS
+  scenes" below) the status bar only; an image still (`.png`, `.jpg`, ...) no bars at all, since a phone screenshot has its own.
 - **Which page size the site sees.** The page is the screen less the bars above it. With
   the default phone (390x844) a web scene's page is 390x772 (390x816 with `url: false`),
   an email body 390x752 and an HTML still 390x816; on the default tablet (820x1180) a web
@@ -959,6 +959,55 @@ scenes:
   with `!important` (as in any HTML still). Each email render has a 15 s limit; a timeout,
   or any other browser error, names the scene, and nothing is cached.
 - Not shown: attachments, threads, reply UI and mail-client branding.
+
+## SMS scenes
+
+A scene with an `sms:` key shows a phone messaging screen drawn from the YAML alone: no
+screenshot, nothing recorded.
+
+```yaml
+text_alert:
+  device: phone
+  sms:
+    look: android                # optional: android (default) or ios
+    name: Taskboard              # required: the contact shown in the app bar
+    time: "Today 8:02 AM"        # optional: the separator above the first message
+    accent: "#0f9d76"            # optional: app bar and outgoing bubbles
+    placeholder: "Text message"  # optional: composer hint
+    messages:                    # required, at least one
+      - them: "3 tasks are overdue: ..."
+      - me: "Snooze the domain one to Friday"
+  caption: "A text message tells you when tasks are overdue."
+  hold: 3s
+```
+
+| Key | Default | |
+|---|---|---|
+| `look` | `android` | `android` or `ios` |
+| `name` | required | the contact, in the app bar |
+| `time` | none | the separator above the first message; none when left out |
+| `accent` | the scenario's `style.accent` when it is a hex colour, else `#0f9d76` | a `#rgb` or `#rrggbb` colour: the app bar and your bubbles |
+| `placeholder` | `Text message` | the composer's hint |
+| `messages` | required | a list, each `them: text` (left, grey) or `me: text` (right, accent) |
+
+- **Where.** An SMS scene needs `device: phone` or `tablet`, from the scene, the scenario
+  or a base file; anything else is an error naming the scene.
+- **A scene kind of its own.** `sms:` cannot be combined with `still`, `steps`, `start`,
+  `setup` or `email`. It takes `caption`, `hold`, `voice`, `style` and `device`. Unknown
+  keys under `sms:` are errors.
+- **Text.** Numbers become text, so quote a time such as `"8:02"`, which YAML would read
+  as a number. Every text may be a per-language set, like a caption. Right-to-left text
+  (Arabic, Hebrew) reads in its own direction, in a bubble on its sender's side. Markup in
+  any text is shown as written, never parsed.
+- **The screen.** It is the device screen under the status bar; on the Android look the
+  status bar takes the darker accent with white clock and icons. Messages from the same
+  side group with tighter spacing. A conversation taller than the screen keeps the newest
+  messages and the composer in view; the oldest are cut off under the app bar. Bubbles
+  wrap at about 74% of a phone's width (60% on a tablet), long words and URLs included,
+  and keep their line breaks.
+- **Rendering.** The screen is rendered offline with JavaScript off, like an email still;
+  it loads nothing (the icons are inline SVG). Nothing is recorded: an edit to `sms:`
+  shows `rebuild` in `annai status`, never `stale`.
 
 ## Languages
 

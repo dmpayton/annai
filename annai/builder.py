@@ -35,6 +35,7 @@ from annai.render import (
     safe_accent, still_html,
 )
 from annai.settings import FrameLook, Settings, effective_settings, gif_size_for, scene_voice
+from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
 from annai.stage import (
     Geometry, address_segments, device_html, draws_frame, frame_html, full_canvas, layout,
@@ -228,18 +229,20 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     framed = draws_frame(video_look, viewport)
 
     def frame_job(g: Geometry, look: FrameLook, text: str | None,
-                  header: tuple[tuple[str, str], ...] | None = None) -> tuple:
-        """The key of the frame job for geometry ``g``, frame look ``look``, URL text and
-        email header (sorted ``(key, value)`` pairs, None: not an email): one job (one PNG)
-        per distinct set. Opaque, full canvas, device scale u. A device geometry draws its
-        body and bars (``device_html``: ``text`` is the address bar's host, ``header`` the
-        email header strip's), a desktop email the mail window (``mail_html``), any other the
-        desktop frame."""
-        key = ("frame", g, look, text, header)
+                  header: tuple[tuple[str, str], ...] | None = None,
+                  status: tuple[str, str] | None = None) -> tuple:
+        """The key of the frame job for geometry ``g``, frame look ``look``, URL text,
+        email header (sorted ``(key, value)`` pairs, None: not an email) and status bar
+        colours (an SMS scene's, None: the theme's): one job (one PNG) per distinct set.
+        Opaque, full canvas, device scale u. A device geometry draws its body and bars
+        (``device_html``: ``text`` is the address bar's host, ``header`` the email header
+        strip's), a desktop email the mail window (``mail_html``), any other the desktop
+        frame."""
+        key = ("frame", g, look, text, header, status)
         if key not in jobs:  # the HTML inlines the background image: build it once
             shown = dict(header) if header is not None else None
             if g.device is not None:
-                page = device_html(g, look, shown, host=text)
+                page = device_html(g, look, shown, host=text, status=status)
             elif shown is not None:
                 page = mail_html(g, look, shown)
             else:
@@ -249,16 +252,17 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         return key
 
     def segments(name: str, tl, g: Geometry, look: Settings,
-                 header: tuple[tuple[str, str], ...] | None = None) -> list[tuple[float, tuple]]:
+                 header: tuple[tuple[str, str], ...] | None = None,
+                 status: tuple[str, str] | None = None) -> list[tuple[float, tuple]]:
         """The scene's frame backgrounds: ``(start time, frame job key)``. A touch web
         scene has one per address bar host; another touch scene or an email scene
-        (``header``) one, its device or mail window; a desktop scene one per URL text when
-        framed."""
+        (``header``) one, its device (its status bar in ``status`` colours when given) or
+        mail window; a desktop scene one per URL text when framed."""
         if g.device is not None and any(kind == "address" for kind, _ in g.strips):
             return [(t, frame_job(g, look.frame, text))
                     for t, text in address_segments(sc, name, tl)]
         if g.device is not None or header is not None:
-            return [(0.0, frame_job(g, look.frame, None, header))]
+            return [(0.0, frame_job(g, look.frame, None, header, status))]
         if not framed:
             return []
         return [(t, frame_job(g, frame_look, text)) for t, text in url_segments(sc, name, tl)]
@@ -404,8 +408,14 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     wav, length = say(scene.caption)
                     hold = _voiced_hold(hold, timing.fade, length)
                     parts[name] = [(wav, timing.fade, length)]
-                header = None
-                if name in mails:  # untrusted HTML: rendered offline, under its header
+                header, status_colors = None, None
+                if scene.sms is not None:  # annai's own page: offline, no blur
+                    job = RenderJob(html=sms_html(sc, name), file=None,
+                                    viewport=page_viewport(sc, name), element=None,
+                                    transparent=False, scale=scale, offline=True,
+                                    label=f"scene {name}")
+                    status_colors = sms_status(sc, name)
+                elif name in mails:  # untrusted HTML: rendered offline, under its header
                     header, body = mails[name]
                     job = RenderJob(
                         html=body, file=None if body is not None else scene.still,
@@ -422,7 +432,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     caption_job(page)
                 plans.append((name, "still", (scene, hold, job, page,
                                               segments(name, None, geos[name], looks[name],
-                                                       header))))
+                                                       header, status_colors))))
         if resized:
             # Even when not --strict: frames of another size cannot be concatenated (the
             # writer would produce a short, garbled mp4), and resizing would misplace the
