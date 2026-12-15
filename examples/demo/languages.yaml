@@ -6,7 +6,7 @@
 title:
   en-us: Taskboard tour
   es-us: Recorrido por Taskboard
-site: demo                      # sites/demo.yaml
+extends: base.yaml               # base_url, accent, blur
 viewport: 1280x720
 languages: [en-us, es-us]       # no primary language; both are filmed
 

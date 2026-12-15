@@ -1,10 +1,10 @@
 # annai demo: a tour of the bundled Taskboard app (examples/demo/site).
 # Exercises every step verb, a setup hook, a run hook, a still, both cards and card styling.
 title: Taskboard tour
-site: demo                      # sites/demo.yaml
+extends: base.yaml               # base_url, accent, blur
 viewport: 1280x720
 
-style:                          # overrides the site's style, key by key
+style:                          # merges over base.yaml's style, key by key
   logo: brand/logo.svg          # shown above the title on both cards
 
 intro:
