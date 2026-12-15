@@ -330,7 +330,7 @@ def test_set_error_is_about_the_set_not_a_language(tmp_path):
     result = runner.invoke(cli.app, ["status", str(path)])
     assert result.exit_code == 2
     assert result.output.strip() == (
-        f"scenario {path.name}: scenes.overview.steps[0].caption: no value for es-us")
+        f"scenario {path.name} (with bases): scenes.overview.steps[0].caption: no value for es-us")
 
 
 def test_validation_error_names_its_language_once(tmp_path):
@@ -347,6 +347,15 @@ def test_full_path_error_gets_the_tag_after_the_path():
     assert cli._name_language("scenario s.yaml: a: no value for es-us", path, "es-US") == \
         "scenario s.yaml: a: no value for es-us"
     assert cli._name_language("boom", path, None) == "boom"
+
+
+def test_with_bases_errors_get_the_tag_once():
+    path = Path("/x/s.yaml")
+    assert cli._name_language("scenario /x/s.yaml (with bases): 'style' must be a mapping",
+                              path, "es-US") == \
+        "scenario /x/s.yaml (with bases) (es-us): 'style' must be a mapping"
+    assert cli._name_language("scenario s.yaml (with bases): a: no value for es-us", path,
+                              "es-US") == "scenario s.yaml (with bases): a: no value for es-us"
 
 
 def test_record_runs_every_language_in_listed_order(tmp_path, monkeypatch):

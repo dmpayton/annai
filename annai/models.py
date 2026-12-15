@@ -650,21 +650,27 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
 
 
-def _languages(data: dict, path: Path) -> list[str]:
+def _label(path: Path | str, inherited: dict) -> str:
+    """How errors found after the merge name the scenario: ``(with bases)`` says the key may
+    be written in one of its base files."""
+    return f"scenario {path}" + (" (with bases)" if inherited else "")
+
+
+def _languages(data: dict, path: Path, inherited: dict) -> list[str]:
     """The scenario's declared languages, canonical ([] when it declares none)."""
     if "languages" not in data:
         return []
     try:
         return parse_languages(data["languages"])
     except ValueError as exc:
-        raise ScenarioError(f"scenario {path.name}: {exc}") from None
+        raise ScenarioError(f"{_label(path.name, inherited)}: {exc}") from None
 
 
 def scenario_languages(path: Path) -> list[str]:
     """The canonical language tags a scenario declares ([] without ``languages:``)."""
     path = Path(path).resolve()
     own, inherited = _layers(path)
-    return _languages(merge(inherited, own), path)
+    return _languages(merge(inherited, own), path, inherited)
 
 
 def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | None:
@@ -691,12 +697,13 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
     root = path.parent
     own, inherited = _layers(path)
     merged = merge(inherited, own)
-    languages = _languages(merged, path)
+    where, short = _label(path, inherited), _label(path.name, inherited)
+    languages = _languages(merged, path, inherited)
     lang = _pick_language(languages, lang, path)
     try:
         data = resolve_sets({k: v for k, v in merged.items() if k != "languages"}, languages, lang)
     except ValueError as exc:
-        raise ScenarioError(f"scenario {path.name}: {exc}") from None
+        raise ScenarioError(f"{short}: {exc}") from None
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, dict) or not raw_scenes:
         raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
@@ -706,12 +713,12 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
     for key, allowed in SECTION_KEYS.items():
         sections[key] = data.get(key) or {}
         if not isinstance(sections[key], dict):
-            raise ScenarioError(f"scenario {path}: {key!r} must be a mapping")
-        _reject_unknown(sections[key], allowed, f"scenario {path}", f"{key}.")
+            raise ScenarioError(f"{where}: {key!r} must be a mapping")
+        _reject_unknown(sections[key], allowed, where, f"{key}.")
     raw_style = data.get("style") or {}
     if not isinstance(raw_style, dict):
-        raise ScenarioError(f"scenario {path}: 'style' must be a mapping")
-    settings = _parse_settings(data, raw_style, root, f"scenario {path}", "")
+        raise ScenarioError(f"{where}: 'style' must be a mapping")
+    settings = _parse_settings(data, raw_style, root, where, "")
     style = _parse_style(raw_style, root, "style")
     intro = _parse_card("intro", data.get("intro"), root)
     outro = _parse_card("outro", data.get("outro"), root)
@@ -725,7 +732,7 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
         if name in RESERVED_SCENES:
             raise ScenarioError(f"scene {name!r}: name is reserved")
         scenes[name] = _parse_scene(name, raw, root)
-    site_blur, own_blur = _blur(own, inherited, data, languages, lang)
+    site_blur, own_blur = _blur(inherited, data, languages, lang)
     try:
         site = Site(
             base_url=data["base_url"],
@@ -749,20 +756,18 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
             lang=lang,
         )
     except ValidationError as exc:
-        raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None
+        raise ScenarioError(f"{short}: {_fmt_validation(exc)}") from None
     _check_settings(sc, fetch_voices)
     return sc
 
 
-def _blur(own: dict, inherited: dict, data: dict, languages: list[str],
+def _blur(inherited: dict, data: dict, languages: list[str],
           lang: str | None) -> tuple[Any, Any]:
-    """(site part, scenario part) of the effective blur list (``split_blur``): a scenario that
-    repeats its bases' list first keeps that part as the site's, as with a site file."""
-    if own.get("blur") is None:
-        return split_blur(data.get("blur"), None)
+    """(site part, scenario part) of the blur list: what the bases blur, then what the
+    scenario adds (``merge`` already added them up into ``data``)."""
     try:
         base_blur = resolve_sets(inherited.get("blur"), languages, lang)
-    except ValueError:
+    except ValueError:  # a base set completed by the scenario's: all of it counts as own
         base_blur = None
     return split_blur(base_blur, data.get("blur"))
 

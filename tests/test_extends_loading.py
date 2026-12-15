@@ -116,28 +116,49 @@ def test_scenes_merge_by_name(tmp_path):
     assert sc.scenes["a"].steps[0].arg == "/new"
 
 
-def test_scenario_blur_replaces_base_blur(tmp_path):
+def test_scenario_blur_adds_to_base_blur(tmp_path):
     write(tmp_path, "base.yaml", {"base_url": "http://x", "blur": [".api-key"]})
     path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "blur": [".secret"],
-                                      "scenes": SCENES})
-    sc = load_scenario(path)
-    assert [*sc.site.blur, *sc.blur] == [".secret"]
-
-
-def test_blur_with_base_prefix_keeps_split(tmp_path):
-    write(tmp_path, "base.yaml", {"base_url": "http://x", "blur": [".api-key"]})
-    path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "blur": [".api-key", ".secret"],
                                       "scenes": SCENES})
     sc = load_scenario(path)
     assert sc.site.blur == [".api-key"]
     assert sc.blur == [".secret"]
 
 
-def test_empty_blur_clears_base_blur(tmp_path):
+def test_blur_accumulates_along_a_chain(tmp_path):
+    write(tmp_path, "core.yaml", {"base_url": "http://x", "blur": [".token"]})
+    write(tmp_path, "shared/base.yaml", {"extends": "../core.yaml", "blur": [".api-key"]})
+    path = write(tmp_path, "t.yaml", {"extends": "shared/base.yaml", "blur": [".secret"],
+                                      "scenes": SCENES})
+    sc = load_scenario(path)
+    assert sc.site.blur == [".token", ".api-key"]
+    assert sc.blur == [".secret"]
+
+
+def test_blur_duplicates_are_removed(tmp_path):
+    write(tmp_path, "a.yaml", {"base_url": "http://x", "blur": [".api-key", ".k"]})
+    write(tmp_path, "b.yaml", {"blur": [".k", ".api-key"]})
+    path = write(tmp_path, "t.yaml", {"extends": ["a.yaml", "b.yaml"],
+                                      "blur": [".api-key", ".secret", ".secret"], "scenes": SCENES})
+    sc = load_scenario(path)
+    assert sc.site.blur == [".api-key", ".k"]
+    assert sc.blur == [".secret"]
+
+
+def test_empty_blur_keeps_base_blur(tmp_path):
     write(tmp_path, "base.yaml", {"base_url": "http://x", "blur": [".api-key"]})
     path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "blur": [], "scenes": SCENES})
     sc = load_scenario(path)
-    assert (sc.site.blur, sc.blur) == ([], [])
+    assert (sc.site.blur, sc.blur) == ([".api-key"], [])
+
+
+def test_per_language_blur_adds_to_base_blur(tmp_path):
+    write(tmp_path, "base.yaml", {"base_url": "http://x", "languages": ["en-us", "es-us"],
+                                  "blur": [".api-key"]})
+    path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "scenes": SCENES,
+                                      "blur": {"en-us": [".en"], "es-us": [".es"]}})
+    sc = load_scenario(path, lang="es-us")
+    assert (sc.site.blur, sc.blur) == ([".api-key"], [".es"])
 
 
 def test_null_in_scenario_keeps_base_value(tmp_path):

@@ -74,12 +74,19 @@ def _languages(path: Path, wanted: Optional[list[str]]) -> list[Optional[str]]:
 def _name_language(message: str, path: Path, lang: Optional[str]) -> str:
     """Say which language a load error is about. Plain scenarios and per-language-set errors
     (``scenario <name>: ...``, about the set, not one language) keep their text; a message that
-    starts ``scenario <full path>:`` gets the tag after the path; anything else gets a prefix."""
-    if lang is None or message.startswith(f"scenario {path.name}:"):
+    starts ``scenario <full path>:`` gets the tag after the path; anything else gets a prefix.
+    Either name may carry `` (with bases)`` (the scenario extends base files)."""
+    def starts(label: str) -> str | None:
+        for head in (label, f"{label} (with bases)"):
+            if message.startswith(f"{head}:"):
+                return head
+        return None
+
+    if lang is None or starts(f"scenario {path.name}"):
         return message
     slug = tag_slug(lang)
-    full = f"scenario {path.resolve()}"
-    if message.startswith(f"{full}:"):
+    full = starts(f"scenario {path.resolve()}")
+    if full:
         return f"{full} ({slug}){message[len(full):]}"
     return f"scenario {path.name} ({slug}): {message}"
 

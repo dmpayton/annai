@@ -12,7 +12,25 @@ def test_merge_mappings_key_by_key():
 
 
 def test_merge_lists_and_scalars_replace():
-    assert merge({"blur": [".a"], "title": "A"}, {"blur": [".b"], "title": "B"}) == {"blur": [".b"], "title": "B"}
+    assert merge({"style": {"k": [1]}, "title": "A"}, {"style": {"k": [2]}, "title": "B"}) == \
+        {"style": {"k": [2]}, "title": "B"}
+
+
+def test_merge_blur_adds_instead_of_replacing():
+    # a secret blurred in a base must never be dropped by a scenario that blurs more
+    assert merge({"blur": [".a", ".b"]}, {"blur": [".b", ".c", ".c"]}) == {"blur": [".a", ".b", ".c"]}
+    assert merge({"blur": [".a"]}, {"blur": []}) == {"blur": [".a"]}
+    assert merge({"blur": [".a"]}, {"blur": None}) == {"blur": [".a"]}
+    assert merge({}, {"blur": [".a"]}) == {"blur": [".a"]}
+
+
+def test_merge_blur_with_per_language_sets():
+    assert merge({"blur": [".a"]}, {"blur": {"en-us": [".e"], "es-us": [".s"]}}) == \
+        {"blur": {"en-us": [".a", ".e"], "es-us": [".a", ".s"]}}
+    assert merge({"blur": {"en-us": [".e"], "es-us": [".s"]}}, {"blur": [".a"]}) == \
+        {"blur": {"en-us": [".e", ".a"], "es-us": [".s", ".a"]}}
+    assert merge({"blur": {"en-us": [".e"]}}, {"blur": {"en-us": [".x"], "es-us": [".s"]}}) == \
+        {"blur": {"en-us": [".e", ".x"], "es-us": [".s"]}}
 
 
 def test_merge_null_keeps_base():
@@ -100,19 +118,16 @@ def test_origin(tmp_path):
     assert origin("x", tmp_path) == tmp_path
 
 
-@pytest.mark.parametrize("inherited, own, expected", [
-    ([".api-key"], None, ([".api-key"], [])),
+@pytest.mark.parametrize("inherited, effective, expected", [
+    ([".api-key"], [".api-key"], ([".api-key"], [])),
     (None, None, ([], [])),
     (None, [".s"], ([], [".s"])),
-    ([".api-key"], [".api-key", ".secret"], ([".api-key"], [".secret"])),   # the compat migration
-    ([".api-key"], [".secret"], ([], [".secret"])),                         # replace, not append
-    ([], [".s"], ([], [".s"])),
-    ([".api-key"], [], ([], [])),                                           # blur: [] clears
-    ([".api-key"], [".api-key"], ([".api-key"], [])),                       # own equals inherited
-    ([".a"], "oops", ([], "oops")),                                         # pydantic reports it
+    ([".api-key"], [".api-key", ".secret"], ([".api-key"], [".secret"])),   # the compat fixture
+    ([".a", ".a"], [".a", ".b", ".b"], ([".a"], [".b"])),                   # duplicates removed
+    ([".a"], "oops", ([".a"], "oops")),                                     # pydantic reports it
 ])
-def test_split_blur(inherited, own, expected):
-    assert split_blur(inherited, own) == expected
+def test_split_blur(inherited, effective, expected):
+    assert split_blur(inherited, effective) == expected
 
 
 def test_split_blur_compares_tagged_with_plain(tmp_path):

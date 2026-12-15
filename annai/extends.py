@@ -63,10 +63,38 @@ def _merge_maps(base: dict, over: dict, keep_null: bool) -> dict:
     return out
 
 
+def _dedup(items: list) -> list:
+    out: list = []
+    for item in items:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _add_blur(base: Any, over: Any) -> Any:
+    """``blur`` adds up across layers (base selectors first, duplicates dropped), so a file
+    that blurs more never un-blurs what a base hides. Per-language sets add per tag; any
+    other shape falls back to the plain merge rule (the loader then reports it)."""
+    if over is None:
+        return copy.deepcopy(base)
+    if base is None:
+        return copy.deepcopy(over)
+    if isinstance(base, list) and isinstance(over, list):
+        return copy.deepcopy(_dedup([*base, *over]))
+    if isinstance(base, list) and isinstance(over, dict):
+        return {t: _add_blur(base, v if v is not None else []) for t, v in over.items()}
+    if isinstance(base, dict) and isinstance(over, list):
+        return {t: _add_blur(v if v is not None else [], over) for t, v in base.items()}
+    if isinstance(base, dict) and isinstance(over, dict):
+        return {t: _add_blur(base.get(t), over.get(t)) for t in {**base, **over}}
+    return _merge_values(base, over)
+
+
 def merge(base: dict, over: dict) -> dict:
     """Layer ``over`` on ``base``: mappings merge per key, lists and scalars replace, null keeps
     the base. ``scenes`` merge by name, a same-named scene replaced whole (even by null).
-    The top-level ``extends`` key is never copied."""
+    ``blur`` adds instead of replacing (``_add_blur``). The top-level ``extends`` key is never
+    copied."""
     base = {k: v for k, v in base.items() if k != "extends"}
     over = {k: v for k, v in over.items() if k != "extends"}
     out = _merge_maps(
@@ -83,13 +111,16 @@ def merge(base: dict, over: dict) -> dict:
         scenes = copy.deepcopy(b)
     if scenes is not None:
         out["scenes"] = scenes
+    blur = _add_blur(base.get("blur"), over.get("blur"))
+    if blur is not None:
+        out["blur"] = blur
     return out
 
 
-def split_blur(inherited: Any, own: Any) -> tuple[Any, Any]:
-    """Split a scenario's blur list into (site part, scenario part), keeping hash input stable."""
-    if own is None:
-        return (inherited or [], [])
-    if isinstance(own, list) and isinstance(inherited, list) and own[: len(inherited)] == inherited:
-        return (inherited, own[len(inherited):])
-    return ([], own)
+def split_blur(inherited: Any, effective: Any) -> tuple[Any, Any]:
+    """(site part, scenario part) of the effective blur list: the bases' selectors, then the
+    rest. Hashing the two apart keeps fingerprints as they were with a site file."""
+    site = _dedup(inherited) if isinstance(inherited, list) else []
+    if not isinstance(effective, list):
+        return (site, effective if effective is not None else [])
+    return (site, [item for item in _dedup(effective) if item not in site])

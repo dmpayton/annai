@@ -19,12 +19,15 @@ def touch_stills(root, scenes):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-def make_scenario(tmp_path, scenes, **extra):
+def make_scenario(tmp_path, scenes, *, plain=False, **extra):
+    """A scenario extending ``shared/base.yaml`` (just ``base_url``), or with ``plain`` one
+    that sets ``base_url`` itself and has no bases."""
     touch_stills(tmp_path, scenes)
     (tmp_path / "shared").mkdir(exist_ok=True)
     (tmp_path / "shared" / "base.yaml").write_text("base_url: http://x\n")
+    head = {"base_url": "http://x"} if plain else {"extends": "shared/base.yaml"}
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({**head, "scenes": scenes, **extra}))
     return path
 
 
@@ -185,10 +188,10 @@ def test_unknown_scenario_key_rejected(tmp_path):
 
 @pytest.mark.parametrize("extra, key, where", [
     ("blurr: ['.x']\n", "blurr", r"base file .*base\.yaml"),
-    # nested keys are checked after the merge, naming the scenario
-    ("auth: {hook: a.py, token: x}\n", "auth.token", r"t\.yaml"),
-    ("browser: {exe: /x}\n", "browser.exe", r"t\.yaml"),
-    ("style: {colour: red}\n", "style.colour", r"t\.yaml"),
+    # nested keys are checked after the merge: the scenario "with bases"
+    ("auth: {hook: a.py, token: x}\n", "auth.token", r"t\.yaml \(with bases\)"),
+    ("browser: {exe: /x}\n", "browser.exe", r"t\.yaml \(with bases\)"),
+    ("style: {colour: red}\n", "style.colour", r"t\.yaml \(with bases\)"),
 ])
 def test_unknown_base_key_rejected(tmp_path, extra, key, where):
     path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
@@ -515,14 +518,14 @@ def test_base_timing_block_parsed(tmp_path):
 ])
 def test_bad_settings_blocks_rejected(tmp_path, extra, match):
     with pytest.raises(ScenarioError, match=match):
-        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, **extra))
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, plain=True, **extra))
 
 
 @pytest.mark.parametrize("base,match", [
     # a base's blocks are checked after the merge, like the scenario's own
     ({"timing": {"fade": "5s"}}, r"^timing: key 'fade': must be a number from 0 to 2"),
-    ({"timing": {"bogus": 1}}, r"t\.yaml: unknown key 'timing\.bogus'$"),
-    ({"output": {"bogus": 4}}, r"t\.yaml: unknown key 'output\.bogus'$"),
+    ({"timing": {"bogus": 1}}, r"t\.yaml \(with bases\): unknown key 'timing\.bogus'$"),
+    ({"output": {"bogus": 4}}, r"t\.yaml \(with bases\): unknown key 'output\.bogus'$"),
     ({"style": {"zoom": {"speed": 2}}}, r"^style: unknown key 'zoom\.speed'$"),
 ])
 def test_bad_base_settings_blocks_rejected(tmp_path, base, match):
