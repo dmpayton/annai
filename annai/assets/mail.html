@@ -26,12 +26,14 @@
     font-size: 14px; font-weight: 500;
   }
   #subject { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .85; }
-  /* The header block: From, To and Date, a divider at its bottom edge. */
+  /* The header block: From, To and Date right under the title bar, a divider at its bottom
+     edge. Its height fits its lines (stage.mail_header_height: 4 px above, 22 px lines,
+     6 px gaps, 14 px below). */
   #header {
     flex: none; box-sizing: border-box; overflow: hidden;
-    height: {{header}}; padding: 0 20px;
-    display: flex; flex-direction: column; justify-content: center; gap: 4px;
-    font-size: 13px; line-height: 1.35;
+    height: {{header}}; padding: 4px 20px 14px;
+    display: flex; flex-direction: column; justify-content: flex-start; gap: 6px;
+    font-size: 13px; line-height: 22px;
     box-shadow: inset 0 -{{divider}} 0 rgba(127, 127, 127, .35);
   }
   .line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

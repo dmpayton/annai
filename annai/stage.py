@@ -83,6 +83,11 @@ class Geometry:
 
 BAR = 40  # CSS px, the browser window's title bar
 MAIL_HEADER = 96  # CSS px, the mail window's header (From, To, Subject) under its title bar
+# The header block's padding (top: the lines sit right under the title bar; bottom: above the
+# divider), line height and gap between lines, in CSS px: three lines fill MAIL_HEADER
+# exactly; fewer give a shorter block (mail_header_height).
+MAIL_PAD_TOP, MAIL_PAD_BOTTOM, MAIL_LINE, MAIL_GAP = 4, 14, 22, 6
+MAIL_LINES = ("from", "to", "date")  # the header block's lines; the subject is the title
 TOUCH_MAIL_HEADER = 64  # CSS px of a device's screen, its email header strip
 DEVICE_WINDOWS = ("phone", "tablet")  # internal windows: a device body around the screen
 BEZEL = {"phone": 0.035, "tablet": 0.05}  # of the screen's short side
@@ -95,8 +100,18 @@ def _no_room(frame: FrameLook, width: int, height: int) -> ValueError:
                       f"the {width}x{height} canvas")
 
 
+def mail_header_height(header: Mapping[str, str]) -> int:
+    """The mail window's header block in CSS px for ``header``: just tall enough for its
+    From, To and Date lines (a missing one is not drawn), 0 with none."""
+    lines = sum(1 for key in MAIL_LINES if header.get(key))
+    if not lines:
+        return 0
+    return MAIL_PAD_TOP + MAIL_PAD_BOTTOM + lines * MAIL_LINE + (lines - 1) * MAIL_GAP
+
+
 def layout(settings: Settings, viewport: tuple[int, int], scale: int,
-           screen: tuple[int, int] | None = None, header: int = 0) -> Geometry:
+           screen: tuple[int, int] | None = None, header: int = 0,
+           mail_header: int = MAIL_HEADER) -> Geometry:
     """Contain the page in the canvas inside the frame's padding and title bar, centred
     (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
     the padding leaves no room for the page.
@@ -104,7 +119,8 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     ``viewport`` is the scenario's: it sets the canvas and ``u``. The device windows
     (``phone``, ``tablet``) need ``screen``, the device's viewport in CSS px (or an image's
     px size), and give ``header`` CSS px of the screen's top to an email header strip; the
-    other windows ignore both."""
+    other windows ignore both. The mail window's header block is ``mail_header`` CSS px
+    (``mail_header_height``)."""
     width, height = canvas_size(settings.output, viewport, scale)
     u = min(width, height) / min(viewport)
     frame = settings.frame
@@ -115,7 +131,7 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     page = (viewport[0] * scale, viewport[1] * scale)
     windowed = frame.window != "none"
     bar = (round(BAR * u) if frame.window == "browser"
-           else round((BAR + MAIL_HEADER) * u) if frame.window == "mail" else 0)
+           else round((BAR + mail_header) * u) if frame.window == "mail" else 0)
     pad = round(frame.padding * u)
     room = (width - 2 * pad, height - 2 * pad - bar)
     if room[0] < 2 or room[1] < 2:
@@ -319,7 +335,7 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
 def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
     """The frame page of the mail window: the window as ``frame_html`` draws it (radius,
     shadow, theme) without traffic lights or URL field, the subject centred in its title bar
-    (``BAR`` CSS px), then a ``MAIL_HEADER`` block of From (name bold, ``<address>`` muted),
+    (``BAR`` CSS px), then the header block (``geo.bar`` less the title bar) of From (name bold, ``<address>`` muted),
     To and Date lines over a divider. A missing value drops its line. Loads nothing by URL."""
     from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
@@ -327,7 +343,7 @@ def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
     theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
     bar = round(BAR * u)
     lines = []
-    for key, label in (("from", "From:"), ("to", "To:"), ("date", "Date:")):
+    for key, label in zip(MAIL_LINES, ("From:", "To:", "Date:")):
         value = header.get(key)
         if not value:
             continue

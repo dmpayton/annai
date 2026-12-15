@@ -1832,7 +1832,7 @@ def test_touch_geometry_upscale_warned_once(tmp_path, fakes, device_frames):
 
 # --- email scenes (Task 7) -----------------------------------------------------------------
 
-from annai.stage import TOUCH_MAIL_HEADER, mail_html  # noqa: E402
+from annai.stage import BAR, MAIL_HEADER, TOUCH_MAIL_HEADER, mail_header_height, mail_html  # noqa: E402
 
 _EML = (b"From: Taskboard <n@t.app>\r\nSubject: Overdue\r\nDate: Mon 8:02 AM\r\n"
         b"Content-Type: text/html; charset=utf-8\r\n\r\n<p style='color:red'>Body</p>\r\n")
@@ -1848,9 +1848,14 @@ def test_desktop_email_still_renders_offline_in_a_mail_window(tmp_path, fakes, s
     assert body == RenderJob(html=None, file=sc.scenes["m"].still, viewport=(640, 360),
                              element=None, transparent=False, blur=(".k",), scale=2,
                              offline=True)
+    assert body.label == "scene m"  # named in an offline render's errors
     look = effective_settings(sc, "m")
     assert look.frame.window == "mail"
-    geo = layout(look, sc.viewport, 2)
+    # the header block fits its two lines (From, Date): shorter than the three-line block
+    assert mail_header_height({"from": "A", "date": "Mon"}) < MAIL_HEADER
+    geo = layout(look, sc.viewport, 2,
+                 mail_header=mail_header_height({"from": "A", "date": "Mon"}))
+    assert geo.bar == round((BAR + mail_header_height({"from": "x", "date": "y"})) * geo.u)
     assert scene_geometry(sc, "m", look, layout(effective_settings(sc), sc.viewport, 2)) == geo
     page = mail_html(geo, look.frame, {"from": "A <a@x.org>", "subject": "Hi <b>",
                                        "date": "Mon"})
@@ -1888,8 +1893,9 @@ def test_desktop_eml_still_body_is_an_html_job(tmp_path, fakes, stills, device_f
     (body,) = [j for j in fakes["jobs"] if j.offline]
     assert body.file is None and body.viewport == (640, 360) and "Body" in body.html
     look = effective_settings(sc, "m")
-    page = mail_html(layout(look, sc.viewport, 1), look.frame,
-                     {"from": "Taskboard <n@t.app>", "subject": "Overdue", "date": "Mon 8:02 AM"})
+    header = {"from": "Taskboard <n@t.app>", "subject": "Overdue", "date": "Mon 8:02 AM"}
+    page = mail_html(layout(look, sc.viewport, 1, mail_header=mail_header_height(header)),
+                     look.frame, header)
     assert any(j.html == page for j in fakes["jobs"])
 
 
@@ -1909,7 +1915,7 @@ def test_email_frames_one_per_distinct_header(tmp_path, fakes, stills, device_fr
                                     "m3": {"still": "m.html", "email": {"subject": "B"}}}})
     build(sc)
     look = effective_settings(sc, "m1")
-    geo = layout(look, sc.viewport, 1)
+    geo = layout(look, sc.viewport, 1, mail_header=0)  # a subject only: no header lines
     want = {mail_html(geo, look.frame, {"subject": s}) for s in ("A", "B")}
     pages = [j.html for j in fakes["jobs"] if j.html in want]
     assert sorted(pages) == sorted(want)  # each once

@@ -1,11 +1,14 @@
 """End-to-end: record a page with a top-layer dialog, build it, check the overlay is on top."""
 
+import base64
 import functools
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
+from io import BytesIO
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -601,10 +604,10 @@ def pixel(png, x, y):
         return img.convert("RGB").getpixel((x, y))
 
 
-def _offline(tmp_path, html=None, file=None, viewport=(320, 240), blur=()):
+def _offline(tmp_path, html=None, file=None, viewport=(320, 240), blur=(), label=None):
     from annai.render import RenderJob, render_all
     job = RenderJob(html=html, file=file, viewport=viewport, element=None, transparent=False,
-                    blur=blur, offline=True)
+                    blur=blur, offline=True, label=label)
     return render_all([job], tmp_path / "cache", executable_for_tests())[job]
 
 
@@ -619,7 +622,6 @@ def test_offline_render_runs_nothing_and_fetches_nothing(tmp_path, server):
             "<img src=x onerror=\"document.body.style.background='red'\">"
             f"<meta http-equiv=refresh content='0;url={url}/away'></body>")
     png = _offline(tmp_path, html=html)
-    import time
     time.sleep(0.3)  # a late request or connection would show by now
     assert pixel(png, 160, 120) == pytest.approx((0, 200, 0), abs=12)
     assert server.hits == [] and server.connections == 0
@@ -658,24 +660,90 @@ def test_offline_eml_body_reads_no_file(tmp_path):
         assert not (r > 150 and g < 60 and b < 60), (x, (r, g, b))
 
 
-def test_offline_render_still_blurs(tmp_path):
-    html = ("<body style='margin:0;background:#fff'><div class='s' style='font:700 40px monospace;"
-            "padding:20px'>SECRET 12345</div></body>")
-    plain, blurred = (_offline(tmp_path / n, html=html, blur=b, viewport=(400, 100))
-                      for n, b in (("a", ()), ("b", (".s",))))
+def _variance(path):
+    with Image.open(path) as img:
+        return np.asarray(img.convert("L"), dtype=float).var()
 
-    def variance(path):
-        with Image.open(path) as img:
-            return np.asarray(img.convert("L"), dtype=float).var()
 
-    assert variance(blurred) < variance(plain) * 0.6
-    # an .html still: the blur is served with the page (no script runs to add it); a selector
-    # cannot close the style element and inject markup
+_SECRET = ("<body style='margin:0;background:#fff'><div class='s' style='font:700 40px monospace;"
+           "padding:20px'>SECRET 12345</div>")
+# Unclosed endings that turn whatever follows them into text or inert content: a style
+# appended to the document would be swallowed. The blur must not depend on the document.
+_TAILS = ("", "<!--", "<template>", "<textarea>", "<title>", "<xmp>", "<plaintext>",
+          "<noembed>", "<script>",
+          "<meta http-equiv='Content-Security-Policy' content=\"style-src 'none'\">")
+
+
+@pytest.mark.parametrize("tail", _TAILS)
+def test_offline_render_still_blurs(tmp_path, tail):
+    """Blur applies to an email body (an HTML job) and an .html still (a file job) whatever
+    the document ends with; a selector cannot close a style element and inject markup."""
     page = tmp_path / "p.html"
-    page.write_text(html)
-    plain, blurred = (_offline(tmp_path / n, file=page, blur=b, viewport=(400, 100))
-                      for n, b in (("c", ()), ("d", (".s", "</style><p>x"))))
-    assert variance(blurred) < variance(plain) * 0.6
+    page.write_text(_SECRET + tail)
+    for kind, src in (("html", {"html": _SECRET + tail}), ("file", {"file": page})):
+        plain, blurred = (_offline(tmp_path / f"{kind}{n}", blur=b, viewport=(400, 100), **src)
+                          for n, b in (("a", ()), ("b", (".s", "</style><p>x"))))
+        assert _variance(blurred) < _variance(plain) * 0.6, (kind, tail)
+
+
+def test_offline_html_still_stays_on_its_page(tmp_path):
+    """A meta refresh to a sibling page (JavaScript is not needed for it) does not replace
+    the email: the top frame loads the still and nothing else."""
+    (tmp_path / "other.html").write_text(
+        "<body style='margin:0;background:#c80000'><div class=s>OTHER 12345</div></body>")
+    page = tmp_path / "p.html"
+    page.write_text("<meta http-equiv=refresh content='0;url=other.html'>"
+                    "<body style='margin:0;background:#00c800'></body>")
+    png = _offline(tmp_path, file=page, viewport=(200, 100))
+    time.sleep(0.3)
+    assert pixel(png, 100, 50) == pytest.approx((0, 200, 0), abs=12)
+
+
+@pytest.mark.parametrize("embed", [
+    "<iframe src='secret.txt' style='border:0;width:380px;height:80px'></iframe>",
+    "<iframe src='other.html' style='border:0;width:380px;height:80px'></iframe>",
+    "<object data='secret.txt' style='width:380px;height:80px'></object>",
+    "<object data='other.html' type='text/html' style='width:380px;height:80px'></object>",
+    "<iframe src='./' style='border:0;width:380px;height:80px'></iframe>",
+    "<embed src='secret.txt' style='width:380px;height:80px'>",
+])
+def test_offline_html_still_shows_no_sibling_file(tmp_path, embed):
+    """An .html still loads images, stylesheets and fonts from its folder, never a sibling
+    file as a document (a frame, object or embed) or a directory listing."""
+    (tmp_path / "secret.txt").write_text("TOKEN=" + "#" * 200)
+    (tmp_path / "other.html").write_text(
+        "<body style='margin:0;background:#000;color:#000'>OTHER</body>")
+    page = tmp_path / "p.html"
+    page.write_text(f"<body style='margin:0;background:#fff'>{embed}</body>")
+    png = _offline(tmp_path / "c", file=page, viewport=(400, 100))
+    with Image.open(png) as img:
+        grey = np.asarray(img.convert("L"))
+    assert grey.min() > 200, embed  # nothing drawn: the white page only
+
+
+def test_offline_timeouts_name_the_scene(tmp_path, monkeypatch):
+    """A render that does not finish in time is a RenderError naming the job (the scene),
+    whether it stalls loading or taking the screenshot."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    from annai import render
+    monkeypatch.setattr(render, "OFFLINE_TIMEOUT_MS", 500)
+    monkeypatch.setattr(render, "_offline_route", lambda document: lambda route: None)  # silent
+    with pytest.raises(render.RenderError, match=r"^scene m: the offline render did not "
+                                                 r"finish within 0\.5 s$"):
+        _offline(tmp_path / "a", html="<img src='http://127.0.0.1:9/x.png'>", label="scene m")
+    monkeypatch.undo()
+
+    def stall(page, job, target):
+        raise PlaywrightTimeoutError("Timeout 15000ms exceeded.")
+
+    monkeypatch.setattr(render, "_capture", stall)
+    with pytest.raises(render.RenderError, match=r"^scene n: the offline render did not finish"):
+        _offline(tmp_path / "b", html="<p>x</p>", label="scene n")
+    page = tmp_path / "p.html"
+    page.write_text("<p>x</p>")
+    with pytest.raises(render.RenderError, match=r"^p\.html: the offline render did not"):
+        _offline(tmp_path / "c", file=page)
 
 
 def test_email_scenes_build_on_desktop_and_phone(tmp_path):
@@ -688,8 +756,6 @@ def test_email_scenes_build_on_desktop_and_phone(tmp_path):
     from annai.stage import layout
 
     (tmp_path / "mail.html").write_text("<body style='margin:0;background:#00c800'></body>")
-    import base64
-    from io import BytesIO
     buf = BytesIO()
     Image.new("RGB", (400, 800), (0, 200, 0)).save(buf, "PNG")
     logo = base64.b64encode(buf.getvalue()).decode()

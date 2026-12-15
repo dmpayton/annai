@@ -636,6 +636,18 @@ def test_layout_mail_window():
     assert y == geo.window[1] + geo.bar and h + geo.bar == geo.window[3]
 
 
+def test_mail_header_height_fits_its_lines():
+    from annai.stage import MAIL_GAP, MAIL_LINE, MAIL_PAD_BOTTOM, MAIL_PAD_TOP, mail_header_height
+    pad = MAIL_PAD_TOP + MAIL_PAD_BOTTOM
+    assert mail_header_height({"from": "a", "to": "b", "date": "c", "subject": "s"}) == MAIL_HEADER
+    assert mail_header_height({"from": "a", "date": "c"}) == pad + 2 * MAIL_LINE + MAIL_GAP
+    assert mail_header_height({"to": "b"}) == pad + MAIL_LINE
+    assert mail_header_height({"subject": "s", "from": ""}) == 0
+    look = resolve({"style.frame": {"window": "mail"}})
+    short = layout(look, (1280, 720), 1, mail_header=44)
+    assert short.bar == BAR + 44 and short.content[3] > layout(look, (1280, 720), 1).content[3]
+
+
 def test_draws_frame_for_device_and_mail_windows(monkeypatch):
     import annai.stage as stage
 

@@ -36,7 +36,7 @@ from annai.settings import FrameLook, Settings, effective_settings, gif_size_for
 from annai.sprites import parse_color
 from annai.stage import (
     TOUCH_MAIL_HEADER, Geometry, device_html, draws_frame, frame_html, full_canvas, layout,
-    mail_html, scene_plan, upscale_warning, url_segments,
+    mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -153,20 +153,26 @@ def _voiced_hold(hold: float, fade: float, voice: float) -> float:
 _MARKUP = (".html", ".htm", ".svg")  # stills rendered by Chromium; anything else is a raster
 
 
-def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry) -> Geometry:
+def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
+                   header: dict[str, str] | None = None) -> Geometry:
     """Where scene ``name`` (``look``: its settings) goes on the canvas. Cards and desktop
     scenes share ``video_geo``; a desktop email scene has its mail window (``look`` says
-    so). A touch scene's page is its device's screen: the device viewport for a recorded
+    so), its header block as tall as ``header`` (the scene's ``email_header``, read when not
+    given) needs. A touch scene's page is its device's screen: the device viewport for a recorded
     scene or an HTML/SVG still (rendered at that viewport), less the email header strip for
     an email scene, the image's own px size for a raster still, whose page is then the screen
     as shown (the image is filled to it, never resized again). The canvas and ``u`` stay the
-    scenario's. Raises ValueError (no room for the page) or OSError (an unreadable image)."""
+    scenario's. Raises ValueError (no room for the page; MailError, an unreadable .eml) or
+    OSError (an unreadable image)."""
     if name in ("_intro", "_outro"):
         return video_geo
     scale = look.output.scale
     scene = sc.scenes[name]
     if not is_touch(scene_device(sc, name)):
-        return layout(look, sc.viewport, scale) if is_email(scene) else video_geo
+        if not is_email(scene):
+            return video_geo
+        shown = email_header(sc, name) if header is None else header
+        return layout(look, sc.viewport, scale, mail_header=mail_header_height(shown))
     if is_email(scene):
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
                       header=TOUCH_MAIL_HEADER)
@@ -314,11 +320,15 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         mails: dict[str, tuple[tuple[tuple[str, str], ...], str | None]] = {}
         for name in states:
             try:
-                geos[name] = scene_geometry(sc, name, looks[name], geo)
+                header = None
                 if name in sc.scenes and is_email(sc.scenes[name]):
-                    still = sc.scenes[name].still
-                    body = read_eml(still)[1] if still.suffix.lower() == ".eml" else None
-                    mails[name] = (tuple(sorted(email_header(sc, name).items())), body)
+                    scene = sc.scenes[name]
+                    own, body = ({}, None)
+                    if scene.still.suffix.lower() == ".eml":  # read once: header and body
+                        own, body = read_eml(scene.still)
+                    header = {**own, **(scene.email or {})}  # as email_header gives it
+                    mails[name] = (tuple(sorted(header.items())), body)
+                geos[name] = scene_geometry(sc, name, looks[name], geo, header)
             except (ValueError, MailError) as e:
                 raise BuildError(f"scene {name}: {e}") from None
             g = geos[name]
@@ -400,7 +410,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     job = RenderJob(
                         html=body, file=None if body is not None else scene.still,
                         viewport=(w, h - TOUCH_MAIL_HEADER) if geos[name].device else (w, h),
-                        element=None, transparent=False, blur=blur, scale=scale, offline=True)
+                        element=None, transparent=False, blur=blur, scale=scale, offline=True,
+                        label=f"scene {name}")
                 else:
                     job = still_job(scene.still, device_viewport(sc, name))
                 if job is not None:

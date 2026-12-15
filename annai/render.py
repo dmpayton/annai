@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -243,6 +243,9 @@ class RenderJob:
     # Untrusted HTML (an email body): rendered with JavaScript off and nothing fetched but
     # ``data:`` URIs and, for a file job, files in the file's own folder (``render_all``).
     offline: bool = False
+    # Who the PNG is for (``scene m``), named in an offline render's errors. Not in the key,
+    # and not compared: equal jobs stay one render.
+    label: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if (self.html is None) == (self.file is None):
@@ -330,11 +333,18 @@ def _file_path(url: str) -> Path | None:
         return None
 
 
-def _offline_route(document: Path | None, style: str):
-    """The route handler of an offline render. ``document`` (a file job's page) is served
-    with ``style`` appended; ``data:`` URLs and ``file:`` URLs in the document's folder load;
-    any other navigation gets an empty 204 (the browser stays on the page); every other
-    request is aborted. Every request is answered, so nothing waits on the handler."""
+# The ``file:`` requests an offline ``.html`` still may make in its own folder: what a page
+# shows by itself. A frame, object or document load could show a sibling file as text.
+_FILE_TYPES = ("image", "stylesheet", "font")
+
+
+def _offline_route(document: Path | None):
+    """The route handler of an offline render, navigations first: the top frame's load of
+    ``document`` (a file job's page) goes through; every other navigation, a subframe's too,
+    gets an empty 204 (the browser stays on the page, a frame stays blank). Then ``data:``
+    URLs load, and images, stylesheets and fonts that are files in the document's folder
+    (symlinks resolved; never a directory); every other request is aborted. Every request is
+    answered, so nothing waits on the handler."""
     folder = document.parent if document is not None else None
 
     def handle(route) -> None:
@@ -342,15 +352,16 @@ def _offline_route(document: Path | None, style: str):
             request = route.request
             url = request.url
             path = _file_path(url)
-            if (document is not None and path == document and request.is_navigation_request()
-                    and request.frame.parent_frame is None):
-                route.fulfill(status=200, content_type="text/html",
-                              body=document.read_bytes() + style.encode())
+            if request.is_navigation_request():
+                if (document is not None and path == document
+                        and request.frame.parent_frame is None):
+                    route.continue_()
+                else:
+                    route.fulfill(status=204, body="")
             elif url[:5].lower() == "data:" or (
-                    folder is not None and path is not None and path.is_relative_to(folder)):
+                    folder is not None and path is not None and path.is_relative_to(folder)
+                    and request.resource_type in _FILE_TYPES and path.is_file()):
                 route.continue_()
-            elif request.is_navigation_request():
-                route.fulfill(status=204, body="")
             else:
                 route.abort()
         except Exception:  # never leave a request hanging: refuse it
@@ -361,33 +372,52 @@ def _offline_route(document: Path | None, style: str):
     return handle
 
 
+def _add_style(context, page, css: str) -> None:
+    """Add ``css`` to the page's top frame as a stylesheet of its own, through the DevTools
+    protocol: no script runs in the page (JavaScript is off), and nothing the document holds
+    (an unclosed comment, ``<textarea>``, ``<template>``, ``<plaintext>``) can swallow it."""
+    cdp = context.new_cdp_session(page)
+    try:
+        frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        cdp.send("DOM.enable")
+        cdp.send("CSS.enable")
+        sheet = cdp.send("CSS.createStyleSheet", {"frameId": frame})["styleSheetId"]
+        cdp.send("CSS.setStyleSheetText", {"styleSheetId": sheet, "text": css})
+    finally:
+        cdp.detach()
+
+
 def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
     """Render an offline job in a context of its own: JavaScript off, every request through
     ``_offline_route``, a fresh page (``set_content`` keeps the page's URL, so a page used
     before would lend its folder to the body's relative URLs).
 
     No script runs in the page, Playwright's included (with JavaScript off a main-world
-    evaluation never returns, so ``add_style_tag`` would block): the blur CSS is appended to
-    the document itself, and every wait has a deadline (``OFFLINE_TIMEOUT_MS``)."""
+    evaluation never returns, so ``add_style_tag`` would block): the blur is added through
+    the DevTools protocol, and every wait has a deadline (``OFFLINE_TIMEOUT_MS``); running
+    out of it is a RenderError naming ``job.label`` (or the file)."""
     w, h = job.viewport
     extra = {"device_scale_factor": job.scale} if job.scale != 1 else {}
+    what = job.label or (job.file.name if job.file is not None else "an email body")
     context = browser.new_context(viewport={"width": w, "height": h}, java_script_enabled=False,
                                   bypass_csp=True, proxy=_DEAD_PROXY, **extra)
     try:
         context.set_default_timeout(OFFLINE_TIMEOUT_MS)
-        css = _blur_css(job.blur).replace("<", "\\3c ")  # cannot close the style element
-        style = f"<style>{css}</style>" if css else ""
         document = job.file.resolve() if job.file is not None else None
-        context.route("**/*", _offline_route(document, style))
+        context.route("**/*", _offline_route(document))
         page = context.new_page()
         try:
             if job.html is not None:
-                page.set_content(job.html + style)
+                page.set_content(job.html)
             else:
                 page.goto(job.file.as_uri())  # type: ignore[union-attr]
-        except PlaywrightTimeoutError as exc:
-            raise RenderError(f"offline render timed out: {exc}") from exc
-        _capture(page, job, target)
+            css = _blur_css(job.blur)
+            if css:
+                _add_style(context, page, css)
+            _capture(page, job, target)
+        except PlaywrightTimeoutError:
+            raise RenderError(f"{what}: the offline render did not finish within "
+                              f"{OFFLINE_TIMEOUT_MS / 1000:g} s") from None
     finally:
         context.close()
 
