@@ -552,8 +552,9 @@ set `url:` to fixed text so it never reaches the video.
 
 `host` is a display alias for recording against `localhost:8765` while the frame
 shows your production domain: a host name with an optional `:port` (no scheme or
-path). Where a shown URL's host and port are `base_url`'s, they are replaced by
-`host` and the path, query and fragment are kept
+path). Where a shown URL's host and port are `base_url`'s (a missing port counts as the
+scheme's default, 80 or 443), they are replaced by `host` and the path, query and
+fragment are kept
 (`localhost:8765/tasks.html` shows as `taskboard.app/tasks.html`); other hosts are
 shown unchanged. `url: false` still hides the field and fixed `url:` text still
 wins. It can be set in a base file or the scenario, or per language, and changing
@@ -865,8 +866,9 @@ scenes:
 - **Emulation and user agents.** A touch scene gets its own browser context: the device's
   viewport, touch on, mobile viewport handling, and a generic Chrome user agent (the phone's
   carries the `Mobile` token, the tablet's does not, so sites serve their tablet layout).
-  `output.scale` sets the pixel density as for any scene. An `auth` hook's storage state
-  applies to every device, so the user stays signed in across devices.
+  `output.scale` sets the pixel density as for any scene. An `auth` hook runs in every
+  scene's own context, touch included, and its cookies are added there, so they sign the
+  user in on every device.
 - **Touch model.** On a touch scene `click` is a tap and shows the tap marker. `fill` and
   `select` work as usual and also show the dot on the field. `hover` stays a hover, with no
   dot. `drag` uses mouse events, as on the desktop.
@@ -926,13 +928,14 @@ scenes:
   the subject in bold, then sender and date on one line. The body does not scroll; it is a
   still.
 - **Safety and offline rendering.** Email HTML renders with JavaScript off and nothing is
-  fetched from the network. The top frame loads only the still, and every other navigation
-  is ignored. `data:` URLs load. For `.html` stills only images, stylesheets and fonts
+  fetched from the network. The top frame loads the still once, and every other
+  navigation, a refresh of the still included, is ignored. `data:` URLs load. For `.html` stills only images, stylesheets and fonts
   inside the still's own folder load; frames, `<object>`/`<embed>` and directory listings
   are blocked. Remote loads are blocked, so a remote image shows broken: inline it
   (a `data:` URL) or, in an `.eml`, use `cid:`. `blur:` still applies whatever the
-  email's markup or CSP says. Each email render has a 15 s limit, and a timeout error
-  names the scene.
+  email's markup or CSP says, unless an element's own `style` attribute sets `filter`
+  with `!important` (as in any HTML still). Each email render has a 15 s limit; a timeout,
+  or any other browser error, names the scene, and nothing is cached.
 - Not shown: attachments, threads, reply UI and mail-client branding.
 
 ## Languages
