@@ -558,8 +558,10 @@ fragment are kept
 (`localhost:8765/tasks.html` shows as `taskboard.app/tasks.html`); other hosts are
 shown unchanged. `url: false` still hides the field and fixed `url:` text still
 wins. It can be set in a base file or the scenario, or per language, and changing
-it rebuilds without re-recording. It applies to the desktop browser frame only;
-phone and tablet frames show no address.
+it rebuilds without re-recording. The same rules drive the address bar of phone and
+tablet web scenes, which shows the host only (no path or query): see "Status and
+address bars" under Devices. There `url: false` hides the address bar and gives its
+height to the page, so it re-records those scenes.
 
 ### Zoom and pan
 
@@ -828,8 +830,8 @@ delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re
 
 A video can mix desktop, phone and tablet scenes. One key, `device:`, picks per scene
 between `desktop` (today's behaviour), `phone` and `tablet`. Phone and tablet are the
-touch devices: a touch browser at the device's size, filmed inside a generic device
-frame, with a tap marker instead of a mouse pointer.
+touch devices: a touch browser at the device's size (less its status and address bars),
+filmed inside a generic device frame, with a tap marker instead of a mouse pointer.
 
 ```yaml
 device: desktop            # optional default for every scene (also allowed in a base file)
@@ -1085,8 +1087,8 @@ video was made of.
 There are two fingerprints per recorded scene:
 
 - the record fingerprint covers what is filmed: the scene's steps (without
-  their captions), `hold`s, viewport, `blur`, a touch scene's `device:` and its device
-  viewport, base URL, and the contents of its
+  their captions), `hold`s, viewport, `blur`, a touch scene's `device:` and its page
+  viewport (the device viewport less its bars), base URL, and the contents of its
   `setup`, `run` and auth hook files. It is stored in the sidecar, with an id
   for the take (each recording gets a new one).
 - the compose fingerprint covers what the build draws: caption text, the
@@ -1112,8 +1114,9 @@ There are two fingerprints per recorded scene:
 - `missing`: no clip yet, or a clip recorded by an older annai (no timeline);
   run `annai record`
 
-A scene's `device:` and its device viewport are record-side: switching one scene's
-device marks that scene `stale` and re-records it only. The device on a still and an
+A scene's `device:` and its page viewport (the device viewport less its status and
+address bars) are record-side: switching one scene's device, or changing a device
+viewport, marks that scene `stale` and re-records it only. The device on a still and an
 email scene's header are compose-side (`rebuild`). Adding a touch scene to a video may
 rebuild its desktop scenes (compose side only, never a re-record).
 
@@ -1127,7 +1130,9 @@ when changed: `timing.glide_speed`, `glide_min`, `glide_max`, `click_pause`,
 `style.caption.position` (only for a scene with a `highlight` or `run` step or a
 `setup`). Everything else gives `rebuild`: the rest of `timing`, `output.size`,
 `aspect`, `formats`, `gif_width`, `gif_fps`, all of `audio`, and
-`style.caption`, `cursor`, `highlight`, `zoom` and `frame`. So are a step's
+`style.caption`, `cursor`, `highlight`, `zoom` and `frame`, except that
+`frame.url: false` makes phone and tablet web scenes `stale` (it removes their address
+bar, so their page is taller). So are a step's
 `zoom:` key and a scene or card `voice:`. A standalone `- zoom:` step is a new
 step, so adding one is `stale`, like adding a caption step. Writing a key at its
 default changes nothing. `rebuild` is also shown when a listed output file is
@@ -1158,8 +1163,8 @@ itself.
 - Blur is the one thing annai injects into recorded pages (a `<style>` element
   with id `annai-blur`). Everything else is added at build.
 - The build re-encodes the whole video every time (roughly 2x realtime).
-- The address bar in a frame follows `start` and `go` steps only: a page a click
-  navigated to is not seen, so the URL stays as it was.
+- The address bar in a frame (desktop or device) follows `start` and `go` steps only: a
+  page a click navigated to is not seen, so the URL stays as it was.
 - Clips recorded before focus boxes existed zoom to a fixed scale at the click
   or cursor position instead of fitting the element. Re-record to fix it.
 - A voice that outruns its scene freezes the picture (see
