@@ -984,10 +984,10 @@ text_alert:
 | Key | Default | |
 |---|---|---|
 | `look` | `android` | `android` or `ios` |
-| `name` | required | the contact, in the app bar |
+| `name` | required | the contact, in the app bar (iOS: under the avatar) |
 | `time` | none | the separator above the first message; none when left out |
-| `accent` | the scenario's `style.accent` when it is a hex colour, else `#0f9d76` | a `#rgb` or `#rrggbb` colour: the app bar and your bubbles |
-| `placeholder` | `Text message` | the composer's hint |
+| `accent` | Android: the scenario's `style.accent` when it is a hex colour, else `#0f9d76`; iOS: `#0a84ff` | a `#rgb` or `#rrggbb` colour: the app bar (iOS: the avatar, the chevron and the send button) and your bubbles |
+| `placeholder` | `Text message` (iOS: `Text Message`) | the composer's hint |
 | `messages` | required | a list, each `them: text` (left, grey) or `me: text` (right, accent) |
 
 - **Where.** An SMS scene needs `device: phone` or `tablet`, from the scene, the scenario
@@ -1004,7 +1004,16 @@ text_alert:
   side group with tighter spacing. A conversation taller than the screen keeps the newest
   messages and the composer in view; the oldest are cut off under the app bar. Bubbles
   wrap at about 74% of a phone's width (60% on a tablet), long words and URLs included,
-  and keep their line breaks.
+  and keep their line breaks (runs of spaces collapse to one); a bubble that wraps is as
+  wide as its longest line.
+- **The `ios` look.** An iMessage-like thread: a pale header in one band with the status
+  bar, a back chevron, a round avatar with the name's initial on the accent and the name
+  centred under it, no call or menu icons; grey incoming and accent outgoing bubbles, with
+  a tail on the last bubble of each group; a rounded field with a round accent send arrow
+  inside its right end. The default accent is the iOS blue `#0a84ff`: the scenario's
+  `style.accent` is not used (set `sms.accent` to change it). The placeholder defaults to
+  `Text Message`. The status bar stays light with dark clock and icons whatever
+  `frame.theme` is.
 - **Rendering.** The screen is rendered offline with JavaScript off, like an email still;
   it loads nothing (the icons are inline SVG). Nothing is recorded: an edit to `sms:`
   shows `rebuild` in `annai status`, never `stale`.

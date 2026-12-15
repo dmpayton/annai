@@ -126,6 +126,10 @@ def test_devices_example_loads():
     text = sc.scenes["text_alert"]
     assert devices["text_alert"] == "phone" and text.still is None
     assert text.sms is not None and len(text.sms.messages) == 9
+    ios = sc.scenes["text_alert_ios"]
+    assert devices["text_alert_ios"] == "phone"
+    assert ios.sms is not None and ios.sms.look == "ios" and len(ios.sms.messages) == 4
+    assert ios.sms.messages == text.sms.messages[:4]
     assert not (Path(__file__).parents[1] / "examples" / "demo" / "screens" / "text-alert.png").exists()
 
 

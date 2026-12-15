@@ -7,7 +7,7 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
-devices.yaml          desktop, phone and tablet scenes in one video, plus a phone SMS scene and two email scenes (see "Devices" below)
+devices.yaml          desktop, phone and tablet scenes in one video, plus two phone SMS scenes (Android and iOS looks) and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
 base.yaml              shared settings, extended by the three scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
@@ -119,8 +119,9 @@ change `timing.click_pause` and the recorded scenes show `stale`.
 
 ## Devices
 
-`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), a phone SMS
-scene drawn from the YAML (`sms:`), a landscape tablet scene, and two email
+`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), two phone
+SMS scenes drawn from the YAML (`sms:`: `text_alert` in the Android look, `text_alert_ios`
+in the iOS look), a landscape tablet scene, and two email
 scenes (`emails/overdue.eml` on a phone, `emails/reminder-body.html` on the desktop). The
 site has a viewport meta tag and one `@media (max-width: 700px)` block, so the phone
 shows the stacked board.

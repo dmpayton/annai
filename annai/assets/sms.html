@@ -5,7 +5,8 @@
 <style>
   /* An SMS scene's screen (annai.sms fills it in): the device screen under the status bar,
      rendered offline with JavaScript off. Loads nothing: icons are inline SVG. Lengths are
-     CSS px of the screen. */
+     CSS px of the screen. Shared structure first, then the Android look (body.android) and
+     the iOS look (body.ios). */
   html, body { margin: 0; padding: 0; }
   body {
     --accent: {{accent}};
@@ -13,76 +14,167 @@
     width: 100vw; height: 100vh; overflow: hidden;
     display: flex; flex-direction: column;
     background: #ffffff; color: #1c1c22;
-    font-family: "Inter", Roboto, "Noto Sans", system-ui, sans-serif;
-    /* The approved still is set in Inter's display cut, which Chromium does not pick for a
-       system font: this tracking gives its widths (and so its line breaks). */
-    letter-spacing: -0.04em;
     -webkit-font-smoothing: antialiased;
   }
   svg { display: block; flex: none; }
-  :dir(rtl) { letter-spacing: normal; }  /* never space out a cursive script */
-
-  /* The app bar: back arrow, the name, call and menu, white on the accent. */
-  #appbar {
-    flex: none; box-sizing: border-box; height: 74px; padding: 0 22px 0 18px;
-    display: flex; align-items: center;
-    background: var(--accent); color: #ffffff;
-  }
-  #back { width: 24px; height: 24px; }
-  #name {
-    flex: 1; min-width: 0; margin: 0 12px 0 22px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    font-size: 19.5px; font-weight: 500; line-height: 1.3;
-  }
-  #call { width: 25px; height: 25px; }
-  #menu { width: 4.6px; height: 20.6px; margin-left: 31px; }
 
   /* The thread: a conversation that fits starts at the top; a taller one is bottom-anchored
-     (the oldest messages cut off under the app bar), like a messaging app. */
+     (the oldest messages cut off under the header), like a messaging app. */
   #thread {
     flex: 1; min-height: 0; overflow: hidden;
     display: flex; flex-direction: column; justify-content: flex-end;
   }
-  #messages {
-    flex: none; min-height: 100%; box-sizing: border-box;
-    padding: 17px 0 14px;
-  }
+  #messages { flex: none; min-height: 100%; box-sizing: border-box; }
   #time {
-    height: 29px; box-sizing: border-box; overflow: hidden; padding: 0 22px;
+    box-sizing: border-box; overflow: hidden;
     text-align: center; white-space: nowrap; text-overflow: ellipsis;
-    font-size: 10.8px; font-weight: 500; line-height: 14.4px; color: #6b7280;
   }
-  .msg { display: flex; margin-top: 5px; }
-  .msg.group-start { margin-top: 17px; }
-  #messages > .msg:first-child, #time + .msg { margin-top: 0; }
+
+  /* A message: its hidden twin (.fit) holds the place, as wide as a bubble may be; the
+     visible .bubble lies over it, as wide as the twin's longest line (the span's anchor box
+     spans all its lines) plus the padding. So a bubble whose text wraps hugs its longest
+     line, with JavaScript off. Line breaks are kept; runs of spaces collapse, so no space
+     hangs at a wrapped line's end and widens the bubble. */
+  .msg { display: flex; position: relative; anchor-scope: --line; }
   .msg.them { justify-content: flex-start; }
   .msg.me { justify-content: flex-end; }
-  .bubble {
-    box-sizing: border-box; max-width: var(--bubble-max); margin: 0 22px;
-    padding: 8.3px 15px; border-radius: 18px;
-    white-space: pre-wrap; overflow-wrap: anywhere;
-    font-size: 14.4px; line-height: 19.5px;
+  #messages > .msg:first-child, #time + .msg { margin-top: 0; }
+  .fit, .bubble {
+    box-sizing: border-box; max-width: var(--bubble-max);
+    padding: var(--pad-y) var(--pad-x); border-radius: 18px;
+    white-space: pre-line; overflow-wrap: anywhere;
   }
-  .them .bubble { background: #e8ecf3; color: #1c1c22; }
-  .me .bubble { background: var(--accent); color: #ffffff; }
+  .fit { margin: 0 var(--side); visibility: hidden; }
+  .fit > span { anchor-name: --line; }
+  .bubble {
+    position: absolute; top: 0; bottom: 0;
+    width: calc(anchor-size(--line width) + 2 * var(--pad-x) + 0.5px);
+  }
+  .them .bubble { left: var(--side); }
+  .me .bubble { right: var(--side); }
+
+  #composer { flex: none; display: flex; }
+  #field {
+    flex: 1; min-width: 0; box-sizing: border-box;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #send { flex: none; box-sizing: border-box; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center; }
+
+  /* ---- Android: the approved still ------------------------------------------------------ */
+  body.android {
+    --side: 22px; --pad-x: 15px; --pad-y: 8.3px;
+    font-family: "Inter", Roboto, "Noto Sans", system-ui, sans-serif;
+    /* The approved still is set in Inter's display cut, which Chromium does not pick for a
+       system font: this tracking gives its widths (and so its line breaks). annai.sms puts
+       every run outside Latin, Greek and Cyrillic in a .loose span, so a cursive script
+       (Arabic, Hebrew, ...) is never tracked, even in a bubble that starts in Latin. */
+    letter-spacing: -0.04em;
+  }
+  .android .loose { letter-spacing: normal; }
+
+  /* The app bar: back arrow, the name, call and menu, white on the accent. */
+  .android #appbar {
+    flex: none; box-sizing: border-box; height: 74px; padding: 0 22px 0 18px;
+    display: flex; align-items: center;
+    background: var(--accent); color: #ffffff;
+  }
+  .android #back { width: 24px; height: 24px; }
+  .android #name {
+    flex: 1; min-width: 0; margin: 0 12px 0 22px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 19.5px; font-weight: 500; line-height: 1.3;
+  }
+  .android #call { width: 25px; height: 25px; }
+  .android #menu { width: 4.6px; height: 20.6px; margin-left: 31px; }
+
+  .android #messages { padding: 17px 0 14px; }
+  .android #time {
+    height: 29px; padding: 0 22px;
+    font-size: 10.8px; font-weight: 500; line-height: 14.4px; color: #6b7280;
+  }
+  .android .msg { margin-top: 5px; }
+  .android .msg.group-start { margin-top: 17px; }
+  .android .fit, .android .bubble { font-size: 14.4px; line-height: 19.5px; }
+  .android .them .bubble { background: #e8ecf3; color: #1c1c22; }
+  .android .me .bubble { background: var(--accent); color: #ffffff; }
 
   /* The composer: the text field's pill and the round send button. */
-  #composer {
-    flex: none; height: 47px; margin: 0 22px 36px;
-    display: flex; gap: 8px;
-  }
-  #field {
-    flex: 1; min-width: 0; box-sizing: border-box; height: 47px; padding: 0 17px;
+  .android #composer { height: 47px; margin: 0 22px 36px; gap: 8px; }
+  .android #field {
+    height: 47px; padding: 0 17px;
     border: 1px solid #c9ccd6; border-radius: 23.5px; background: #ffffff;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     font-size: 15.9px; line-height: 45px; color: #9a9ca5;
   }
-  #send {
-    flex: none; box-sizing: border-box; width: 47px; height: 47px;
-    border: 1px solid #c9ccd6; border-radius: 50%; background: #ffffff; color: #8a8c96;
+  .android #send {
+    width: 47px; height: 47px;
+    border: 1px solid #c9ccd6; background: #ffffff; color: #8a8c96;
+  }
+  .android #send svg { width: 19.5px; height: 17.3px; margin-left: 2px; }
+
+  /* ---- iOS: iMessage-like --------------------------------------------------------------- */
+  body.ios {
+    --side: 16px; --pad-x: 12px; --pad-y: 7px;
+    font-family: -apple-system, "SF Pro Text", "Inter", "Helvetica Neue", "Noto Sans",
+                 system-ui, sans-serif;
+  }
+
+  /* The header: one pale band with the status bar; the back chevron, then the avatar (the
+     name's initial on the accent) with the name centred under it. */
+  .ios #appbar {
+    flex: none; position: relative; box-sizing: border-box; height: 96px;
+    padding: 8px 56px 0;
+    display: flex; flex-direction: column; align-items: center;
+    background: #e9e9ee; border-bottom: 1px solid rgba(0, 0, 0, .12); color: var(--accent);
+  }
+  .ios #back { position: absolute; left: 16px; top: 19.5px; width: 12px; height: 21px; }
+  .ios #avatar {
+    flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent);
     display: flex; align-items: center; justify-content: center;
   }
-  #send svg { width: 19.5px; height: 17.3px; margin-left: 2px; }
+  .ios #initial { color: #ffffff; font-size: 20px; font-weight: 500; line-height: 1; }
+  .ios #name {
+    max-width: 100%; margin-top: 6px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 12px; line-height: 16px; color: #1c1c22;
+  }
+
+  .ios #messages { padding: 12px 0 12px; }
+  .ios #time {
+    padding: 0 16px 10px;
+    font-size: 11px; font-weight: 500; line-height: 14px; color: #8e8e93;
+  }
+  .ios .msg { margin-top: 2px; }
+  .ios .msg.group-start { margin-top: 10px; }
+  .ios .fit, .ios .bubble { font-size: 17px; line-height: 22px; }
+  .ios .them .bubble { background: #e9e9eb; color: #000000; }
+  .ios .me .bubble { background: var(--accent); color: #ffffff; }
+
+  /* The tail on the last bubble of a group: a blob in the bubble's colour (::after) hooked
+     by a white notch (::before) cut from its outer side. Both lie under the text. */
+  .ios .group-end .bubble { z-index: 0; }
+  .ios .group-end .bubble::after, .ios .group-end .bubble::before {
+    content: ""; position: absolute; bottom: 0; height: 20px;
+  }
+  .ios .group-end .bubble::after { width: 20px; z-index: -2; background: inherit; }
+  .ios .group-end .bubble::before { width: 26px; z-index: -1; background: #ffffff; }
+  .ios .me.group-end .bubble::after { right: -7px; border-bottom-left-radius: 16px 14px; }
+  .ios .me.group-end .bubble::before { right: -26px; border-bottom-left-radius: 10px; }
+  .ios .them.group-end .bubble::after { left: -7px; border-bottom-right-radius: 16px 14px; }
+  .ios .them.group-end .bubble::before { left: -26px; border-bottom-right-radius: 10px; }
+
+  /* The composer: a rounded field, the round accent send arrow inside its right end. */
+  .ios #composer { position: relative; height: 36px; margin: 6px 16px 30px; }
+  .ios #field {
+    height: 36px; padding: 0 40px 0 14px;
+    border: 1px solid #c6c6c8; border-radius: 18px; background: #ffffff;
+    font-size: 16px; line-height: 34px; color: #8e8e93;
+  }
+  .ios #send {
+    position: absolute; right: 4px; top: 4px; width: 28px; height: 28px;
+    background: var(--accent); color: #ffffff;
+  }
+  .ios #send svg { width: 12px; height: 14px; }
 </style>
 </head>
 <body class="{{look}}">
@@ -90,9 +182,7 @@
 <div id="thread"><div id="messages">{{messages}}</div></div>
 <div id="composer">
   <div id="field" dir="auto">{{placeholder}}</div>
-  <div id="send"><svg viewBox="0 0 54 48"><path fill="currentColor"
-    d="M0 .96 54 24 0 47.04 12.96 24z"/><path d="M12.96 24H35.64" stroke="#ffffff"
-    stroke-width="3.5"/></svg></div>
+  <div id="send">{{send}}</div>
 </div>
 </body>
 </html>

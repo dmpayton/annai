@@ -57,6 +57,20 @@ scenes:
     caption: "A text message tells you when tasks are overdue."
     hold: 3s
 
+  text_alert_ios:
+    device: phone
+    sms:
+      look: ios                   # iMessage-like: avatar header, tails, iOS blue unless accent: is set
+      name: Taskboard
+      time: "Today 8:02 AM"
+      messages:
+        - them: "3 tasks are overdue: Renew the domain name, Reply to the venue about catering, Submit the expense report"
+        - me: "Snooze the domain one to Friday"
+        - them: "Done. ‘Renew the domain name’ is now due Fri Dec 19."
+        - me: "Mark catering done"
+    caption: "Or an iMessage-style thread, from the same YAML."
+    hold: 3s
+
   tablet_overview:
     device: tablet                # 1180x820 from devices.tablet above
     start: /index.html

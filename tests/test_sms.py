@@ -165,6 +165,58 @@ def test_android_status_bar_is_the_darker_accent(tmp_path):
     assert sms_status(sc, "a") is None
 
 
+def test_sms_functions_reject_a_scene_without_sms(tmp_path):
+    sc = load(tmp_path, {"device": "phone", "scenes": {"a": REC}})
+    assert sms_status(sc, "a") is None and sms_status(sc, "nope") is None
+    for fn in (sms_accent, sms_html):
+        with pytest.raises(ValueError, match=re.escape("scene 'a' has no sms: key")):
+            fn(sc, "a")
+
+
+def test_ios_defaults(tmp_path):
+    sc = load(tmp_path, {"style": {"accent": "#2563eb", "frame": {"theme": "dark"}},
+                         "scenes": {"t": sms_scene(look="ios")}})
+    assert sms_accent(sc, "t") == "#0a84ff"
+    assert sms_status(sc, "t") == ("#e9e9ee", "#1c1c22")
+    own = load(tmp_path, {"scenes": {"t": sms_scene(look="ios", accent="#34C759")}})
+    assert sms_accent(own, "t") == "#34c759"
+
+
+def test_sms_html_ios(tmp_path):
+    page = sms_html(load(tmp_path, {"scenes": {"t": sms_scene(look="ios", name="taskboard")}}), "t")
+    assert '<body class="ios"' in page and "--accent: #0a84ff" in page
+    assert 'id="avatar"' in page and re.search(r'id="initial"[^>]*>T<', page)
+    assert 'id="call"' not in page and 'id="menu"' not in page
+    assert ">Text Message<" in page
+    for banned in ("src=", "url(", "<script", "@import", "<link", "http:", "https:"):
+        assert banned not in page
+
+
+@pytest.mark.parametrize("name, initial", [("Émile", "É"), ("مهام", "م"), ("  sam", "S")])
+def test_ios_initial(tmp_path, name, initial):
+    page = sms_html(load(tmp_path, {"scenes": {"t": sms_scene(look="ios", name=name)}}), "t")
+    assert re.search(rf'id="initial"[^>]*>{initial}<', page)
+
+
+def test_every_bubble_has_a_hidden_twin_that_sizes_it(tmp_path):
+    page = sms_html(load(tmp_path, {"scenes": {"t": sms_scene()}}), "t")
+    assert page.count('class="fit"') == page.count('class="bubble"') == 2
+    assert page.count('aria-hidden="true"') == 2
+
+
+def test_android_tracking_skips_scripts_other_than_latin(tmp_path):
+    # Review Focus: the tight tracking is for Inter's Latin only; a cursive run is left alone
+    # even inside a bubble that starts with Latin letters (and so reads left to right).
+    sc = load(tmp_path, {"scenes": {"t": sms_scene(
+        name="مهام Team", messages=[{"them": "Hello مرحبا, Émile!"}])}})
+    page = sms_html(sc, "t")
+    assert 'Hello <span class="loose">مرحبا</span>, Émile!' in page
+    assert '<span class="loose">مهام </span>Team' in page
+    ios = sms_html(load(tmp_path, {"scenes": {"t": sms_scene(
+        look="ios", messages=[{"them": "Hello مرحبا"}])}}), "t")
+    assert "loose" not in ios.split("<body", 1)[1]
+
+
 def test_sms_html_android(tmp_path):
     sc = load(tmp_path, {"scenes": {"t": sms_scene(time="Today 8:02 AM", messages=[
         {"them": "a"}, {"me": "b"}, {"me": "c"}, {"them": "d"}])}})
@@ -191,14 +243,18 @@ def test_sms_html_options(tmp_path):
     assert "--bubble-max: 60%" in sms_html(tablet, "t")
 
 
-def test_sms_html_escapes_every_text(tmp_path):  # Review Focus: markup-looking text
+@pytest.mark.parametrize("look", ["android", "ios"])
+def test_sms_html_escapes_every_text(tmp_path, look):  # Review Focus: markup-looking text
     evil = '<img src=x onerror=alert(1)>&"'
     sc = load(tmp_path, {"scenes": {"t": sms_scene(
-        name=evil, time=evil, placeholder=evil,
+        look=look, name=evil, time=evil, placeholder=evil,
         messages=[{"them": evil}, {"me": evil}])}})
     page = sms_html(sc, "t")
     assert "<img" not in page and "onerror=alert(1)>" not in page
-    assert page.count(html.escape(evil)) == 5
+    # name, time, placeholder, and each message twice (the bubble and its hidden twin)
+    assert page.count(html.escape(evil)) == 7
+    if look == "ios":  # the initial: the name's first character, escaped
+        assert re.search(r'id="initial"[^>]*>&lt;<', page)
 
 
 def test_sms_html_text_reads_in_its_own_direction(tmp_path):  # Review Focus: RTL
@@ -206,7 +262,7 @@ def test_sms_html_text_reads_in_its_own_direction(tmp_path):  # Review Focus: RT
         name="مهام", messages=[{"them": "مرحبا"}, {"me": "OK"}])}}
     page = sms_html(load(tmp_path, data, lang="ar"), "t")
     assert '<html lang="ar">' in page
-    assert page.count('dir="auto"') == 2 + 1 + 1  # 2 bubbles, name, field
+    assert page.count('dir="auto"') == 2 * 2 + 1 + 1  # 2 bubbles and twins, name, field
 
 
 # --- the screen in Chromium (Task 2) ---------------------------------------------------------
@@ -215,7 +271,8 @@ import os  # noqa: E402
 import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-LOOKS = ["android"]
+LOOKS = ["android", "ios"]
+ACCENT = {"android": "rgb(15, 157, 118)", "ios": "rgb(10, 132, 255)"}
 LONG = [{"them" if i % 2 else "me": f"Message number {i} " * (1 + i % 3)} for i in range(40)]
 TABLET = {"devices": {"tablet": {"viewport": "1180x820"}}}  # landscape
 
@@ -287,9 +344,13 @@ def test_short_conversation_starts_under_the_header(tmp_path, look):
         assert 0 <= first[1] - box(page, "#appbar")[3] <= 60
         assert all(b[0] < 40 for b in boxes(page, ".them .bubble"))
         assert all(b[2] > width - 40 for b in boxes(page, ".me .bubble"))
-        assert style_of(page, "#appbar", "backgroundColor") == "rgb(15, 157, 118)"
-        assert style_of(page, ".me .bubble", "backgroundColor") == "rgb(15, 157, 118)"
+        header = {"android": ACCENT["android"], "ios": "rgb(233, 233, 238)"}[look]
+        assert style_of(page, "#appbar", "backgroundColor") == header
+        assert style_of(page, ".me .bubble", "backgroundColor") == ACCENT[look]
         assert style_of(page, ".me .bubble", "color") == "rgb(255, 255, 255)"
+        if look == "ios":
+            avatar = box(page, "#avatar")
+            assert abs((avatar[0] + avatar[2]) / 2 - width / 2) <= 2
     finally:
         close()
 
@@ -305,9 +366,14 @@ def test_bubbles_wrap_inside_the_screen(tmp_path, look):
         bubbles = boxes(page, ".bubble")
         for b in bubbles:
             assert b[2] <= width - 10 and b[2] - b[0] <= 0.74 * width + 1
-        fits = page.locator(".bubble").evaluate_all(
-            "es => es.map(e => e.scrollWidth <= e.clientWidth)")
-        assert fits == [True, True, True]  # the text wraps inside its bubble
+        fits = page.locator(".bubble").evaluate_all("""es => es.map(e => {
+            const r = document.createRange(); r.selectNodeContents(e);
+            const b = e.getBoundingClientRect(), s = getComputedStyle(e);
+            const left = b.left + parseFloat(s.paddingLeft) - 0.5;
+            const right = b.right - parseFloat(s.paddingRight) + 0.5;
+            return [...r.getClientRects()].every(x => x.left >= left && x.right <= right);
+        })""")
+        assert fits == [True, True, True]  # the text wraps inside its bubble's padding
         two, short = bubbles[1], bubbles[2]
         assert (two[3] - two[1]) - (short[3] - short[1]) >= 16
     finally:
@@ -344,6 +410,72 @@ def test_a_long_name_stays_on_one_line(tmp_path, look):
             for sel in ("#call", "#menu"):
                 b = box(page, sel)
                 assert 0 <= b[0] and b[2] <= width
+        else:  # under the avatar, inside the header
+            header = box(page, "#appbar")
+            assert name[1] >= box(page, "#avatar")[3]
+            assert header[0] <= name[0] and name[2] <= header[2] and name[3] <= header[3]
+    finally:
+        close()
+
+
+LINES = """es => es.map(e => {
+    const r = document.createRange(); r.selectNodeContents(e);
+    const rs = [...r.getClientRects()].filter(x => x.width > 0);
+    const s = getComputedStyle(e);
+    return [e.getBoundingClientRect().width,
+            Math.max(...rs.map(x => x.right)) - Math.min(...rs.map(x => x.left))
+              + parseFloat(s.paddingLeft) + parseFloat(s.paddingRight),
+            new Set(rs.map(x => Math.round(x.top))).size];
+})"""
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", LOOKS)
+def test_wrapped_bubbles_shrink_to_their_longest_line(tmp_path, look):
+    text = "Sam Rivera. Reply REMIND to nudge them, or reply SNOOZE to wait."
+    sc = screen(tmp_path, look, messages=[{"them": text}, {"me": text},
+                                          {"them": "مرحبا بك في تاسكبورد " * 4}])
+    page, close = measure(sc)
+    try:
+        width = page_viewport(sc, "t")[0]
+        for bubble, fitted, lines in page.locator(".bubble").evaluate_all(LINES):
+            assert lines >= 2  # it wraps
+            assert abs(bubble - fitted) <= 1  # and hugs its longest line
+        assert all(b[0] < 40 for b in boxes(page, ".them .bubble"))
+        assert box(page, ".me .bubble")[2] > width - 40
+        tops = [b[1] for b in boxes(page, ".bubble")]
+        assert tops == sorted(tops)  # the twins hold the bubbles' places
+    finally:
+        close()
+
+
+@pytest.mark.browser
+def test_tracking_is_tight_for_latin_only(tmp_path):
+    sc = screen(tmp_path, "android", messages=[{"them": "Hello مرحبا"}])
+    page, close = measure(sc)
+    try:
+        assert style_of(page, ".bubble", "letterSpacing") != "normal"
+        assert style_of(page, ".bubble .loose", "letterSpacing") == "normal"
+    finally:
+        close()
+    page, close = measure(screen(tmp_path, "ios"))
+    try:
+        assert style_of(page, ".bubble", "letterSpacing") == "normal"
+    finally:
+        close()
+
+
+@pytest.mark.browser
+def test_ios_tails_on_the_last_bubble_of_each_group(tmp_path):
+    sc = screen(tmp_path, "ios", messages=[{"them": "a"}, {"them": "b"}, {"me": "c"},
+                                           {"me": "d"}])
+    page, close = measure(sc)
+    try:
+        tails = page.locator(".bubble").evaluate_all(
+            'es => es.map(e => getComputedStyle(e, "::after").content)')
+        assert [t != "none" for t in tails] == [False, True, False, True]
+        gaps = [b[1] - a[3] for a, b in zip(boxes(page, ".bubble"), boxes(page, ".bubble")[1:])]
+        assert [round(g) for g in gaps] == [2, 10, 2]
     finally:
         close()
 
@@ -410,3 +542,25 @@ def test_demo_text_alert_builds(tmp_path):
     keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
     keep.mkdir(parents=True, exist_ok=True)
     Image.fromarray(frame).save(keep / "text_alert.png")
+
+
+@pytest.mark.browser
+def test_demo_text_alert_ios_builds(tmp_path):
+    from PIL import Image
+
+    from annai.builder import build
+    demo = yaml.safe_load((Path(__file__).parents[1] / "examples" / "demo" / "devices.yaml")
+                          .read_text())
+    path = tmp_path / "d.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "1280x720",
+        "output": {"scale": 2, "size": "1080p"},
+        "style": {"accent": "#0f9d76", "frame": {"window": "browser", "theme": "dark"}},
+        "scenes": {"text_alert_ios": demo["scenes"]["text_alert_ios"]}}, sort_keys=False))
+    sc = load_scenario(path)
+    out = build(sc)
+    frame, bar, header = _bars(sc, "text_alert_ios", out, (1920, 1080))
+    assert _near(bar, (0xe9, 0xe9, 0xee)) and _near(header, (0xe9, 0xe9, 0xee))
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep / "text_alert_ios.png")

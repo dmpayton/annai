@@ -940,3 +940,37 @@ def test_sms_scene_builds_with_a_tinted_status_bar(tmp_path):
     keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
     keep.mkdir(parents=True, exist_ok=True)
     Image.fromarray(f).save(keep / "sms-android.png")
+
+
+def test_ios_sms_scene_keeps_a_light_status_bar(tmp_path):
+    """A phone SMS scene with the iOS look on a dark frame: the status bar stays light; the
+    outgoing bubble is the iOS blue."""
+    from annai.settings import effective_settings
+    from annai.stage import layout
+
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360", "output": {"size": "720p"},
+        "style": {"frame": {"theme": "dark"}},
+        "scenes": {"t": {"device": "phone", "hold": "1s", "sms": {
+            "look": "ios", "name": "Taskboard",
+            "messages": [{"them": "Hi"}, {"me": "Hello there, this is me"}]}}}}, sort_keys=False))
+    sc = load_scenario(path)
+    out = build(sc)
+    g = _geometry(sc, "t", layout(effective_settings(sc), sc.viewport, 1))
+    f = decode_at(out, 0.5, (1280, 720))
+    x, y, w, h = g.content
+
+    def near(px, rgb, tol=12):
+        return abs(px.astype(int) - rgb).max() <= tol
+
+    status = (0xE9, 0xE9, 0xEE)
+    assert near(f[y - g.bar // 2, x + w // 2], status)  # the status bar
+    assert near(f[y + 6, x + w // 4], status)  # the header under it (left of the avatar)
+    # the outgoing bubble: right of centre, somewhere under the header, in the iOS blue
+    region = f[y + h // 6: y + h // 2, x + w // 2: x + w - 4].reshape(-1, 3).astype(int)
+    blue = (abs(region - (0x0A, 0x84, 0xFF)).max(axis=1) <= 16).sum()
+    assert blue > 50  # not the status colour: the bubble's own
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(f).save(keep / "sms-ios.png")
