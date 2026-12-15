@@ -1,14 +1,14 @@
 # annai demo
 
 A self-contained tour of a tiny task app, "Taskboard". Everything it needs is
-in this folder: a static site (no build step, no network), a site file, a
+in this folder: a static site (no build step, no network), a shared base file, a
 scenario, two hooks, an HTML email still and brand assets for the cards.
 
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
-sites/demo.yaml        base_url http://localhost:8765, accent colour, blur: [".api-key"]
+base.yaml              shared settings, extended by the three scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
@@ -50,7 +50,7 @@ shows `rebuild` and you just run `annai build` again (no re-record, and no
 Chromium unless a caption or card changed). Cards (`_intro`, `_outro`) and the
 email still are rendered at build, so `annai record` skips them.
 Instead of `playwright install chromium` you can point `ANNAI_CHROMIUM` (or the
-site setting `browser.executable`) at an existing Chromium/Chrome executable;
+`browser.executable` setting) at an existing Chromium/Chrome executable;
 then also run `playwright install ffmpeg`, which Playwright needs to record video.
 
 After changing the app itself (anything under `site/`), re-record the scenes it
@@ -65,7 +65,7 @@ for them until you run `annai build`.
 - The intro and outro demonstrate card styling: the scenario's `style: logo`
   (`brand/logo.svg`) on both cards, an image background (`brand/intro-bg.svg`)
   on the intro, and a colour background, text colour and longer `hold` on the
-  outro. The accent comes from the site file.
+  outro. The accent comes from `base.yaml`.
 - Cards are dragged with pointer events, so Playwright's mouse (and annai's
   `drag` verb) drive them.
 - Board state lives in `localStorage`; the "Reset demo" button or the

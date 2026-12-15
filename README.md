@@ -8,8 +8,10 @@ clips and encodes the video. Because the overlay is added at build time, editing
 a caption only needs a rebuild, not a re-record. Scenes are cached, so you can
 re-record just the one you changed.
 
-Annai is site-agnostic: everything specific to your app lives in a site settings
-file and optional Python hooks.
+Annai is site-agnostic: everything specific to your app lives in the scenario
+file (optionally sharing settings through base files, see
+[Sharing settings with extends](#sharing-settings-with-extends)) and optional
+Python hooks.
 
 ## Install
 
@@ -25,8 +27,8 @@ installing, prefix commands with `uv run` from a checkout (e.g.
 `uv run annai record tour.yaml`, `uv run playwright install chromium`).
 
 Instead of `playwright install chromium` you can point annai at an existing
-Chromium with the `ANNAI_CHROMIUM` environment variable or the site setting
-`browser.executable` (the site setting wins if both are set). In that case also
+Chromium with the `ANNAI_CHROMIUM` environment variable or the `browser.executable`
+setting (the setting wins if both are set). In that case also
 run `playwright install ffmpeg`: Playwright needs its own ffmpeg to record video
 (`playwright install chromium` fetches it too).
 
@@ -39,18 +41,18 @@ You do not need a system `ffmpeg` or `ffprobe`: MoviePy bundles the encoder
 ```
 project/
   tour.yaml
-  sites/demo.yaml
+  base.yaml
 ```
 
 ```yaml
-# sites/demo.yaml
+# base.yaml
 base_url: http://localhost:8000
 ```
 
 ```yaml
 # tour.yaml
 title: Tour
-site: demo
+extends: base.yaml
 scenes:
   home:
     start: /
@@ -95,9 +97,9 @@ annai --version
 - `voices`: see [Text to speech](#text-to-speech). `--get` downloads voices;
   with `build`, the only commands that use the network (and only to download a
   voice; `ANNAI_OFFLINE=1` turns that off).
-- A bad scenario or site file exits 2 with a message naming the scene, step and
+- A bad scenario or base file exits 2 with a message naming the scene, step and
   key. Unknown keys (a typo like `blurr:`) are errors, in the scenario, its
-  scenes and steps, and the site file. Invalid values are errors too: a bad
+  scenes and steps, and its base files. Invalid values are errors too: a bad
   `accent`, `caption_font` or card colour, or a `logo`, `background`, `html` or
   `card_template` file that does not exist, fails to load (these used to fall
   back silently). Build errors exit 1.
@@ -109,10 +111,11 @@ you can run annai from anywhere. `clips/` and `out/` are created next to it.
 
 ```yaml
 title: Getting started
-site: demo                    # loads sites/demo.yaml next to this file
+base_url: http://localhost:8000   # required: here or in a base file (see Sharing settings with extends)
+extends: base.yaml            # optional: a path or a list of base files to merge under this one
 viewport: 1920x1080           # default; width and height must be even
 blur: [".api-key"]            # CSS selectors blurred on recorded pages and HTML/SVG stills (optional)
-style: { accent: "#e8590c" }  # overrides the site's style (optional, see Cards and style)
+style: { accent: "#e8590c" }  # merges over the base's style (optional, see Cards and style)
 
 intro: { card: "Getting started", subtitle: "A two-minute tour" }
 outro: { card: "Questions?" }
@@ -202,7 +205,7 @@ intro:
   background: "#101828"        # a colour, or an image path (default: accent)
   text_color: "#ffffff"
   font: "Georgia, serif"
-  logo: ./brand/logo.svg       # path; false hides the scenario/site logo
+  logo: ./brand/logo.svg       # path; false hides the scenario/base logo
   hold: 4s                     # default 3s
 ```
 
@@ -218,8 +221,8 @@ stylesheets, are not tracked: change one and the cached render does not
 refresh. Edit the HTML file too (or delete `clips/<scenario>/render/`) to
 rebuild.
 
-`style:` sets defaults. It can appear in the site file and in the scenario;
-precedence is card, then scenario `style`, then site `style`.
+`style:` sets defaults. It can appear in a base file and in the scenario;
+precedence is card, then scenario `style`, then base `style` (key by key).
 
 ```yaml
 style:
@@ -235,12 +238,14 @@ A `card_template` is an HTML file with `{{title}}`, `{{subtitle}}`,
 Unknown placeholders are a load error. Paths in `style:` resolve against the
 file that contains it.
 
-## Site settings
+## Sharing settings with extends
 
-`sites/<name>.yaml`, next to the scenario. Paths in it resolve against the site
-file.
+Settings that every scenario of a project shares (the app's URL, the accent
+colour, selectors to blur, a browser, an auth hook) live in a base file. A
+scenario names it with `extends:`.
 
 ```yaml
+# base.yaml
 base_url: http://localhost:8000
 auth:
   hook: ./auth.py            # optional
@@ -254,9 +259,84 @@ style:
 blur: [".api-key"]           # selectors blurred on recorded pages and HTML/SVG stills
 ```
 
+```yaml
+# tour.yaml
+extends: base.yaml           # or a list: [base.yaml, team.yaml]
+title: Tour
+style: { accent: "#e8590c" } # merges over the base's style, key by key
+scenes:
+  home: { start: /, steps: [{ caption: "Hello." }] }
+```
+
+A base file takes the same keys as a scenario (`title`, `extends`, `base_url`,
+`auth`, `browser`, `viewport`, `intro`, `outro`, `scenes`, `blur`, `style`,
+`timing`, `output`, `audio`, `languages`), and unknown keys are errors there too.
+Only the merged result has to be a complete scenario: a base needs no `scenes`,
+`title` or `base_url`, but `base_url` is required once everything is merged (and
+`scenes` too: `annai record base.yaml` fails with `missing key 'scenes'`).
+
+**Order.** `extends:` takes one path or a list. Later entries win over earlier
+ones, and the file that names them wins over all of them. A base may extend
+another base. A cycle is an error naming the files in the loop
+(`extends: cycle: tour.yaml -> base.yaml -> tour.yaml`).
+
+**Merge rules.**
+
+- Mappings merge key by key: set `style: {accent: ...}` in the scenario and the
+  base's `caption_font` stays. The same goes for `timing`, `output`, `audio`,
+  `auth`, `browser` and every nested block.
+- Lists and scalars replace the base's value. `steps` and `formats` are never
+  appended to.
+- `blur` is the one exception: it adds up. The base's selectors come first, then
+  the scenario's, with duplicates dropped. A scenario cannot drop a selector a
+  base blurs (that keeps a base's `.api-key` from being un-blurred by accident),
+  and `blur: []` does not clear it either.
+- `null` keeps the base value; it does not unset it. To switch something off,
+  give an explicit value: `logo: false`, `music_volume: 0`. A base value with no
+  such off value (a `base_url`, an `auth.hook`) can only be replaced.
+- `scenes` merge by name: the base's scenes come first in order, then the
+  scenario's new ones. A scene with the same name replaces the base's scene
+  whole (its steps are not merged). A `null` scene is not a way to delete one;
+  it is an error.
+
+**Paths.** The path in `extends:` is relative to the file that names it, and so
+is every other path in a base (`auth.hook`, `browser.executable`, `logo`,
+`card_template`, `music`, a `background` image, a scene's `setup` hook
+and so on): it resolves against the base file it is written in, not against the
+scenario. An `extends` path must stay inside the scenario's folder (the folder
+of the file you run `annai` on, and below it): `..` escapes and symlinks that
+point out are an error (`key 'extends': ../x.yaml is outside the project
+folder ...`). A base reached through a symlink that stays inside the folder
+resolves its own relative paths against the link's target, not the link.
+
+**Languages.** `languages:` and per-language sets may live in a base. The files
+are merged first and the sets are resolved once, on the result. A set merges with
+what is under the same key in the other file, so a key that varies by language
+must be a set in the base too, or not set there: a base `intro: {card: Hi}` with
+a scenario `intro: {en-us: {...}, es-us: {...}}` is an error (`intro: key 'card'
+is not one of the languages`), because the scenario cannot remove `card`.
+
+**Errors.** Mistakes in a file are reported against it (`base file ...`,
+`scenario ...`), exit 2. A mistake that only shows after the merge says
+`scenario ... (with bases)`: the key may be written in one of the base files. A
+missing or unreadable base, a bad `extends:` value and a cycle all exit 2. The
+old `site:` key is an error too, and says how to migrate.
+
+**Caching.** Fingerprints follow the merged result, so editing a base re-records
+or rebuilds exactly what the same edit in the scenario would (see
+[Clips, status and caching](#clips-status-and-caching)).
+
 `blur:` applies to recorded pages and HTML/SVG stills; cards (including `html:`
-cards) and raster stills are not blurred. It may be set on the site, the scenario, or both. The scenario's `style:`
-overrides the site's key by key.
+cards) and raster stills are not blurred.
+
+**Migrating from site files.** Site files (`sites/<name>.yaml`, `site: <name>`)
+are gone. Move the file next to your scenarios as a base file (for example
+`base.yaml`), fix its relative paths so they resolve from its new place, and
+replace `site: <name>` with `extends: base.yaml` in each scenario. Nothing is
+re-recorded or rebuilt: the scenario's fingerprints are the same as before. A
+scenario's own `blur:` adds to the base's, as it did with a site file. (A
+selector written in both counts once now, which re-records a scene that
+repeated one.)
 
 ## Customizing the video
 
@@ -264,12 +344,12 @@ Everything below is optional: a scenario that sets none of it builds exactly as
 before. The examples/demo/showcase.yaml scenario switches most of it on.
 
 Settings live in blocks. `timing`, `output` and `audio` are top-level keys of
-the scenario or the site file; `caption`, `cursor`, `highlight`, `zoom` and
+the scenario or a base file; `caption`, `cursor`, `highlight`, `zoom` and
 `frame` live under `style:` (next to the older `accent`, `caption_font`, `logo`
 and templates). A scene's own `style:` may set `caption`, `cursor`, `highlight`
 and `zoom` for that scene only. Per key, the scene wins over the scenario, the
-scenario over the site, and the site over the default. A `null` value means "not
-set". Unknown keys and out-of-range values are load errors naming the dotted key
+scenario over the base file, and the base file over the default. A `null` value means "not
+set" (it keeps the base's value). Unknown keys and out-of-range values are load errors naming the dotted key
 (`style: key 'caption.size': must be a whole number from 12 to 96, got 3000`),
 exit 2. A file named by a key (music, a frame background) must exist.
 
@@ -317,7 +397,7 @@ change `position`.
 ### Timing
 
 ```yaml
-timing:                 # site or scenario
+timing:                 # base or scenario
   glide_speed: 1200     # cursor px/s                     record
   glide_min: 0.3s       # shortest glide                  record
   glide_max: 1s         # longest glide (>= glide_min)    record
@@ -452,7 +532,7 @@ style:
 ```
 
 `browser` draws a title bar with traffic lights, title and address field;
-`plain` is the rounded page without a bar. The frame is video-wide (site or
+`plain` is the rounded page without a bar. The frame is video-wide (base or
 scenario, not per scene). The page is fitted inside the padding, cards fill the
 whole canvas with no window, and a still is shown in the window like a page
 (its address field shows the file name). Like card backgrounds, `background` is
@@ -520,7 +600,7 @@ together, while captions, the frame and the fades stay put.
 ### Audio and voice
 
 ```yaml
-audio:                        # site or scenario
+audio:                        # base or scenario
   music: brand/bed.ogg        # any file ffmpeg reads
   music_volume: 0.25          # 0-1 (default 0.25)
   music_fade: 1.5s            # in at the start, out at the end (default 1s)
@@ -544,7 +624,7 @@ the length if `music_loop`), fading in and out over `music_fade` and ducked by
 `duck` (with short ramps) while any voice plays. Mono music and voice files are
 upmixed to stereo at -3 dB, so a mono file is 3 dB quieter than the same level
 in a stereo file. Music and voice files are read by ffmpeg, so a playlist file (HLS, concat) could fetch
-URLs: use plain audio files to stay offline. A scenario cannot switch off music the site file set: `null`
+URLs: use plain audio files to stay offline. A scenario cannot switch off music a base file set: `null`
 does not override it, so set `music_volume: 0` instead. With any audio the mp4
 has AAC 160 kb/s and the webm Opus; without audio the mp4 has no audio track.
 
@@ -731,7 +811,7 @@ delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re
 ## Languages
 
 One scenario file can film the same tour in several languages: captions, cards
-and the spoken voice in each language, and the site itself in that language
+and the spoken voice in each language, and the app itself in that language
 wherever it translates itself. The translations sit inline, next to the text
 they translate.
 
@@ -763,7 +843,7 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
   naming its YAML path (for example `scenes.overview.steps[0].caption: no value
   for es-us`). A set cannot nest inside another set, and a set in a scenario
   without `languages:` is an error.
-- A set can stand in for any value, at any depth, in the scenario and in site
+- A set can stand in for any value, at any depth, in the scenario and in base
   files: captions, card text, `title`, `audio` settings and `tts:` argv lists,
   `hold:` and other durations, locators and their fields, `fill` values, and
   `go` / `start` paths. Each language gets the same pass of validation as a
@@ -812,7 +892,7 @@ Hooks are Python files loaded by path.
 | --- | --- | --- |
 | scene `setup:` | `def setup(ctx)` | before the scene starts, not filmed (trimmed off) |
 | step `run:` | `def step(page, ctx)` | during recording, as a step |
-| site `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene, not filmed (like `setup`); the returned Playwright cookie dicts are added to the context. No hook, no cookies |
+| `auth.hook` | `def cookies(ctx) -> list[dict]` | before each scene, not filmed (like `setup`); the returned Playwright cookie dicts are added to the context. No hook, no cookies |
 
 `ctx` gives hooks the same helpers the verbs use:
 
@@ -896,7 +976,7 @@ default changes nothing. `rebuild` is also shown when a listed output file is
 missing.
 
 Changes to the app being recorded (its own pages, scripts and styles) do not
-change a scene's status; only the scenario, the site file and the hook, still and
+change a scene's status; only the scenario, its base files and the hook, still and
 logo files it references do (filmed inputs make a scene stale, the rest rebuild). Re-record by name after changing the app; the new take shows `rebuild` until the next build.
 
 A scenario with `languages:` keeps all of this per language: clips, sidecars,
