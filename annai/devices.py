@@ -51,3 +51,15 @@ def is_email(scene: Scene) -> bool:
     """An email scene: an ``email:`` header, or an ``.eml`` still."""
     return scene.email is not None or (
         scene.still is not None and scene.still.suffix.lower() in _EMAIL_SUFFIXES)
+
+
+def scene_window(sc: Scenario, scene: str | None) -> str | None:
+    """The frame window a scene is drawn in when it is not the video's: its device for a touch
+    scene, ``mail`` for a desktop email scene, else None (cards and ``None`` too). These are
+    internal ``style.frame.window`` values: a scenario cannot write them."""
+    if scene is None or scene not in sc.scenes:
+        return None
+    device = scene_device(sc, scene)
+    if is_touch(device):
+        return device
+    return "mail" if is_email(sc.scenes[scene]) else None

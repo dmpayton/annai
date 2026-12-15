@@ -204,6 +204,35 @@ def test_stage_frame_gate(frame):
     assert ms <= 25.0, f"Stage.frame median {ms:.2f} ms (2560x1440 -> 1920x1080)"
 
 
+def test_stage_frame_device_gate():
+    """A 780x1688 phone page (390x844 at scale 2) into a 1920x1080 canvas through the phone
+    window (all four screen corners blended) with the spotlight, a ring, a ripple, a tap and a
+    caption: the staged per-frame cost of a touch scene."""
+    from annai.settings import resolve
+    from annai.stage import Stage, layout, scene_plan
+
+    look = resolve({"output": {"scale": 2, "size": "1080p"},
+                    "style.highlight": {"spotlight": True}, "style.frame": {"window": "phone"}})
+    geo = layout(look, (1280, 720), 2, screen=(390, 844))
+    assert geo.page == (780, 1688) and geo.canvas == (1920, 1080) and geo.device == "phone"
+    tl = Timeline(viewport=(390, 844), start=0.0, end=4.0, steps=[], captions=[], scale=2,
+                  device="phone",
+                  cursor=[(round(0.04 * i, 3), 100.0 + 2 * i, 300.0 + 3 * i) for i in range(60)],
+                  clicks=[(1.0, 200.0, 400.0)],
+                  highlights=[Highlight(boxes=[(0.5, 120.0, 350.0, 160.0, 90.0)], until=3.5)])
+    caption = np.zeros((150, 1400, 4), np.uint8)
+    caption[24:-24, 24:-24] = (20, 16, 24, 220)
+    plan, rects = scene_plan(tl, None, [(0.0, 4.0, caption)], look, (37, 99, 235), geo)
+    t = 1.05
+    assert len(plan.page_blits(t)) == 3 and plan.taps and plan.spot(t) and plan.caption_blits(t)
+    assert len(Stage._corner_patches(geo)) == 4
+    stage = Stage(geo, [(0.0, np.zeros((1080, 1920, 3), np.uint8))], plan, rects)
+    rng = np.random.default_rng(0)
+    page = rng.integers(0, 256, (1688, 780, 3), dtype=np.uint8)
+    ms = median_ms(lambda: stage.frame(page, t))
+    assert ms <= 25.0, f"Stage.frame median {ms:.2f} ms (780x1688 phone -> 1920x1080)"
+
+
 def _zoom_rects(n: int = 10) -> np.ndarray:
     """A camera mid-way through a zoom on a 2560x1440 page: a fractional box at ~1.6x."""
     return np.array([(731.37, 402.81, 1600.5, 900.28)] * n)

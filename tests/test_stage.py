@@ -507,3 +507,158 @@ def test_scene_plan_rects_are_in_page_px_at_scale_two():
     x, y, w, h = rects[-1]
     assert (w, h) == pytest.approx((2560 / 1.8, 1440 / 1.8))
     assert (x + w, y + h) == pytest.approx((2560, 1440))  # clamped at the bottom-right corner
+
+
+# --- device and mail windows (Task 4 of devices) ---------------------------------------------
+
+from annai.stage import BAR, BEZEL, BODY_RADIUS, DEVICE_WINDOWS, MAIL_HEADER, draws_frame  # noqa: E402
+
+
+def phone_look(size="1080p", aspect=None, window="phone"):
+    output = {"size": size} if aspect is None else {"size": size, "aspect": aspect}
+    return resolve({"output": output, "style.frame": {"window": window}})
+
+
+def bezel_of(geo):
+    return geo.content[0] - geo.window[0]
+
+
+def bezel_ratio(geo):
+    """The bezel over the screen's short side, and the body radius over the body's short side."""
+    x, y, w, h = geo.content
+    bw, bh = geo.window[2:]
+    screen_h = h + geo.bar
+    return bezel_of(geo) / min(w, screen_h), (geo.radius + bezel_of(geo)) / min(bw, bh)
+
+
+def test_device_constants():
+    assert BEZEL == {"phone": 0.035, "tablet": 0.05}
+    assert BODY_RADIUS == {"phone": 0.13, "tablet": 0.10}
+    assert DEVICE_WINDOWS == ("phone", "tablet") and MAIL_HEADER == 96
+    from annai.stage import CAMERA, TOUCH_MAIL_HEADER
+    assert CAMERA == 0.4 and TOUCH_MAIL_HEADER == 64
+
+
+def test_layout_phone_in_a_1080p_canvas():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone"}})
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    (x, y, w, h), (bx, by, bw, bh) = geo.content, geo.window
+    bezel = x - bx
+    assert geo.device == "phone" and geo.bar == 0 and geo.page == (390, 844) and geo.u == 1.5
+    assert geo.canvas == (1920, 1080) and geo.passthrough is False
+    assert w % 2 == h % 2 == 0 and bw == w + 2 * bezel and bh == h + 2 * bezel and y - by == bezel
+    assert bh <= 1080 - 2 * 72 and abs(bx - (1920 - bx - bw)) <= 1  # padding 48 * u, centred
+    assert abs(w / h - 390 / 844) < 2 / h
+    assert geo.radius == round(0.13 * bw) - bezel
+    # by hand: room 1776x936, f = 936 / (844 + 27.3) -> a 418x906 screen, bezel
+    # round(13.65 * f) = 15, a 448x936 body (the body's height fills the room)
+    assert (bezel, w, h, bw, bh) == (15, 418, 906, 448, 936)
+
+
+def test_layout_device_proportions_ignore_u():
+    a = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844))
+    b = layout(phone_look("1080p"), (1920, 1080), 1, screen=(390, 844))
+    assert a.u != b.u
+    # padding is 48 * u, so compare the bezel and radius ratios, not the rects
+    for ra, rb in zip(bezel_ratio(a), bezel_ratio(b)):
+        assert ra == pytest.approx(rb, abs=0.01)
+    assert bezel_ratio(a)[0] == pytest.approx(0.035, abs=0.01)
+    assert bezel_ratio(a)[1] == pytest.approx(0.13, abs=0.01)
+
+
+def test_layout_tablet_portrait_and_landscape():
+    tall = layout(phone_look(window="tablet"), (1280, 720), 1, screen=(820, 1180))
+    wide = layout(phone_look(window="tablet"), (1280, 720), 1, screen=(1180, 820))
+    for geo, (sw, sh) in ((tall, (820, 1180)), (wide, (1180, 820))):
+        x, y, w, h = geo.content
+        assert geo.device == "tablet" and geo.page == (sw, sh)
+        assert (h > w) == (sh > sw) and abs(w / h - sw / sh) < 2 / min(w, h)
+        assert bezel_of(geo) / min(w, h) == pytest.approx(0.05, abs=0.01)
+        bx, by, bw, bh = geo.window
+        assert bx >= 72 and by >= 72 and bx + bw <= 1920 - 72 and by + bh <= 1080 - 72
+        assert geo.radius == round(0.10 * min(bw, bh)) - bezel_of(geo)
+
+
+def test_layout_device_in_a_portrait_canvas():
+    geo = layout(phone_look("1080p", aspect="9:16"), (1280, 720), 1, screen=(390, 844))
+    assert geo.canvas == (1080, 1920)
+    pad = round(48 * geo.u)
+    bx, by, bw, bh = geo.window
+    assert bx >= pad and by >= pad and bx + bw <= 1080 - pad and by + bh <= 1920 - pad
+    assert abs(bx - (1080 - bx - bw)) <= 1 and abs(by - (1920 - by - bh)) <= 1
+    # the phone is tall: the height is what limits it
+    assert bh >= 1920 - 2 * pad - 2
+
+
+@pytest.mark.parametrize("screen", [(3000, 400), (400, 3000), (2, 2)])
+def test_layout_device_extreme_images(screen):
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=screen)
+    x, y, w, h = geo.content
+    assert w >= 2 and h >= 2 and w % 2 == h % 2 == 0
+    bx, by, bw, bh = geo.window
+    assert 0 <= bx and 0 <= by and bx + bw <= 1920 and by + bh <= 1080
+    assert geo.radius >= 0
+
+
+def test_layout_device_scale_two_and_header_strip():
+    geo = layout(phone_look("1080p"), (1280, 720), 2, screen=(390, 844), header=64)
+    x, y, w, h = geo.content
+    assert geo.page == (780, 1560) and geo.bar == round(64 * (h + geo.bar) / 844)
+    assert y == geo.window[1] + (x - geo.window[0]) + geo.bar
+    assert geo.bar > 0
+
+
+def test_layout_device_needs_a_screen_and_room():
+    with pytest.raises(ValueError):
+        layout(phone_look("1080p"), (1280, 720), 1)
+    look = resolve({"output": {"size": "1080p"},
+                    "style.frame": {"window": "phone", "padding": 400}})
+    with pytest.raises(ValueError, match="leaves no room"):
+        layout(look, (1280, 720), 1, screen=(390, 844))
+
+
+def test_layout_ignores_screen_for_desktop_windows():
+    for window in ("none", "browser", "plain"):
+        look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": window}})
+        geo = layout(look, VP, 1)
+        assert layout(look, VP, 1, screen=(390, 844), header=64) == geo
+        assert geo.device is None
+
+
+def test_layout_mail_window():
+    look = resolve({"style.frame": {"window": "mail"}})
+    geo = layout(look, (1280, 720), 1)
+    assert geo.bar == BAR + MAIL_HEADER and geo.page == (1280, 720) and geo.radius == 12
+    assert geo.device is None and geo.passthrough is False
+    browser = layout(resolve({"style.frame": {"window": "browser"}}), (1280, 720), 1)
+    assert geo.window[2] <= browser.window[2] and geo.content[3] < browser.content[3]
+    x, y, w, h = geo.content
+    assert y == geo.window[1] + geo.bar and h + geo.bar == geo.window[3]
+
+
+def test_draws_frame_for_device_and_mail_windows(monkeypatch):
+    import annai.stage as stage
+
+    def boom(*a, **k):
+        raise AssertionError("layout called")
+
+    for window in ("phone", "tablet", "mail"):
+        look = resolve({"style.frame": {"window": window}})
+        monkeypatch.setattr(stage, "layout", boom)
+        assert draws_frame(look, VP) is True
+        monkeypatch.undo()
+    assert draws_frame(DEFAULT_SETTINGS, VP) is False
+
+
+def test_stage_rounds_all_four_screen_corners():
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844))
+    x, y, w, h = geo.content
+    assert geo.radius > 0
+    bg = black(geo)
+    bg[...] = (255, 0, 0)
+    white = np.full((844, 390, 3), 255, np.uint8)
+    out = Stage(geo, [(0.0, bg)], OverlayPlan()).frame(white, 0.0)
+    for cy, cx in ((y, x), (y, x + w - 1), (y + h - 1, x), (y + h - 1, x + w - 1)):
+        assert tuple(out[cy, cx]) == (255, 0, 0)
+    assert tuple(out[y + h // 2, x + w // 2]) == (255, 255, 255)
+    assert tuple(out[y, x + w // 2]) == (255, 255, 255)

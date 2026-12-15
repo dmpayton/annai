@@ -60,7 +60,9 @@ class Geometry:
     size (``viewport x scale``); ``u`` is the UI scale (``min(canvas) / min(viewport)``);
     ``content`` is ``(x, y, w, h)`` of the page on the canvas; ``window`` (the chrome around the
     content, ``(x, y, w, h)``), ``bar`` and ``radius`` come with the frame. ``passthrough``: the
-    canvas is the recording and nothing is drawn around it."""
+    canvas is the recording and nothing is drawn around it. ``device``: ``phone`` or
+    ``tablet`` when the page is a device's screen; ``window`` is then the device's body,
+    ``bar`` an email header strip at the screen's top and ``radius`` the screen's corners."""
     canvas: tuple[int, int]
     page: tuple[int, int]
     u: float
@@ -69,26 +71,48 @@ class Geometry:
     bar: int
     radius: int
     passthrough: bool
+    device: str | None = None
 
 
 BAR = 40  # CSS px, the browser window's title bar
+MAIL_HEADER = 96  # CSS px, the mail window's header (From, To, Subject) under its title bar
+TOUCH_MAIL_HEADER = 64  # CSS px of a device's screen, its email header strip
+DEVICE_WINDOWS = ("phone", "tablet")  # internal windows: a device body around the screen
+BEZEL = {"phone": 0.035, "tablet": 0.05}  # of the screen's short side
+BODY_RADIUS = {"phone": 0.13, "tablet": 0.10}  # of the body's short side
+CAMERA = 0.4  # the camera dot's diameter over the bezel
 
 
-def layout(settings: Settings, viewport: tuple[int, int], scale: int) -> Geometry:
+def _no_room(frame: FrameLook, width: int, height: int) -> ValueError:
+    return ValueError(f"style.frame.padding {frame.padding} leaves no room for the page on "
+                      f"the {width}x{height} canvas")
+
+
+def layout(settings: Settings, viewport: tuple[int, int], scale: int,
+           screen: tuple[int, int] | None = None, header: int = 0) -> Geometry:
     """Contain the page in the canvas inside the frame's padding and title bar, centred
     (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
-    the padding leaves no room for the page."""
+    the padding leaves no room for the page.
+
+    ``viewport`` is the scenario's: it sets the canvas and ``u``. The device windows
+    (``phone``, ``tablet``) need ``screen``, the device's viewport in CSS px (or an image's
+    px size), and give ``header`` CSS px of the screen's top to an email header strip; the
+    other windows ignore both."""
     width, height = canvas_size(settings.output, viewport, scale)
-    page = (viewport[0] * scale, viewport[1] * scale)
     u = min(width, height) / min(viewport)
     frame = settings.frame
+    if frame.window in DEVICE_WINDOWS:
+        if screen is None:
+            raise ValueError(f"the {frame.window} window needs the screen size")
+        return _device_layout(frame, (width, height), u, screen, header, scale)
+    page = (viewport[0] * scale, viewport[1] * scale)
     windowed = frame.window != "none"
-    bar = round(BAR * u) if frame.window == "browser" else 0
+    bar = (round(BAR * u) if frame.window == "browser"
+           else round((BAR + MAIL_HEADER) * u) if frame.window == "mail" else 0)
     pad = round(frame.padding * u)
     room = (width - 2 * pad, height - 2 * pad - bar)
     if room[0] < 2 or room[1] < 2:
-        raise ValueError(f"style.frame.padding {frame.padding} leaves no room for the page on "
-                         f"the {width}x{height} canvas")
+        raise _no_room(frame, width, height)
     k = min(room[0] / page[0], room[1] / page[1])
     cw, ch = _even(page[0] * k), _even(page[1] * k)
     wx, wy = (width - cw) // 2, (height - ch - bar) // 2
@@ -97,6 +121,31 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int) -> Geometr
         window=(wx, wy, cw, ch + bar) if windowed else None, bar=bar,
         radius=round(frame.radius * u) if windowed else 0,
         passthrough=(width, height) == page and not windowed and pad == 0)
+
+
+def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
+                   screen: tuple[int, int], header: int, scale: int) -> Geometry:
+    """A device's body (``window``) contained in the canvas inside the padding, centred, its
+    screen (``content`` plus the header strip ``bar``) inside the bezel. Bezel and corner
+    radius are fractions of the fitted size, never of ``u``, so a device keeps its
+    proportions at any canvas."""
+    device, (width, height) = frame.window, canvas
+    pad = round(frame.padding * u)
+    room = (width - 2 * pad, height - 2 * pad)
+    if room[0] < 2 or room[1] < 2:
+        raise _no_room(frame, width, height)
+    m, kb = min(screen), BEZEL[device]
+    f = min(room[0] / (screen[0] + 2 * kb * m), room[1] / (screen[1] + 2 * kb * m))
+    sw, sh = _even(screen[0] * f), _even(screen[1] * f)
+    bezel = max(1, round(kb * m * f))
+    bw, bh = sw + 2 * bezel, sh + 2 * bezel
+    bx, by = (width - bw) // 2, (height - bh) // 2
+    body_radius = round(BODY_RADIUS[device] * min(bw, bh))
+    strip = round(header * sh / screen[1])
+    return Geometry(
+        canvas=canvas, page=(screen[0] * scale, (screen[1] - header) * scale), u=u,
+        content=(bx + bezel, by + bezel + strip, sw, sh - strip), window=(bx, by, bw, bh),
+        bar=strip, radius=max(0, body_radius - bezel), passthrough=False, device=device)
 
 
 def full_canvas(geo: Geometry) -> Geometry:
@@ -118,7 +167,10 @@ def upscale_warning(geo: Geometry, scale: int) -> str | None:
 def draws_frame(settings: Settings, viewport: tuple[int, int]) -> bool:
     """Whether the build renders a frame PNG (background, window, URL text) behind staged
     pages: something shows around the page and it is not plain black. Shared by the builder
-    and the compose fingerprint (which then hashes ``frame.html``)."""
+    and the compose fingerprint (which then hashes ``frame.html``). The device and mail
+    windows always draw one (their geometry needs the scene's screen, not asked here)."""
+    if settings.frame.window in DEVICE_WINDOWS or settings.frame.window == "mail":
+        return True
     try:
         geo = layout(settings, viewport, settings.output.scale)
     except ValueError:  # the build fails on it; hash the template as if drawn

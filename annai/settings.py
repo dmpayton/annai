@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
+from annai.devices import scene_window
 from annai.durations import parse_duration
 from annai.extends import origin
 from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
@@ -534,7 +535,10 @@ class OutputLook:
 class FrameLook:
     """``style.frame``, video-wide. ``url``: True shows the scene's page URL, False hides the
     field, a string is shown as is. ``padding`` (CSS px) and ``background`` (a safe colour or
-    an image path) are resolved: their defaults depend on ``window`` (see ``resolve``)."""
+    an image path) are resolved: their defaults depend on ``window`` (see ``resolve``).
+    ``window`` is ``none``, ``browser`` or ``plain`` as written, or one of the internal values
+    ``phone``, ``tablet`` (a touch scene's device) and ``mail`` (a desktop email scene) that
+    ``effective_settings`` sets per scene (``devices.scene_window``); they cannot be written."""
     window: str = "none"
     title: str | None = None
     url: bool | str = True
@@ -662,7 +666,11 @@ def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     from annai.render import safe_accent  # render imports this module
     from annai.sprites import parse_color
 
-    settings = resolve(effective_tree(sc, scene))
+    tree = effective_tree(sc, scene)
+    window = scene_window(sc, scene)
+    if window is not None:  # internal: padding and background then take the window defaults
+        tree = {**tree, "style.frame": {**tree.get("style.frame", {}), "window": window}}
+    settings = resolve(tree)
     style = effective_style(sc)
     accent = parse_color(safe_accent(style))
     # The accent written out is the default: it must not move the fingerprint.

@@ -1035,3 +1035,61 @@ def test_zoom_off_key_names_on(tmp_path):
     with pytest.raises(ScenarioError) as info:
         parse_blocks(raw, tmp_path, "style", ["style.zoom"])
     assert str(info.value) == "style: unknown key 'zoom.off' (did you mean on?)"
+
+
+# --- device and mail windows (internal, set per scene) ----------------------------------------
+
+REC = {"start": "/", "steps": [{"go": "/"}]}
+
+
+def load(tmp_path, data):
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", **data}, sort_keys=False))
+    return load_scenario(path)
+
+
+def test_frame_window_device_values_are_not_user_keys():
+    for value in ("phone", "tablet", "mail"):
+        with pytest.raises(ScenarioError, match="must be one of none, browser, plain"):
+            parse_blocks({"frame": {"window": value}}, Path("."), "style", ["style.frame"])
+
+
+def test_touch_scene_gets_its_device_window(tmp_path):
+    sc = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    frame = effective_settings(sc, "b").frame
+    assert (frame.window, frame.padding, frame.background) == ("phone", 48, "#1e293b")
+    assert effective_settings(sc, "a") == effective_settings(sc, None)
+    assert effective_settings(sc, None).frame.window == "none"
+    sc = load(tmp_path, {"style": {"frame": {"padding": 20, "window": "browser"}},
+                         "scenes": {"b": {**REC, "device": "tablet"}}})
+    frame = effective_settings(sc, "b").frame
+    assert (frame.window, frame.padding) == ("tablet", 20)
+    assert effective_settings(sc, None).frame.window == "browser"
+
+
+def test_desktop_email_scene_gets_the_mail_window(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    (tmp_path / "n.eml").write_text("Subject: x\n\nhi\n")
+    sc = load(tmp_path, {"scenes": {
+        "m": {"still": "m.html", "email": {"subject": "x"}},
+        "n": {"still": "n.eml"},
+        "p": {"still": "m.html", "email": {"subject": "x"}, "device": "phone"},
+        "s": {"still": "m.html"}}})
+    assert effective_settings(sc, "m").frame.window == "mail"
+    assert effective_settings(sc, "n").frame.window == "mail"
+    assert effective_settings(sc, "p").frame.window == "phone"
+    assert effective_settings(sc, "s") == effective_settings(sc, None)
+    frame = effective_settings(sc, "m").frame
+    assert (frame.padding, frame.background) == (48, "#1e293b")
+
+
+def test_scene_window(tmp_path):
+    from annai.devices import scene_window
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    sc = load(tmp_path, {"device": "tablet", "scenes": {
+        "a": REC, "b": {**REC, "device": "desktop"}, "c": {**REC, "device": "phone"},
+        "m": {"still": "m.html", "email": {"subject": "x"}, "device": "desktop"}},
+        "intro": {"card": "Hi"}})
+    assert [scene_window(sc, s) for s in ("a", "b", "c", "m")] == ["tablet", None, "phone", "mail"]
+    assert scene_window(sc, None) is None and scene_window(sc, "_intro") is None
+    assert effective_settings(sc, "_intro") == effective_settings(sc, None)
