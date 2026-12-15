@@ -826,3 +826,56 @@ def test_frame_asset_by_window():
     assert frame_asset(framed(padding=20, background="#334155"), VP) == "frame.html"
     assert frame_asset(DEFAULT_SETTINGS, VP) is None
     assert frame_asset(resolve({"style.frame": {"padding": 20}}), VP) is None
+
+
+# --- frame.host ------------------------------------------------------------------------------
+
+from annai.stage import _shown_url  # noqa: E402
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("/tasks.html?x=1#top", "taskboard.app/tasks.html?x=1#top"),
+    ("http://LOCALHOST:8765/a", "taskboard.app/a"),
+    ("http://localhost:9999/a", "localhost:9999/a"),          # another port: unchanged
+    ("https://example.com/b", "example.com/b"),               # another host: unchanged
+    ("http://u:p@localhost:8765/c", "taskboard.app/c"),       # credentials still dropped
+])
+def test_shown_url_replaces_the_base_host(path, expected):
+    assert _shown_url("http://localhost:8765", path, "taskboard.app") == expected
+
+
+def test_shown_url_without_host_is_unchanged():
+    assert _shown_url("http://localhost:8765", "/tasks.html") == "localhost:8765/tasks.html"
+
+
+def test_url_segments_use_frame_host_and_fixed_text_wins(tmp_path):
+    scenes = {"a": {"start": "/tasks.html", "steps": [{"go": "/b"}]}}
+    kw = dict(base_url="http://localhost:8765", window="browser")
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "taskboard.app/tasks.html"),
+                                                      (1.0, "taskboard.app/b")]
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", url="Taskboard", **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "Taskboard")]
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", url=False, **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]
+
+
+def test_frame_host_from_a_base_and_per_language(tmp_path):
+    import yaml
+
+    from annai.models import load_scenario
+    (tmp_path / "base.yaml").write_text(yaml.safe_dump({
+        "base_url": "http://localhost:8765",
+        "style": {"frame": {"window": "browser", "host": "taskboard.app"}}}))
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump({
+        "extends": "base.yaml", "scenes": {"a": {"start": "/t.html", "steps": [{"go": "/x"}]}}}))
+    sc = load_scenario(tmp_path / "s.yaml")
+    assert url_segments(sc, "a", _tl([]))[0] == (0.0, "taskboard.app/t.html")
+    (tmp_path / "l.yaml").write_text(yaml.safe_dump({
+        "base_url": "http://localhost:8765", "languages": ["en-us", "es-us"],
+        "style": {"frame": {"window": "browser",
+                            "host": {"en-us": "taskboard.app", "es-us": "taskboard.es"}}},
+        "scenes": {"a": {"start": "/t.html", "steps": [{"go": "/x"}]}}}))
+    for lang, host in (("en-us", "taskboard.app"), ("es-us", "taskboard.es")):
+        sc = load_scenario(tmp_path / "l.yaml", lang=lang)
+        assert url_segments(sc, "a", _tl([]))[0] == (0.0, f"{host}/t.html")

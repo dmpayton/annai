@@ -528,6 +528,7 @@ style:
     window: browser            # none | browser | plain (default none)
     title: "Taskboard"         # title bar text
     url: true                  # true: the page URL; false: hide the field; or fixed text
+    host: taskboard.app        # shown instead of base_url's host:port
     theme: dark                # light | dark title bar (default light)
     padding: 64                # px around the window, 0-400 (default 48 with a window, else 0)
     radius: 12                 # window corner radius, 0-40 (default 12)
@@ -548,6 +549,16 @@ The address field starts at `base_url` plus the scene's `start` and changes at
 each `go` step. It shows the whole URL minus the scheme and any credentials
 (`user:pass@` is stripped), but query strings are shown: if one carries a token,
 set `url:` to fixed text so it never reaches the video.
+
+`host` is a display alias for recording against `localhost:8765` while the frame
+shows your production domain: a host name with an optional `:port` (no scheme or
+path). Where a shown URL's host and port are `base_url`'s, they are replaced by
+`host` and the path, query and fragment are kept
+(`localhost:8765/tasks.html` shows as `taskboard.app/tasks.html`); other hosts are
+shown unchanged. `url: false` still hides the field and fixed `url:` text still
+wins. It can be set in a base file or the scenario, or per language, and changing
+it rebuilds without re-recording. It applies to the desktop browser frame only;
+phone and tablet frames show no address.
 
 ### Zoom and pan
 

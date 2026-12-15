@@ -363,23 +363,35 @@ def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
     })
 
 
-def _shown_url(base_url: str, path: str) -> str:
+def _origin(parts) -> tuple[str, int | None]:
+    """``(hostname lowercased, port)`` of a split URL; a bad port counts as none."""
+    try:
+        return (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return (parts.hostname or "").lower(), None
+
+
+def _shown_url(base_url: str, path: str, host: str | None = None) -> str:
     """The URL as the browser went to it (``recorder.url``), without the scheme and without
     any ``user:password@`` (it would be burnt into the video); query and fragment are kept,
-    as a browser's address bar shows them."""
+    as a browser's address bar shows them. ``host`` (``frame.host``) takes the place of the
+    host:port when that equals ``base_url``'s; any other host is shown as is."""
     path = str(path)
     full = path if _SCHEME.match(path) else base_url.rstrip("/") + "/" + path.lstrip("/")
     parts = urlsplit(full)
     if not parts.netloc:
         return _SCHEME.sub("", full, count=1)
-    host = parts.hostname or ""
-    if ":" in host:  # IPv6
-        host = f"[{host}]"
+    name = parts.hostname or ""
+    if ":" in name:  # IPv6
+        name = f"[{name}]"
     try:
         port = parts.port
     except ValueError:  # not a number: leave it out rather than fail the build
         port = None
-    text = host + (f":{port}" if port is not None else "") + parts.path
+    text = name + (f":{port}" if port is not None else "")
+    if host and _origin(parts) == _origin(urlsplit(base_url)):
+        text = host
+    text += parts.path
     if parts.query:
         text += "?" + parts.query
     if parts.fragment:
@@ -399,12 +411,13 @@ def url_segments(sc: "Scenario", scene: str, tl: "Timeline | None") -> list[tupl
     s = sc.scenes[scene]
     if tl is None:
         return [(0.0, s.still.name if s.still is not None else None)]
-    base = sc.site.base_url
-    out: list[tuple[float, str | None]] = [(0.0, _shown_url(base, s.start) if s.start else None)]
+    base, host = sc.site.base_url, effective_settings(sc).frame.host
+    out: list[tuple[float, str | None]] = [
+        (0.0, _shown_url(base, s.start, host) if s.start else None)]
     for index, t in sorted(tl.steps, key=lambda e: e[1]):
         if not 1 <= index <= len(s.steps) or s.steps[index - 1].verb != "go":
             continue
-        at, text = max(0.0, round(t - tl.start, 3)), _shown_url(base, s.steps[index - 1].arg)
+        at, text = max(0.0, round(t - tl.start, 3)), _shown_url(base, s.steps[index - 1].arg, host)
         if at <= out[-1][0]:
             out[-1] = (out[-1][0], text)
         else:

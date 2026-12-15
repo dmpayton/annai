@@ -312,7 +312,7 @@ DEFAULTS_YAML: dict = {
               "highlight": {"color": "#e8590c", "padding": 6, "ring": True, "spotlight": False,
                             "dim": 0.55},
               # the contextual defaults without a window
-              "frame": {"window": "none", "title": None, "url": True, "theme": "light",
+              "frame": {"window": "none", "title": None, "url": True, "host": None, "theme": "light",
                         "padding": 0, "radius": 12, "shadow": True, "background": "#000"},
               # `on` in another order is the same set
               "zoom": {"auto": False, "scale": 1.8, "max_scale": 2.5, "ease": "0.6s",
@@ -346,7 +346,7 @@ SAMPLES: dict = {
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
     "output.scale": 2, "output.size": "1440p", "output.aspect": "9:16",
     "output.formats": ["gif", "mp4"], "output.gif_width": 640, "output.gif_fps": 20,
-    "style.frame.window": "browser", "style.frame.title": "Taskboard",
+    "style.frame.window": "browser", "style.frame.title": "Taskboard", "style.frame.host": "taskboard.app",
     "style.frame.url": False, "style.frame.theme": "dark", "style.frame.padding": 64,
     "style.frame.radius": 20, "style.frame.shadow": False, "style.frame.background": "#334155",
     "style.zoom.auto": True, "style.zoom.scale": 2, "style.zoom.max_scale": 3,
@@ -1093,3 +1093,20 @@ def test_scene_window(tmp_path):
     assert [scene_window(sc, s) for s in ("a", "b", "c", "m")] == ["tablet", None, "phone", "mail"]
     assert scene_window(sc, None) is None and scene_window(sc, "_intro") is None
     assert effective_settings(sc, "_intro") == effective_settings(sc, None)
+
+
+# --- frame.host -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value, expected", [
+    ("taskboard.app", "taskboard.app"), (" app.example.com:8443 ", "app.example.com:8443"),
+    ("localhost", "localhost")])
+def test_frame_host_accepts_a_host_and_port(value, expected):
+    tree = parse_blocks({"frame": {"host": value}}, Path("."), "style", ["style.frame"])
+    assert tree["style.frame"]["host"] == expected
+
+
+@pytest.mark.parametrize("value", ["https://taskboard.app", "taskboard.app/tasks", "task board.app",
+                                   "", "host:99999", "host:0", "-bad.app", 8765, True])
+def test_frame_host_rejects_anything_else(value):
+    with pytest.raises(ScenarioError, match=re.escape("key 'frame.host': must be a host name")):
+        parse_blocks({"frame": {"host": value}}, Path("."), "style", ["style.frame"])

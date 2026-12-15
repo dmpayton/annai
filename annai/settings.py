@@ -179,6 +179,22 @@ def text() -> Parser:
     return parse
 
 
+_HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*"
+                   r"(:[0-9]{1,5})?$")
+
+
+def host_name() -> Parser:
+    """A host name with an optional ``:port`` (1-65535); no scheme, path or spaces."""
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        text = value.strip() if isinstance(value, str) else None
+        if text and _HOST.match(text):
+            port = text.partition(":")[2]
+            if not port or 1 <= int(port) <= 65535:
+                return text
+        raise _fail(dotted, f"must be a host name with an optional :port, got {value!r}")
+    return parse
+
+
 def items(parse_one: Parser, *, unique: bool = True, nonempty: bool = True) -> Parser:
     """A list of ``parse_one`` values, returned as a tuple."""
     def parse(value: Any, dotted: str, base: Path) -> tuple:
@@ -386,6 +402,7 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "window": Key(choice("none", "browser", "plain"), "none", "compose"),
         "title": Key(text(), None, "compose"),
         "url": Key(bool_or_text(), True, "compose"),
+        "host": Key(host_name(), None, "compose"),
         "theme": Key(choice("light", "dark"), "light", "compose"),
         "padding": Key(number(0, 400, integer=True), None, "compose"),
         "radius": Key(number(0, 40, integer=True), 12, "compose"),
@@ -534,7 +551,7 @@ class OutputLook:
 @dataclass(frozen=True)
 class FrameLook:
     """``style.frame``, video-wide. ``url``: True shows the scene's page URL, False hides the
-    field, a string is shown as is. ``padding`` (CSS px) and ``background`` (a safe colour or
+    field, a string is shown as is. ``host`` replaces ``base_url``'s host:port in the shown URL. ``padding`` (CSS px) and ``background`` (a safe colour or
     an image path) are resolved: their defaults depend on ``window`` (see ``resolve``).
     ``window`` is ``none``, ``browser`` or ``plain`` as written, or one of the internal values
     ``phone``, ``tablet`` (a touch scene's device) and ``mail`` (a desktop email scene) that
@@ -542,6 +559,7 @@ class FrameLook:
     window: str = "none"
     title: str | None = None
     url: bool | str = True
+    host: str | None = None
     theme: str = "light"
     padding: int = 0
     radius: int = 12

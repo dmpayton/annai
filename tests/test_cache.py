@@ -1055,3 +1055,11 @@ def test_email_key_on_a_still_is_in_the_fingerprint_without_an_eml(tmp_path):
     still = _mail_scenario(tmp_path, {"m": {"still": "m.html"}})
     mail = _mail_scenario(tmp_path, {"m": {"still": "m.html", "email": {}}})
     assert compose_fingerprint(mail, "m") != compose_fingerprint(still, "m")
+
+
+def test_frame_host_rebuilds_and_never_restales(tmp_path):
+    plain = load(tmp_path, {"style": {"frame": {"window": "browser"}}, "scenes": {"a": REC}})
+    hosted = load(tmp_path, {"style": {"frame": {"window": "browser", "host": "taskboard.app"}},
+                             "scenes": {"a": REC}})
+    assert record_fingerprint(hosted, "a") == record_fingerprint(plain, "a")
+    assert compose_fingerprint(hosted, "a") != compose_fingerprint(plain, "a")
