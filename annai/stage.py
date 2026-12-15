@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 from annai.camera import camera_rects, rect_at, zoom_moves
+from annai.devices import TOUCH_MAIL_HEADER  # noqa: F401  (the builder and tests read it here)
 from annai.models import is_safe_color
 from annai.settings import SIZE_PRESETS, FrameLook, OutputLook, Settings, effective_settings
 
@@ -69,7 +70,8 @@ class Geometry:
     content, ``(x, y, w, h)``), ``bar`` and ``radius`` come with the frame. ``passthrough``: the
     canvas is the recording and nothing is drawn around it. ``device``: ``phone`` or
     ``tablet`` when the page is a device's screen; ``window`` is then the device's body,
-    ``bar`` an email header strip at the screen's top and ``radius`` the screen's corners."""
+    ``bar`` the bars at the screen's top (``strips``: each as ``(kind, px)``, top down,
+    adding up to ``bar``) and ``radius`` the screen's corners."""
     canvas: tuple[int, int]
     page: tuple[int, int]
     u: float
@@ -79,6 +81,7 @@ class Geometry:
     radius: int
     passthrough: bool
     device: str | None = None
+    strips: tuple[tuple[str, int], ...] = ()
 
 
 BAR = 40  # CSS px, the browser window's title bar
@@ -88,7 +91,6 @@ MAIL_HEADER = 96  # CSS px, the mail window's header (From, To, Subject) under i
 # exactly; fewer give a shorter block (mail_header_height).
 MAIL_PAD_TOP, MAIL_PAD_BOTTOM, MAIL_LINE, MAIL_GAP = 4, 14, 22, 6
 MAIL_LINES = ("from", "to", "date")  # the header block's lines; the subject is the title
-TOUCH_MAIL_HEADER = 64  # CSS px of a device's screen, its email header strip
 DEVICE_WINDOWS = ("phone", "tablet")  # internal windows: a device body around the screen
 BEZEL = {"phone": 0.035, "tablet": 0.05}  # of the screen's short side
 BODY_RADIUS = {"phone": 0.13, "tablet": 0.10}  # of the body's short side
@@ -110,7 +112,7 @@ def mail_header_height(header: Mapping[str, str]) -> int:
 
 
 def layout(settings: Settings, viewport: tuple[int, int], scale: int,
-           screen: tuple[int, int] | None = None, header: int = 0,
+           screen: tuple[int, int] | None = None, strips: tuple[tuple[str, int], ...] = (),
            mail_header: int = MAIL_HEADER) -> Geometry:
     """Contain the page in the canvas inside the frame's padding and title bar, centred
     (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
@@ -118,8 +120,8 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
 
     ``viewport`` is the scenario's: it sets the canvas and ``u``. The device windows
     (``phone``, ``tablet``) need ``screen``, the device's viewport in CSS px (or an image's
-    px size), and give ``header`` CSS px of the screen's top to an email header strip; the
-    other windows ignore both. The mail window's header block is ``mail_header`` CSS px
+    px size), and give the screen's top to ``strips``, the bars over the page as
+    ``(kind, CSS px)`` top down (``devices.top_strips``); the other windows ignore both. The mail window's header block is ``mail_header`` CSS px
     (``mail_header_height``)."""
     width, height = canvas_size(settings.output, viewport, scale)
     u = min(width, height) / min(viewport)
@@ -127,7 +129,7 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     if frame.window in DEVICE_WINDOWS:
         if screen is None:
             raise ValueError(f"the {frame.window} window needs the screen size")
-        return _device_layout(frame, (width, height), u, screen, header, scale)
+        return _device_layout(frame, (width, height), u, screen, strips, scale)
     page = (viewport[0] * scale, viewport[1] * scale)
     windowed = frame.window != "none"
     bar = (round(BAR * u) if frame.window == "browser"
@@ -147,14 +149,17 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
 
 
 def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
-                   screen: tuple[int, int], header: int, scale: int) -> Geometry:
+                   screen: tuple[int, int], strips: tuple[tuple[str, int], ...],
+                   scale: int) -> Geometry:
     """A device's body (``window``) contained in the canvas inside the padding, centred, its
-    screen (``content`` plus the header strip ``bar``) inside the bezel. Bezel and corner
+    screen (the ``strips``, ``bar`` high, over ``content``) inside the bezel. Bezel and corner
     radius are fractions of the fitted size, never of ``u``, so a device keeps its
-    proportions at any canvas."""
+    proportions at any canvas. Each strip's edges are its CSS edges scaled to the screen and
+    rounded, so the strips add up to ``bar`` exactly."""
     device, (width, height) = frame.window, canvas
-    if not 0 <= header < screen[1]:
-        raise ValueError(f"the email header strip ({header} px) does not fit the "
+    header = sum(px for _, px in strips)
+    if any(px < 0 for _, px in strips) or not 0 <= header < screen[1]:
+        raise ValueError(f"the top bars ({header} px) do not fit the "
                          f"{screen[0]}x{screen[1]} screen")
     pad = round(frame.padding * u)
     room = (width - 2 * pad, height - 2 * pad)
@@ -170,11 +175,17 @@ def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
     bw, bh = sw + 2 * bezel, sh + 2 * bezel
     bx, by = (width - bw) // 2, (height - bh) // 2
     body_radius = round(BODY_RADIUS[device] * min(bw, bh))
-    strip = round(header * sh / screen[1])
+    edges, css = [0], 0
+    for _, px in strips:
+        css += px
+        edges.append(round(css * sh / screen[1]))
+    shown = tuple((kind, b - a) for (kind, _), a, b in zip(strips, edges, edges[1:]))
+    strip = edges[-1]
     return Geometry(
         canvas=canvas, page=(screen[0] * scale, (screen[1] - header) * scale), u=u,
         content=(bx + bezel, by + bezel + strip, sw, sh - strip), window=(bx, by, bw, bh),
-        bar=strip, radius=max(0, body_radius - bezel), passthrough=False, device=device)
+        bar=strip, radius=max(0, body_radius - bezel), passthrough=False, device=device,
+        strips=shown)
 
 
 def full_canvas(geo: Geometry) -> Geometry:
@@ -284,12 +295,36 @@ def _sender(value: str, bold: bool) -> str:
     return shown + (f' <span class="muted">{html.escape(f"<{address}>")}</span>' if address else "")
 
 
-def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None = None) -> str:
+# The status bar by theme: (background, glyphs). Light: dark glyphs on the address bar's
+# colour (the theme's bar colour); dark: white glyphs on near-black.
+_STATUS_THEMES = {"light": ("#e9e9ee", "#1c1c22"), "dark": ("#0b0b0e", "#fff")}
+# The status bar's glyphs: signal (four bars), Wi-Fi and a battery about 80% full, drawn in
+# the text colour. Inline SVG without a namespace URL: the page loads nothing.
+_SIGNAL = ('<svg viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx=".8"/>'
+           '<rect x="5" y="5.5" width="3" height="6.5" rx=".8"/>'
+           '<rect x="10" y="3" width="3" height="9" rx=".8"/>'
+           '<rect x="15" y="0" width="3" height="12" rx=".8"/></svg>')
+_WIFI = ('<svg viewBox="0 0 16 12"><g fill="none" stroke="currentColor" stroke-width="1.8" '
+         'stroke-linecap="round"><path d="M1.2 4.3a10 10 0 0 1 13.6 0"/>'
+         '<path d="M3.6 6.9a6.4 6.4 0 0 1 8.8 0"/></g><circle cx="8" cy="10" r="1.7"/></svg>')
+_BATTERY = ('<svg viewBox="0 0 27 12"><rect x=".6" y=".6" width="22.8" height="10.8" rx="3" '
+            'fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/>'
+            '<rect x="2.4" y="2.4" width="15.4" height="7.2" rx="1.6"/>'
+            '<rect x="24.4" y="3.8" width="1.8" height="4.4" rx=".9" opacity=".45"/></svg>')
+_LOCK = ('<svg viewBox="0 0 10 12"><path d="M2.8 5.2V3.6a2.2 2.2 0 0 1 4.4 0v1.6" '
+         'fill="none" stroke="currentColor" stroke-width="1.4"/>'
+         '<rect x=".8" y="5" width="8.4" height="6.6" rx="1.6"/></svg>')
+
+
+def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None = None,
+                host: str | None = None) -> str:
     """The frame page of a device window: the background over the canvas, the body at
-    ``geo.window``, the screen (in the body colour: the page is pasted there) with the email
-    header strip (``geo.bar`` high) at its top when ``header`` is given, and the camera dot
-    centred on the top bezel. Rendered at device scale ``geo.u`` like ``frame_html``: every length is a canvas
-    px divided by ``u``. Loads nothing by URL."""
+    ``geo.window``, the screen (in the body colour: the page is pasted there) with its
+    ``geo.strips`` stacked at its top, and the camera dot centred on the top bezel. The strips:
+    ``status`` (the clock, signal, Wi-Fi and battery), ``address`` (a pill with a lock and
+    ``host``, escaped) and ``mail`` (the email header strip of ``header``). Rendered at device
+    scale ``geo.u`` like ``frame_html``: every length is a canvas px divided by ``u``. Loads
+    nothing by URL."""
     from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
     bx, by, bw, bh = geo.window or (0, 0, 0, 0)
@@ -298,21 +333,41 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
     dot = max(2, round(CAMERA * bezel))
     body_color, camera_color = _DEVICE_THEMES.get(look.theme, _DEVICE_THEMES["light"])
     theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
-    strip = ""
-    if header is not None:
-        rows = []
-        if header.get("subject"):
-            rows.append(f'<div id="subject">{html.escape(header["subject"])}</div>')
-        meta = [part for part in (_sender(header["from"], bold=False) if header.get("from") else "",
-                                  html.escape(header["date"]) if header.get("date") else "")
-                if part]
-        if meta:
-            rows.append(f'<div id="meta">{" · ".join(meta)}</div>')
-        strip = (f'<div id="strip" style="height: {_css_px(geo.bar / u)}">'
-                 + "".join(rows) + "</div>")
+    status_bg, status_fg = _STATUS_THEMES.get(look.theme, _STATUS_THEMES["light"])
 
-    def px(v: float) -> str:  # canvas px to CSS px
-        return _css_px(v / u)
+    def px(v: float) -> str:  # canvas px to CSS px (``_css_px`` writes 0 as a bare "px")
+        text = _css_px(v / u)
+        return "0px" if text == "px" else text
+
+    strips, top, mail = [], 0, 0
+    for kind, height in geo.strips:
+        place = f'style="top: {px(top)}; height: {px(height)}"'
+        if kind == "status":
+            strips.append(
+                f'<div id="status" {place}><span id="clock" style="font-size: '
+                f'{px(0.5 * height)}">9:41</span><span id="glyphs" style="height: '
+                f'{px(0.42 * height)}; gap: {px(0.18 * height)}">'
+                f"{_SIGNAL}{_WIFI}{_BATTERY}</span></div>")
+        elif kind == "address":
+            pill = 32 / 44 * height
+            strips.append(
+                f'<div id="address" {place}><div id="pill" style="height: {px(pill)}; '
+                f"margin: 0 {px(8 / 44 * height)}; border-radius: {px(pill / 2)}; "
+                f'font-size: {px(0.34 * height)}; gap: {px(0.12 * height)}">'
+                f'<span id="lock" style="height: {px(0.3 * height)}">{_LOCK}</span>'
+                f'<span id="host">{html.escape(host or "")}</span></div></div>')
+        elif kind == "mail":
+            mail, shown = height, header or {}
+            rows = []
+            if shown.get("subject"):
+                rows.append(f'<div id="subject">{html.escape(shown["subject"])}</div>')
+            meta = [part for part in (
+                _sender(shown["from"], bold=False) if shown.get("from") else "",
+                html.escape(shown["date"]) if shown.get("date") else "") if part]
+            if meta:
+                rows.append(f'<div id="meta">{" · ".join(meta)}</div>')
+            strips.append(f'<div id="strip" {place}>' + "".join(rows) + "</div>")
+        top += height
 
     return _fill("device.html", {
         "width": px(geo.canvas[0]), "height": px(geo.canvas[1]),
@@ -326,10 +381,11 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
         "camera_x": px(bx + bw / 2 - dot / 2), "camera_y": px(by + bezel / 2 - dot / 2),
         "camera_d": px(dot), "camera_color": camera_color,
         "theme_bg": theme_bg, "theme_fg": theme_fg,
-        "strip_pad": px(0.05 * w), "strip_gap": px(0.04 * geo.bar),
-        "subject_size": px(0.27 * geo.bar), "meta_size": px(0.21 * geo.bar),
+        "status_bg": status_bg, "status_fg": status_fg,
+        "strip_pad": px(0.05 * w), "strip_gap": px(0.04 * mail),
+        "subject_size": px(0.27 * mail), "meta_size": px(0.21 * mail),
         "divider": _css_px(1 / u),  # one device px, as mail.html's
-        "strip": strip,
+        "strips": "".join(strips),
     })
 
 
@@ -431,6 +487,31 @@ def url_segments(sc: "Scenario", scene: str, tl: "Timeline | None") -> list[tupl
             out[-1] = (out[-1][0], text)
         else:
             out.append((at, text))
+    return out
+
+
+def _host_only(text: str) -> str:
+    """A shown URL (``_shown_url``) without its path, query and fragment: the host."""
+    return re.split(r"[/?#]", text, maxsplit=1)[0]
+
+
+def address_segments(sc: "Scenario", scene: str,
+                     tl: "Timeline | None") -> list[tuple[float, str | None]]:
+    """A touch web scene's address bar text over time, ``(start, text)`` as ``url_segments``
+    gives it, with the host only (``frame.host`` aliasing applies); a fixed-text ``url:`` is
+    shown as is. Consecutive equal hosts are one segment. Without a timeline: the start's."""
+    url = effective_settings(sc).frame.url
+    if isinstance(url, str):
+        return [(0.0, url)]
+    segments = url_segments(sc, scene, tl)
+    if tl is None and url is not False:  # url_segments has no start page without a timeline
+        start, host = sc.scenes[scene].start, effective_settings(sc).frame.host
+        segments = [(0.0, _shown_url(sc.site.base_url, start, host) if start else None)]
+    out: list[tuple[float, str | None]] = []
+    for at, text in segments:
+        host = _host_only(text) if text is not None else None
+        if not out or out[-1][1] != host:
+            out.append((at, host))
     return out
 
 

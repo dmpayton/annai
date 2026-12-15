@@ -26,7 +26,9 @@ from annai.cache import (
     clip_dir, clip_path, fail_path, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
 from annai.compose import TICK
-from annai.devices import context_options, device_viewport, is_touch, scene_device
+from annai.devices import (
+    context_options, device_viewport, is_touch, page_viewport, scene_device,
+)
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
@@ -227,8 +229,8 @@ class Ctx:
         if self._pos is None:
             size = self.page.viewport_size or {}
             w, h = size.get("width"), size.get("height")
-            if not (w and h):  # the scene's device's viewport, as its context was opened
-                w, h = device_viewport(self.scenario, self.scene)
+            if not (w and h):  # the scene's page viewport, as its context was opened
+                w, h = page_viewport(self.scenario, self.scene)
             self._pos = (w / 2, h / 2)
             self.page.mouse.move(*self._pos)
         return self._pos
@@ -508,7 +510,9 @@ def _launch_args(scale: int) -> list[str]:
 
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
     device = scene_device(sc, scene)
-    viewport = device_viewport(sc, scene)  # CSS px; the video is ``scale`` times as large
+    # CSS px: the page (a touch scene's screen less its bars); the video is ``scale`` times
+    # as large. The screen is the device's.
+    viewport = page_viewport(sc, scene)
     settings = effective_settings(sc, scene)  # validated at load
     timing = settings.timing
     scale = settings.output.scale
@@ -516,7 +520,8 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
     log = TimelineLog(viewport, scale=scale, device=device)
     try:
         context = phase("browser", browser.new_context,
-                        **context_options(device, viewport, scale),
+                        **context_options(device, viewport, scale,
+                                          device_viewport(sc, scene)),
                         record_video_dir=str(tmp),
                         **({"locale": sc.lang} if sc.lang else {}))
         phase("browser", context.set_default_timeout, STEP_TIMEOUT_MS)

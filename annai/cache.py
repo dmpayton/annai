@@ -15,13 +15,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
-from annai.devices import MARKUP_STILLS, device_viewport, is_email, is_touch, scene_device
+from annai.devices import (
+    MARKUP_STILLS, device_viewport, is_email, is_touch, page_viewport, scene_device, top_strips,
+)
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
     DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
 )
-from annai.stage import canvas_size, frame_asset
+from annai.stage import address_segments, canvas_size, frame_asset
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -157,8 +159,9 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     the ``caption`` verb's text); a caption step's ``hold`` still counts. Zoom is drawn at build
     too: a step's ``zoom:`` key and the ``zoom`` verb's value are removed (a ``zoom`` step
     itself still counts, like a caption step). Style is not included. A touch-device scene
-    hashes its device viewport in place of the scenario's, and its device after the language;
-    a desktop scene hashes as it always has."""
+    hashes its page viewport (the device screen less its bars: ``url: false`` gives a web
+    scene a taller page) in place of the scenario's, and its device after the language; a
+    desktop scene hashes as it always has."""
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
@@ -173,7 +176,7 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     parts = [
         _json(RECORD_FORMAT),
         _json(_portable(dump, sc.root)),
-        _json(list(device_viewport(sc, scene))),
+        _json(list(page_viewport(sc, scene))),
         _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
@@ -207,8 +210,9 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     (and blur, for HTML/SVG/.eml stills; an email scene's ``email:`` keys), and the built-in
     page templates (the frame's: ``frame.html``, or ``device.html`` / ``mail.html`` for
     touch-device and email scenes). A touch-device scene
-    adds its device and device viewport. A change here means rebuild; it never needs a
-    re-record."""
+    adds its device and device viewport, and its bars with the address bar's start text (the
+    shown host); the theme and ``frame.host`` are settings. A change here means rebuild; it
+    never needs a re-record."""
     from annai.render import safe_accent, safe_font  # annai.render imports this module
 
     style = effective_style(sc)
@@ -269,6 +273,10 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     device = scene_device(sc, scene)
     if is_touch(device):  # the device and its screen size set the frame (desktop: nothing)
         parts.append(_json(["device", device, list(device_viewport(sc, scene))]))
+        strips = top_strips(sc, scene)
+        address = (address_segments(sc, scene, None)
+                   if any(kind == "address" for kind, _ in strips) else None)
+        parts.append(_json(["bars", strips, address]))
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.

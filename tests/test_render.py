@@ -686,15 +686,42 @@ def test_device_and_mail_frame_pngs(tmp_path, chromium):
     assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the window's default background
     assert a[by + bh + 8, bx + bw // 2].sum() < a[10, 10].sum() - 10  # the shadow
 
-    geo = layout(look, VIEWPORT, 1, screen=(390, 844), header=TOUCH_MAIL_HEADER)
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844),
+                 strips=(("status", 28), ("mail", TOUCH_MAIL_HEADER)))
     a = shot("phone-email", device_html(geo, look.frame, {
         "subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>", "date": "Mon"}), geo)
     x, y, w, h = geo.content
-    strip = a[y - geo.bar + 4:y - 2, x + 4:x + w - 4]
+    status = geo.strips[0][1]
+    strip = a[y - geo.bar + status + 4:y - 2, x + 4:x + w - 4]
+    bar = a[y - geo.bar + 2:y - geo.bar + status - 2, x + 4:x + w - 4]
+    assert (bar.max(axis=2) < 90)[:, :w // 4].sum() > 20, "no clock at the left"
+    assert (bar.max(axis=2) < 90)[:, -w // 4:].sum() > 20, "no glyphs at the right"
     assert strip.mean() > 150, "no light strip"
     assert (strip.max(axis=2) < 110).sum() > 60, "no text in the strip"
     under = a[y + 20:y + h - 40, x + 2:x + w - 2]
     assert abs(under - (0xE4, 0xE5, 0xEA)).max() <= 3  # the screen under it: body colour
+
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844), strips=(("status", 28), ("address", 44)))
+    dark = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone",
+                                                                  "theme": "dark"}})
+    for name, theme in (("phone-web", look), ("phone-web-dark", dark)):
+        a = shot(name, device_html(geo, theme.frame, host="taskboard.app"), geo)
+        x, y, w, h = geo.content
+        status, address = geo.strips[0][1], geo.strips[1][1]
+        top = y - geo.bar
+        bar = a[top + 2:top + status - 2, x + 4:x + w - 4]
+        if theme is dark:
+            assert bar.mean() < 60 and (bar.min(axis=2) > 200).sum() > 40  # white on black
+        else:
+            assert bar.mean() > 150 and (bar.max(axis=2) < 90).sum() > 40  # dark on light
+        pill = a[top + status:y, x:x + w]
+        mid = pill[address // 2]
+        inset = round(8 * w / 390)
+        # the pill's grey differs from the bar's colour inside its inset, not outside it
+        assert abs(mid[inset + 6] - mid[2]).max() >= 8, name
+        text = pill[address // 4:3 * address // 4, w // 3:2 * w // 3]
+        ink = text.max(axis=2) < 110 if theme is look else text.min(axis=2) > 180
+        assert ink.sum() > 30, f"{name}: no host text"
 
     look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "mail"}})
     geo = layout(look, VIEWPORT, 1)

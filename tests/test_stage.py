@@ -601,11 +601,37 @@ def test_layout_device_extreme_images(screen):
 
 
 def test_layout_device_scale_two_and_header_strip():
-    geo = layout(phone_look("1080p"), (1280, 720), 2, screen=(390, 844), header=64)
+    geo = layout(phone_look("1080p"), (1280, 720), 2, screen=(390, 844), strips=(("mail", 64),))
     x, y, w, h = geo.content
     assert geo.page == (780, 1560) and geo.bar == round(64 * (h + geo.bar) / 844)
     assert y == geo.window[1] + (x - geo.window[0]) + geo.bar
-    assert geo.bar > 0
+    assert geo.bar > 0 and geo.strips == (("mail", geo.bar),)
+
+
+@pytest.mark.parametrize("window, screen, status", [("phone", (390, 844), 28),
+                                                    ("tablet", (820, 1180), 24),
+                                                    ("tablet", (1180, 820), 24)])
+@pytest.mark.parametrize("scale", [1, 2])
+def test_layout_device_stacks_its_top_strips(window, screen, status, scale):
+    look = phone_look("1080p", window=window)
+    for strips in ((("status", status), ("address", 44)), (("status", status), ("mail", 64)),
+                   (("status", status),)):
+        geo = layout(look, (1280, 720), scale, screen=screen, strips=strips)
+        x, y, w, h = geo.content
+        css = sum(px for _, px in strips)
+        assert geo.page == (screen[0] * scale, (screen[1] - css) * scale)
+        assert [k for k, _ in geo.strips] == [k for k, _ in strips]
+        assert sum(px for _, px in geo.strips) == geo.bar
+        screen_h = h + geo.bar
+        assert geo.bar == round(css * screen_h / screen[1])
+        # each strip's edge is the CSS edge scaled to the screen, rounded
+        for (_, c), (_, got) in zip(strips, geo.strips):
+            assert abs(got - c * screen_h / screen[1]) <= 1
+        assert y == geo.window[1] + (x - geo.window[0]) + geo.bar
+        # the screen itself is where it is without strips
+        bare = layout(look, (1280, 720), scale, screen=screen)
+        assert bare.window == geo.window and bare.content[1] == y - geo.bar
+        assert bare.content[3] == screen_h
 
 
 def test_layout_device_needs_a_screen_and_room():
@@ -621,7 +647,7 @@ def test_layout_ignores_screen_for_desktop_windows():
     for window in ("none", "browser", "plain"):
         look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": window}})
         geo = layout(look, VP, 1)
-        assert layout(look, VP, 1, screen=(390, 844), header=64) == geo
+        assert layout(look, VP, 1, screen=(390, 844), strips=(("mail", 64),)) == geo
         assert geo.device is None
 
 
@@ -705,11 +731,12 @@ def look_u(look):
                   (1280, 720), 1).u
 
 
-def test_layout_device_header_must_be_shorter_than_the_screen():
-    for header in (844, 900, -1):
-        with pytest.raises(ValueError, match="email header strip"):
-            layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), header=header)
-    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), header=843)
+def test_layout_device_strips_must_be_shorter_than_the_screen():
+    for strips in ((("mail", 844),), (("status", 800), ("mail", 100)), (("mail", -1),)):
+        with pytest.raises(ValueError, match="top bars"):
+            layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), strips=strips)
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844),
+                 strips=(("status", 28), ("mail", 815)))
     assert geo.page == (390, 1) and geo.content[3] >= 1
 
 
@@ -722,7 +749,7 @@ from annai.stage import (  # noqa: E402
 
 def header_geo(window="phone"):
     return layout(phone_look("1080p", window=window), (1280, 720), 1, screen=(390, 844),
-                  header=TOUCH_MAIL_HEADER)
+                  strips=(("mail", TOUCH_MAIL_HEADER),))
 
 
 def mail_geo():
@@ -897,3 +924,83 @@ def test_frame_host_from_a_base_and_per_language(tmp_path):
     for lang, host in (("en-us", "taskboard.app"), ("es-us", "taskboard.es")):
         sc = load_scenario(tmp_path / "l.yaml", lang=lang)
         assert url_segments(sc, "a", _tl([]))[0] == (0.0, f"{host}/t.html")
+
+
+# --- device status and address bars (Task 10) ------------------------------------------------
+
+from annai.stage import address_segments  # noqa: E402
+
+WEB_STRIPS = (("status", 28), ("address", 44))
+
+
+def bars_geo(strips=WEB_STRIPS, window="phone", screen=(390, 844)):
+    return layout(phone_look("1080p", window=window), (1280, 720), 1, screen=screen,
+                  strips=strips)
+
+
+def test_device_html_draws_the_status_bar_and_an_escaped_host():
+    look = phone_look("1080p").frame
+    geo = bars_geo()
+    page = device_html(geo, look, host='<b>"x"&</b>.app')
+    _loads_nothing(page)
+    assert 'id="status"' in page and ">9:41<" in page and page.count("<svg") == 4  # + lock
+    assert 'id="address"' in page and _html.escape('<b>"x"&</b>.app') in page
+    assert "<b>" not in page
+    status, address = geo.strips
+    u = geo.u
+    assert f"top: 0px; height: {_css_px(status[1] / u)}" in page
+    assert f"top: {_css_px(status[1] / u)}; height: {_css_px(address[1] / u)}" in page
+    assert "rgba(127, 127, 127, .2)" in page  # the pill: the desktop URL field's colour
+    assert 'id="strip"' not in page
+
+
+def test_device_html_status_bar_colours_follow_the_theme():
+    from dataclasses import replace
+    look = phone_look("1080p").frame
+    geo = bars_geo()
+    light = device_html(geo, look, host="a.app")
+    dark = device_html(geo, replace(look, theme="dark"), host="a.app")
+    assert "--status-bg: #e9e9ee; --status-fg: #1c1c22" in light  # dark glyphs, bar colour
+    assert "--status-bg: #0b0b0e; --status-fg: #fff" in dark  # white glyphs, near-black
+
+
+def test_device_html_status_only_and_mail_strip_under_the_status_bar():
+    look = phone_look("1080p").frame
+    page = device_html(bars_geo((("status", 28),)), look)
+    assert 'id="status"' in page and 'id="address"' not in page and 'id="strip"' not in page
+    geo = bars_geo((("status", 28), ("mail", 64)))
+    page = device_html(geo, look, {"subject": "Hi"})
+    status, mail = geo.strips
+    assert 'id="status"' in page and 'id="address"' not in page
+    assert (f'id="strip" style="top: {_css_px(status[1] / geo.u)}; '
+            f'height: {_css_px(mail[1] / geo.u)}"') in page
+    # sizes follow the mail strip, not the whole bar
+    assert f"font-size: {_css_px(0.27 * mail[1] / geo.u)}" in page
+
+
+def test_device_html_without_strips_draws_no_bars():
+    look = phone_look("1080p").frame
+    page = device_html(bars_geo(()), look)
+    assert 'id="status"' not in page and 'id="address"' not in page and "9:41" not in page
+
+
+def test_address_segments_show_the_host_only(tmp_path):
+    scenes = {"a": {"start": "/tasks.html?x=1", "steps": [{"go": "/b#c"}, {"go": "http://o.test/p"},
+                                                        {"go": "http://o.test/q"}]}}
+    sc = _scenario(tmp_path, scenes, base_url="http://localhost:8765", host="taskboard.app")
+    tl = _tl([(1, 2.0), (2, 3.0), (3, 4.0)])
+    assert address_segments(sc, "a", tl) == [(0.0, "taskboard.app"), (2.0, "o.test")]
+    assert address_segments(sc, "a", None) == [(0.0, "taskboard.app")]
+    (tmp_path / "p").mkdir()
+    plain = _scenario(tmp_path / "p", scenes, base_url="http://localhost:8765")
+    assert address_segments(plain, "a", None) == [(0.0, "localhost:8765")]
+
+
+def test_address_segments_fixed_text_and_no_start(tmp_path):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    sc = _scenario(tmp_path / "x", {"a": {"start": "/t", "steps": [{"go": "/b"}]}},
+                   url="Taskboard / home")
+    assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "Taskboard / home")]
+    sc = _scenario(tmp_path / "y", {"a": {"steps": [{"click": "#x"}]}})
+    assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]

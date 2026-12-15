@@ -457,10 +457,12 @@ def test_lang_in_reverse_order_still_runs_in_scenario_order(tmp_path, base_url, 
 
 
 def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
-    """One video of a desktop scene, a phone scene with a tap, a tablet scene and a phone
-    image still, at ``output.scale: 2`` into 720p: the desktop page fills the canvas; the
-    touch scenes sit in their device bodies on the window background, the phone with the tap
-    dot on the button; the image fills the phone's screen; one device frame per geometry."""
+    """One video of a desktop scene, a phone scene with a tap, a tablet scene, a phone
+    image still and a phone email, at ``output.scale: 2`` into 720p: the desktop page fills
+    the canvas; the touch scenes sit in their device bodies on the window background, the
+    phone with the tap dot on the button; web scenes have a status bar and an address bar
+    over the page, the email a status bar over its header strip; the image fills the phone's
+    whole screen with no bars; one device frame per geometry."""
     from annai.compose import clip_duration
     from annai.cache import clip_path
     from annai.settings import effective_settings
@@ -470,14 +472,18 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     path = tmp_path / "m.yaml"
     path.write_text(yaml.safe_dump({
         "base_url": base_url, "viewport": "640x360", "output": {"size": "720p", "scale": 2},
+        "style": {"frame": {"host": "taskboard.app"}},
         "scenes": {
             "desk": {"start": "/index.html", "hold": "1s", "steps": [{"hold": "1s"}]},
             "phone": {"device": "phone", "start": "/touch.html", "steps": [{"click": "#b"}]},
             "tab": {"device": "tablet", "start": "/index.html", "hold": "1s",
                     "steps": [{"hold": "1s"}]},
             "sms": {"device": "phone", "still": "sms.png", "hold": "1s"},
+            "mail": {"device": "phone", "still": "mail.html", "hold": "1s",
+                     "email": {"subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>"}},
         }}, sort_keys=False))
     Image.new("RGB", (300, 640), (0, 200, 0)).save(tmp_path / "sms.png")
+    (tmp_path / "mail.html").write_text("<body style='margin:0;background:#00c800'></body>")
     sc = load_scenario(path)
     for name in ("desk", "phone", "tab"):
         record_scene(sc, name)
@@ -496,7 +502,8 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
         lengths[name] = min(tl.end, clip_duration(clip_path(sc, name))) - tl.start
     offsets = {"desk": 0.0, "phone": lengths["desk"], "tab": lengths["desk"] + lengths["phone"],
                "sms": lengths["desk"] + lengths["phone"] + lengths["tab"]}
-    lengths["sms"] = 1.0
+    lengths["sms"] = lengths["mail"] = 1.0
+    offsets["mail"] = offsets["sms"] + 1.0
     keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
     keep.mkdir(parents=True, exist_ok=True)
 
@@ -505,13 +512,13 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
 
     background = (0x1E, 0x29, 0x3B)
     frames = {}
-    for name in ("desk", "tab", "sms"):
+    for name in ("desk", "tab", "sms", "mail"):
         frames[name] = decode_at(out, offsets[name] + lengths[name] / 2, size)
         Image.fromarray(frames[name]).save(keep / f"devices-{name}.png")
 
     # the phone at its tap: the click mapped from CSS px to the canvas through the screen
     phone = load_timeline(timeline_path(sc, "phone"))
-    assert phone.device == "phone" and phone.viewport == (390, 844) and phone.clicks
+    assert phone.device == "phone" and phone.viewport == (390, 772) and phone.clicks
     t, cx, cy = phone.clicks[0]
     frames["phone"] = decode_at(out, offsets["phone"] + (t - phone.start) + 0.04, size)
     Image.fromarray(frames["phone"]).save(keep / "devices-phone.png")
@@ -525,7 +532,7 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     g = geos["phone"]
     x, y, w, h = g.content
     f = frames["phone"]
-    assert g.device == "phone" and g.page == (780, 1688)
+    assert g.device == "phone" and g.page == (780, 1544)  # the screen less 28 + 44
     assert f[y + h // 2, x + w // 2].min() > 240  # the white page
     bezel = x - g.window[0]
     assert near(f[y + h // 2, x - bezel // 2], (0xE4, 0xE5, 0xEA))  # the body
@@ -555,6 +562,41 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     assert near(frames["sms"][sy + sh // 2, sx + sw // 2], (0, 200, 0))
     for px in (frames["sms"][sy + sh // 2, sx + 3], frames["sms"][sy + 3, sx + sw // 2]):
         assert near(px, (0, 200, 0))  # to the screen's edges (its corners are rounded)
+    assert s_geo.bar == 0 and s_geo.strips == ()  # a raster still: no bars
+
+    # the bars, where the geometry puts them: the status bar (light, dark ink at both
+    # ends), then the address bar (the grey pill, the host's ink in its middle)
+    def status_bar(frame, geo, name):
+        x, y, w, _ = geo.content
+        top, status = y - geo.bar, geo.strips[0][1]
+        assert geo.strips[0][0] == "status", name
+        bar = frame[top + 2:top + status - 2, x + 6:x + w - 6].astype(int)
+        assert near(frame[top + status // 2, x + w // 2], (0xE9, 0xE9, 0xEE), 16), name
+        # 9:41 at the left, the glyphs at the right: small on the 720p tablet, so ink is
+        # anything well off the bar's colour
+        ink = abs(bar - (0xE9, 0xE9, 0xEE)).max(axis=2) > 60
+        assert ink[:, :w // 4].sum() >= 3 and ink[:, -w // 4:].sum() >= 3, name
+        return top + status
+
+    for name, frame in (("phone", f), ("tab", tab)):
+        geo = geos[name]
+        x, y, w, _ = geo.content
+        assert [k for k, _ in geo.strips] == ["status", "address"], name
+        below = status_bar(frame, geo, name)
+        address = geo.strips[1][1]
+        assert below + address == y, name  # the page starts right under the address bar
+        row = frame[below + address // 2].astype(int)
+        assert abs(row[x + w // 4] - row[x + 2]).max() >= 8, name  # pill vs. bar colour
+        text = frame[below + address // 4:below + 3 * address // 4, x + w // 3:x + 2 * w // 3]
+        assert (abs(text.astype(int) - row[x + w // 4]).max(axis=2) > 60).sum() > 5, name  # host
+        assert frame[y + 6, x + w // 2].min() > 200, name  # the white page under the bars
+    m_geo = geos["mail"]
+    mx, my, mw, mh = m_geo.content
+    assert [k for k, _ in m_geo.strips] == ["status", "mail"]
+    below = status_bar(frames["mail"], m_geo, "mail")
+    assert below + m_geo.strips[1][1] == my
+    assert not near(frames["mail"][below + 4, mx + mw // 2], (0, 200, 0))  # the header strip
+    assert near(frames["mail"][my + mh // 2, mx + mw // 2], (0, 200, 0))  # the body
     # one device frame per geometry (phone, tablet, the image's phone); desktop draws none
     assert len(list(render_dir(sc).glob("*.png"))) >= 3
 

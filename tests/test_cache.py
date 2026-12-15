@@ -1,6 +1,7 @@
 import shutil
 
 import yaml
+from PIL import Image
 
 import json
 
@@ -952,6 +953,58 @@ def test_compose_phone_viewport_rebuilds_phone_scenes_only(tmp_path):
     assert compose_fingerprint(after, "p") != compose_fingerprint(before, "p")
     assert compose_fingerprint(after, "t") == compose_fingerprint(before, "t")
     assert compose_fingerprint(after, "a") == compose_fingerprint(before, "a")
+
+
+def _bar_scenes(tmp_path, frame=None):
+    """A phone web scene, a phone HTML still, a phone raster still and a desktop scene."""
+    root = tmp_path / f"b{len(list(tmp_path.iterdir()))}"
+    root.mkdir()
+    (root / "s.html").write_text("<p>hi</p>")
+    Image.new("RGB", (30, 60)).save(root / "s.png")
+    data = {"base_url": "http://localhost:8765",
+            "scenes": {"p": {**REC, "start": "/", "device": "phone"},
+                       "h": {"still": "s.html", "device": "phone"},
+                       "r": {"still": "s.png", "device": "phone"}, "a": REC}}
+    if frame:
+        data["style"] = {"frame": frame}
+    (root / "t.yaml").write_text(yaml.safe_dump(data))
+    return load_scenario(root / "t.yaml")
+
+
+def test_url_false_restales_touch_web_scenes_only(tmp_path):
+    before, after = _bar_scenes(tmp_path), _bar_scenes(tmp_path, {"url": False})
+    assert record_fingerprint(after, "p") != record_fingerprint(before, "p")  # a taller page
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+    text = _bar_scenes(tmp_path, {"url": "taskboard.app"})  # the bar stays: same page
+    assert record_fingerprint(text, "p") == record_fingerprint(before, "p")
+    assert compose_fingerprint(text, "p") != compose_fingerprint(before, "p")
+
+
+def test_touch_compose_covers_the_shown_host_and_the_theme(tmp_path):
+    names = ("p", "h", "r", "a")
+    before = _bar_scenes(tmp_path)
+    for frame in ({"host": "taskboard.app"}, {"theme": "dark"}):
+        after = _bar_scenes(tmp_path, frame)
+        for n in names:
+            assert compose_fingerprint(after, n) != compose_fingerprint(before, n), (frame, n)
+            assert record_fingerprint(after, n) == record_fingerprint(before, n), (frame, n)
+
+
+def test_touch_compose_hashes_its_bars(tmp_path, monkeypatch):
+    """The bars and the shown host are hashed for touch scenes, never for desktop ones."""
+    from annai import cache
+    sc = _bar_scenes(tmp_path)
+    seen = []
+    real = cache._json
+    monkeypatch.setattr(cache, "_json", lambda v: seen.append(json.loads(real(v))) or real(v))
+    compose_fingerprint(sc, "p")
+    assert ["bars", [["status", 28], ["address", 44]], [[0.0, "localhost:8765"]]] in seen
+    seen.clear()
+    compose_fingerprint(sc, "r")
+    assert ["bars", [], None] in seen
+    seen.clear()
+    compose_fingerprint(sc, "a")
+    assert not any(isinstance(v, list) and v and v[0] == "bars" for v in seen)
 
 
 def _asset_copy(tmp_path, monkeypatch):

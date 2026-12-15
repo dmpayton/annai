@@ -753,8 +753,11 @@ from annai.devices import PHONE_UA, TABLET_UA  # noqa: E402
 
 @pytest.mark.parametrize("device, size, extra", [
     ("desktop", (640, 360), {}),
-    ("phone", (390, 844), {"is_mobile": True, "has_touch": True, "user_agent": PHONE_UA}),
-    ("tablet", (820, 1180), {"is_mobile": True, "has_touch": True, "user_agent": TABLET_UA}),
+    # a web scene's page: the screen less the status and address bars
+    ("phone", (390, 772), {"is_mobile": True, "has_touch": True, "user_agent": PHONE_UA,
+                           "screen": {"width": 390, "height": 844}}),
+    ("tablet", (820, 1112), {"is_mobile": True, "has_touch": True, "user_agent": TABLET_UA,
+                             "screen": {"width": 820, "height": 1180}}),
 ])
 def test_context_options_per_device(tmp_path, device, size, extra):
     from annai import recorder
@@ -765,7 +768,8 @@ def test_context_options_per_device(tmp_path, device, size, extra):
     k = browser.kwargs
     assert k["viewport"] == {"width": size[0], "height": size[1]} and k["device_scale_factor"] == 2
     assert k["record_video_size"] == {"width": size[0] * 2, "height": size[1] * 2}
-    assert {key: k[key] for key in ("is_mobile", "has_touch", "user_agent") if key in k} == extra
+    assert {key: k[key] for key in ("is_mobile", "has_touch", "user_agent", "screen")
+            if key in k} == extra
     assert k["record_video_dir"] == str(tmp_path) and "locale" not in k
 
 
@@ -937,17 +941,17 @@ def test_auth_hook_runs_against_the_touch_context(tmp_path, monkeypatch):
     recorder._record(sc, "a", browser, tmp_path, "fp", _phase)
     context = browser.context
     assert context.kwargs["has_touch"] and context.kwargs["user_agent"] == PHONE_UA
-    assert context.page.seen == ("phone", True, {"width": 390, "height": 844})
+    assert context.page.seen == ("phone", True, {"width": 390, "height": 772})
     assert context.cookies == [{"name": "sid", "value": "1", "url": "http://h"}]
     (c,), = [installed]
     assert (c.device, c.touch) == ("phone", True)
     tl = c.log.result()
-    assert (tl.device, tl.viewport) == ("phone", (390, 844))
+    assert (tl.device, tl.viewport) == ("phone", (390, 772))
 
 
 def test_first_pointer_position_falls_back_to_the_device_viewport(tmp_path):
-    """Without a page viewport size the pointer starts at the centre of the scene's device
-    viewport, not the scenario's desktop one."""
+    """Without a page viewport size the pointer starts at the centre of the scene's page
+    viewport (the device screen less its bars), not the scenario's desktop one."""
     from annai.models import Scene, Step
     sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
                   site=Site(base_url="http://h"), viewport=(1280, 720),
@@ -957,4 +961,4 @@ def test_first_pointer_position_falls_back_to_the_device_viewport(tmp_path):
     log = TimelineLog((390, 844), device="phone")
     log.begin()
     c = Ctx(page, sc, "a", log, device="phone")
-    assert c._position() == (195, 422)
+    assert c._position() == (195, 386)

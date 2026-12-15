@@ -124,3 +124,71 @@ def test_devices_example_loads():
     assert {"desktop", "phone", "tablet"} <= set(devices.values())
     assert any(is_email(s) for s in sc.scenes.values())
     assert any(s.still and s.still.suffix == ".png" and devices[n] == "phone" for n, s in sc.scenes.items())
+
+
+# --- status and address bars (Task 10) -------------------------------------------------------
+
+from annai.devices import (  # noqa: E402
+    ADDRESS_BAR, STATUS_BAR, TOUCH_MAIL_HEADER, page_viewport, top_strips,
+)
+
+
+def bar_scenes(tmp_path, device, extra=None):
+    """One scene of each type on ``device``, plus a desktop web scene."""
+    (tmp_path / "s.html").write_text("<p>hi</p>")
+    (tmp_path / "s.svg").write_text('<svg width="10" height="10"/>')
+    (tmp_path / "s.png").write_bytes(PNG_1x1)
+    (tmp_path / "m.eml").write_text("Subject: Hi\nFrom: a@b.c\n\nHello\n")
+    scenes = {"web": REC, "html": {"still": "s.html"}, "svg": {"still": "s.svg"},
+              "png": {"still": "s.png"}, "eml": {"still": "m.eml"},
+              "mail": {"still": "s.html", "email": {"subject": "Hi"}},
+              "desk": {**REC, "device": "desktop"}}
+    return load(tmp_path, {"viewport": "1280x720", "device": device, "scenes": scenes,
+                           **(extra or {})})
+
+
+def test_bar_constants():
+    assert STATUS_BAR == {"phone": 28, "tablet": 24} and ADDRESS_BAR == 44
+    assert TOUCH_MAIL_HEADER == 64
+
+
+@pytest.mark.parametrize("device, screen", [("phone", (390, 844)), ("tablet", (820, 1180))])
+def test_top_strips_and_page_viewport_per_scene_type(tmp_path, device, screen):
+    sc = bar_scenes(tmp_path, device)
+    status = ("status", STATUS_BAR[device])
+    w, h = screen
+    expected = {
+        "web": ((status, ("address", 44)), (w, h - STATUS_BAR[device] - 44)),
+        "html": ((status,), (w, h - STATUS_BAR[device])),
+        "svg": ((status,), (w, h - STATUS_BAR[device])),
+        "png": ((), (w, h)),
+        "eml": ((status, ("mail", 64)), (w, h - STATUS_BAR[device] - 64)),
+        "mail": ((status, ("mail", 64)), (w, h - STATUS_BAR[device] - 64)),
+        "desk": ((), (1280, 720)),
+    }
+    for name, (strips, page) in expected.items():
+        assert top_strips(sc, name) == strips, name
+        assert page_viewport(sc, name) == page, name
+        assert device_viewport(sc, name) == (screen if name != "desk" else (1280, 720)), name
+
+
+def test_url_false_drops_the_address_bar_and_grows_the_page(tmp_path):
+    sc = bar_scenes(tmp_path, "phone", {"style": {"frame": {"url": False}}})
+    assert top_strips(sc, "web") == (("status", 28),)
+    assert page_viewport(sc, "web") == (390, 816)
+    sc = bar_scenes(tmp_path, "phone", {"style": {"frame": {"url": "taskboard.app"}}})
+    assert page_viewport(sc, "web") == (390, 772)  # a fixed text keeps the bar
+
+
+@pytest.mark.parametrize("devices, message", [
+    ({"phone": {"viewport": "40x92"}}, "key 'devices.phone.viewport': must be taller than its "
+                                       "bars (at least 94 px), got 40x92"),
+    ({"tablet": {"viewport": "200x88"}}, "key 'devices.tablet.viewport': must be taller than "
+                                         "its bars (at least 90 px), got 200x88"),
+])
+def test_devices_viewport_must_hold_its_bars(tmp_path, devices, message):
+    with pytest.raises(ScenarioError, match=re.escape(message)):
+        load(tmp_path, {"devices": devices, "scenes": {"a": REC}})
+    small = {k: {"viewport": v["viewport"].replace("x92", "x94").replace("x88", "x90")}
+             for k, v in devices.items()}
+    load(tmp_path, {"devices": small, "scenes": {"a": REC}})

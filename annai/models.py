@@ -648,6 +648,11 @@ def _parse_devices(raw: Any, where: str) -> dict[str, tuple[int, int]]:
         if preset == "phone" and width >= height:
             raise ScenarioError(
                 f"{key}: must be portrait (width < height), got {width}x{height}")
+        from annai.devices import min_screen_height  # devices imports this module
+        if height < min_screen_height(preset):
+            raise ScenarioError(
+                f"{key}: must be taller than its bars (at least {min_screen_height(preset)} px), "
+                f"got {width}x{height}")
         out[preset] = (width, height)
     return out
 

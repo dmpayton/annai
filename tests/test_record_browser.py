@@ -563,6 +563,8 @@ def step(page, ctx):
         touch: navigator.maxTouchPoints,
         ua: navigator.userAgent,
         width: innerWidth,
+        height: innerHeight,
+        screen: screen.height,
         touched: document.body.dataset.touched || null,
         clicked: document.body.dataset.clicked || null,
         name: document.getElementById('name').value,
@@ -571,15 +573,17 @@ def step(page, ctx):
     assert state['touch'] > 0, state
     assert ('Mobile' in state['ua']) == MOBILE and 'Android' in state['ua'], state
     assert state['width'] == WIDTH, state
+    assert state['height'] == HEIGHT and state['screen'] == SCREEN, state
     if TAPPED:
         assert state['touched'] == '1' and state['clicked'] == '1', state
         assert state['name'] == 'Ann', state
 """
 
 
-def touch_check(device, mobile, width, tapped=True):
+def touch_check(device, mobile, width, tapped=True, height=772, screen=844):
+    """The page sees the screen less its status and address bars; ``screen`` the screen."""
     return (f"DEVICE = {device!r}\nMOBILE = {mobile!r}\nWIDTH = {width!r}\nTAPPED = {tapped!r}\n"
-            f"{TOUCH_CHECK}")
+            f"HEIGHT = {height!r}\nSCREEN = {screen!r}\n{TOUCH_CHECK}")
 
 
 def test_phone_scene_records_with_touch_emulation(tmp_path, base_url):
@@ -589,12 +593,12 @@ def test_phone_scene_records_with_touch_emulation(tmp_path, base_url):
         {"click": "#b"}, {"fill": {"css": "#name", "value": "Ann"}}, {"run": "check.py"}]}})
     record_scene(sc, "p")
     tl = load_timeline(timeline_path(sc, "p"))
-    assert tl.device == "phone" and tl.viewport == (390, 844) and tl.scale == 1
+    assert tl.device == "phone" and tl.viewport == (390, 772) and tl.scale == 1
     assert tl.cursor == [] and len(tl.clicks) == 2
     assert json.loads(timeline_path(sc, "p").read_text())["device"] == "phone"
     clip = VideoFileClip(str(clip_path(sc, "p")), audio=False)
     try:
-        assert list(clip.size) == [390, 844]
+        assert list(clip.size) == [390, 772]
     finally:
         clip.close()
 
@@ -608,26 +612,27 @@ def test_phone_scene_at_scale_two(tmp_path, base_url):
         {"screenshot": "shot"}]}}, output={"scale": 2})
     record_scene(sc, "p")
     tl = load_timeline(timeline_path(sc, "p"))
-    assert tl.scale == 2 and tl.viewport == (390, 844) and tl.device == "phone"
+    assert tl.scale == 2 and tl.viewport == (390, 772) and tl.device == "phone"
     clip = VideoFileClip(str(clip_path(sc, "p")), audio=False)
     try:
-        assert list(clip.size) == [780, 1688]
+        assert list(clip.size) == [780, 1544]
         frame = clip.get_frame(tl.end - 0.1)
     finally:
         clip.close()
     # the page fills the frame: no grey padding at the right or bottom edge
     assert frame[:, -4:].mean() > 200 and frame[-4:, :].mean() > 200
     with Image.open(clip_dir(sc) / "p-shot.png") as shot:
-        assert shot.size == (780, 1688)
+        assert shot.size == (780, 1544)
 
 
 def test_tablet_user_agent_has_no_mobile_token(tmp_path, base_url):
-    (tmp_path / "check.py").write_text(touch_check("tablet", False, 820, tapped=False))
+    (tmp_path / "check.py").write_text(touch_check("tablet", False, 820, tapped=False,
+                                                   height=1112, screen=1180))
     sc = make(tmp_path, base_url, {"t": {"device": "tablet", "start": "/touch.html", "steps": [
         {"run": "check.py"}]}})
     record_scene(sc, "t")
     tl = load_timeline(timeline_path(sc, "t"))
-    assert tl.device == "tablet" and tl.viewport == (820, 1180)
+    assert tl.device == "tablet" and tl.viewport == (820, 1112)
 
 
 def test_desktop_timeline_file_has_no_device(tmp_path, base_url):
