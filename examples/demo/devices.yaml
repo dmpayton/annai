@@ -10,6 +10,7 @@ style:
   frame:
     window: browser               # desktop scenes sit in a browser window; touch devices use their own frame
     theme: dark                   # dark browser window, device bodies and mail window
+    host: taskboard.app           # shown in the address bars in place of localhost:8765
 devices:                          # tune the presets (only viewport, per device)
   tablet:
     viewport: 1180x820            # landscape; the default is 820x1180 portrait (phone default 390x844)
@@ -25,7 +26,7 @@ scenes:
         hold: 2.5s
 
   phone_add:
-    device: phone                 # 390x844 touch browser with a mobile user agent, in a phone frame
+    device: phone                 # a 390x844 phone screen: the page is 390x772 under its status and address bars
     start: /tasks.html
     setup: ./steps/reset_board.py
     steps:
@@ -40,7 +41,7 @@ scenes:
 
   text_alert:
     device: phone
-    still: screens/text-alert.png # your own screenshot, shown at its own shape inside the phone
+    still: screens/text-alert.png # your own screenshot: fills the phone's screen, no bars
     caption: "A text message tells you when tasks are overdue."
     hold: 3s
 

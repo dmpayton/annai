@@ -855,16 +855,18 @@ scenes:
   scene; the most specific wins (base, then scenario, then scene). With no `device:`
   anywhere, nothing changes: same fingerprints, clips and output as before.
 - **`devices:`** tunes the presets and accepts only `phone.viewport` (default `390x844`)
-  and `tablet.viewport` (default `820x1180`); any other key is an error. Both must be
-  even and positive. The phone must be portrait (width below height); the tablet may be
+  and `tablet.viewport` (default `820x1180`); any other key is an error. The viewport is
+  the device's whole screen, bars included (see "Status and address bars" below). Both
+  must be even and positive, and tall enough for the bars (at least 94 px on a phone, 90
+  on a tablet). The phone must be portrait (width below height); the tablet may be
   portrait or landscape. A base file's and the scenario's `devices:` merge per key, the
   scenario winning. An explicit `device: desktop`, or a `devices:` block with no touch
   scene, changes nothing.
 - **`desktop`** is the scenario's `viewport` and `style.frame` exactly as before. The
   canvas, captions and cards stay tied to the scenario `viewport` and `output.size`; cards
   ignore `device:`. For a portrait video, set `output.size` or `aspect` as usual.
-- **Emulation and user agents.** A touch scene gets its own browser context: the device's
-  viewport, touch on, mobile viewport handling, and a generic Chrome user agent (the phone's
+- **Emulation and user agents.** A touch scene gets its own browser context: the page
+  viewport (the screen less its bars) on a screen of the device's size, touch on, mobile viewport handling, and a generic Chrome user agent (the phone's
   carries the `Mobile` token, the tablet's does not, so sites serve their tablet layout).
   `output.scale` sets the pixel density as for any scene. An `auth` hook runs in every
   scene's own context, touch included, and its cookies are added there, so they sign the
@@ -882,14 +884,31 @@ scenes:
   `device:` (writing `phone` as `style.frame.window` is an error). The device is fitted
   inside the canvas minus `frame.padding` and centred, so portrait and landscape outputs
   both work, with no cropping. `frame.theme` (`dark` or `light`) sets the body colour;
-  `background`, `padding` and `shadow` apply as for any frame; `title` and `url` do not,
-  and touch frames show no address. Zoom, highlight, spotlight and blur act inside the
-  device screen, and captions keep their position on the canvas.
+  `background`, `padding` and `shadow` apply as for any frame; `title` does not. Zoom,
+  highlight, spotlight and blur act inside the page, and captions keep their position on
+  the canvas.
+- **Status and address bars.** Every phone and tablet scene has a status bar at the top of
+  the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
+  battery at the right, dark on light or white on near-black by `frame.theme`. A web scene
+  adds a 44 px address bar under it: a rounded pill with a lock and the host only, no path.
+  The host follows the desktop frame's rules: `frame.host` replaces `base_url`'s host,
+  a `go` to another site shows that site, a fixed-text `url:` is shown as written, and
+  `url: false` hides the address bar and gives its height to the page. An email scene has
+  its header strip under the status bar; an HTML or SVG still the status bar only; an
+  image still (`.png`, `.jpg`, ...) no bars at all, since a phone screenshot has its own.
+- **Which page size the site sees.** The page is the screen less the bars above it. With
+  the default phone (390x844) a web scene's page is 390x772 (390x816 with `url: false`),
+  an email body 390x752 and an HTML still 390x816; on the default tablet (820x1180) a web
+  page is 820x1112. `window.innerHeight` reports that height and `screen.height` the
+  screen's. Changing the bars' size (a device viewport, or `url: false`) re-records the
+  touch web scenes it affects; desktop scenes never change.
 - **Image stills.** A `.png`, `.jpg` or `.webp` still on a touch device sets the screen's
-  shape: the device is built around the image's own aspect ratio. For a sharp result the
+  shape: the device is built around the image's own aspect ratio, and the image fills the
+  whole screen with no bars. For a sharp result the
   image should be at least as tall as the device's screen on the canvas: about 900 px for
   1080p and 1800 px for 4K. A phone screenshot such as 1080x2400 is plenty. HTML and SVG
-  stills on a touch device render without mobile emulation, at the device's screen size.
+  stills on a touch device render without mobile emulation, at the screen size less the
+  status bar.
 - **Your site needs a viewport meta tag** for its phone layout:
   `<meta name="viewport" content="width=device-width">`. Without it a phone shows the
   desktop layout, squeezed.
@@ -924,9 +943,10 @@ scenes:
   is: rounded, no traffic lights or address bar, the subject in the title bar, then a
   header with the sender (name in bold), To and Date, a divider and the body. It uses the
   frame's `background`, `padding`, `theme` and `shadow`.
-- **Touch look.** On `device: phone` or `tablet` the header is compact inside the screen:
-  the subject in bold, then sender and date on one line. The body does not scroll; it is a
-  still.
+- **Touch look.** On `device: phone` or `tablet` the header is a compact 64 px strip
+  under the device's status bar: the subject in bold, then sender and date on one line.
+  The body renders at the screen less both (390x752 on the default phone). It does not
+  scroll; it is a still.
 - **Safety and offline rendering.** Email HTML renders with JavaScript off and nothing is
   fetched from the network. The top frame loads the still once, and every other
   navigation, a refresh of the still included, is ignored. `data:` URLs load. For `.html` stills only images, stylesheets and fonts
