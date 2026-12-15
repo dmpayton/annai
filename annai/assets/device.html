@@ -15,6 +15,11 @@
     border-radius: {{body_radius}}; box-shadow: {{shadow}};
     background: {{body_color}};
   }
+  /* A 1 px light rim outside the body, so a dark body separates from a dark background. */
+  #body::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    box-shadow: 0 0 0 1px {{rim_color}};
+  }
   /* The screen in the body's colour: the page is pasted over it. At a half CSS px
      Chromium snaps this box a device row off the page's rect, and black would show there. */
   #screen {
