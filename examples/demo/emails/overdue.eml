@@ -1,0 +1,48 @@
+From: Taskboard <reminders@taskboard.example>
+To: Sam Rivera <sam@example.com>
+Subject: 3 tasks are overdue
+Date: Mon, 14 Dec 2026 08:02:00 -0800
+MIME-Version: 1.0
+Content-Type: multipart/related;
+ boundary="===============1388108884508127164=="
+
+--===============1388108884508127164==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<!doctype html><html><body style=3D"margin:0;background:#ffffff;font-family:H=
+elvetica,Arial,sans-serif;color:#1d2433">
+<div style=3D"padding:24px 28px;text-align:center"><img src=3D"cid:logo" widt=
+h=3D"64" height=3D"64" alt=3D"Taskboard"></div>
+<div style=3D"background:#0f9d76;color:#ffffff;padding:20px 28px;font-weight:=
+800;font-size:24px">Good morning, Sam</div>
+<div style=3D"padding:22px 28px">
+<p style=3D"font-size:20px;margin:0 0 14px">3 tasks slipped past their due da=
+te:</p>
+<p style=3D"font-size:19px;line-height:1.7;margin:0 0 20px">Renew the domain =
+name <b style=3D"color:#d64545">Dec 2</b><br>Reply to the venue about caterin=
+g <b style=3D"color:#d64545">Dec 5</b><br>Submit the expense report <b style=
+=3D"color:#d64545">Dec 9</b></p>
+<span style=3D"display:inline-block;background:#0f9d76;color:#ffffff;padding:=
+12px 24px;border-radius:9px;font-weight:700;font-size:19px">Open my tasks</sp=
+an>
+</div></body></html>
+
+--===============1388108884508127164==
+Content-Type: image/svg+xml
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="logo.svg"
+Content-ID: <logo>
+MIME-Version: 1.0
+
+PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdo
+dD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+CiAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9
+IjEwOCIgaGVpZ2h0PSIxMDgiIHJ4PSIyOCIgZmlsbD0iI2ZmZmZmZiIvPgogIDxyZWN0IHg9IjI2
+IiB5PSIzMCIgd2lkdGg9IjMwIiBoZWlnaHQ9IjYwIiByeD0iOCIgZmlsbD0iIzBmOWQ3NiIgb3Bh
+Y2l0eT0iLjI1Ii8+CiAgPHJlY3QgeD0iNjQiIHk9IjMwIiB3aWR0aD0iMzAiIGhlaWdodD0iNjAi
+IHJ4PSI4IiBmaWxsPSIjMGY5ZDc2IiBvcGFjaXR5PSIuMjUiLz4KICA8cGF0aCBkPSJNMzggNjIg
+bDE0IDE0IGwzMiAtMzQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzBmOWQ3NiIgc3Ryb2tlLXdpZHRo
+PSIxMSIKICAgICAgICBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91
+bmQiLz4KPC9zdmc+Cg==
+
+--===============1388108884508127164==--

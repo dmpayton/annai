@@ -88,3 +88,21 @@ h1 { margin: 0 0 6px; font-size: 30px; letter-spacing: -.4px; }
 .field label { font-weight: 600; font-size: 15px; }
 .field input, .field select { font: inherit; padding: 10px 12px; border: 1px solid #cdd2dd; border-radius: 9px; }
 .modal .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+
+/* phone and tablet widths; the 1280 px desktop layout above is unchanged */
+@media (max-width: 700px) {
+  header { gap: 12px; padding: 0 16px; height: 60px; }
+  .logo { font-size: 19px; }
+  nav a { padding: 6px 10px; }
+  main { padding: 20px 16px 40px; }
+  h1 { font-size: 26px; }
+  .board { grid-template-columns: 1fr; gap: 16px; }
+  .column { min-height: 0; }
+  .cards { min-height: 120px; }
+  .toolbar { gap: 12px; }
+  .account { flex-wrap: wrap; gap: 8px 12px; padding: 12px 14px; }
+  .task-list li { flex-wrap: wrap; gap: 8px 12px; padding: 14px 16px; }
+  .task-list .who, .task-list .actions { display: none; }
+  .task-list .due { width: auto; }
+  .modal { width: calc(100vw - 32px); padding: 22px 20px; }
+}

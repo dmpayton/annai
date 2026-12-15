@@ -115,3 +115,12 @@ def test_eml_still_is_an_email_scene(tmp_path):
     (tmp_path / "m.eml").write_text("Subject: x\n\nhi\n")
     sc = load(tmp_path, {"scenes": {"m": {"still": "m.eml"}}})
     assert is_email(sc.scenes["m"]) and sc.scenes["m"].email is None
+
+
+def test_devices_example_loads():
+    from pathlib import Path
+    sc = load_scenario(Path(__file__).parents[1] / "examples" / "demo" / "devices.yaml")
+    devices = {n: scene_device(sc, n) for n in sc.scenes}
+    assert {"desktop", "phone", "tablet"} <= set(devices.values())
+    assert any(is_email(s) for s in sc.scenes.values())
+    assert any(s.still and s.still.suffix == ".png" and devices[n] == "phone" for n, s in sc.scenes.items())

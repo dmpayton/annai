@@ -1,0 +1,69 @@
+# annai demo: desktop, phone and tablet scenes in one video (see "Devices" in the main README).
+# Serve the app first: python -m http.server 8765 -d examples/demo/site
+title: Taskboard on every screen
+extends: base.yaml                # base_url, accent, blur
+viewport: 1280x720                # the desktop viewport; also sizes the canvas, captions and cards
+output:
+  scale: 2                        # film at 2x so phone and tablet text stays sharp
+  size: 1080p                     # build a 1920x1080 canvas
+style:
+  frame:
+    window: browser               # desktop scenes sit in a browser window; touch devices use their own frame
+    theme: dark                   # dark window and dark device bodies
+devices:                          # tune the presets (only viewport, per device)
+  tablet:
+    viewport: 1180x820            # landscape; the default is 820x1180 portrait (phone default 390x844)
+
+scenes:
+  overview:                       # no device: key, so a desktop scene exactly as before
+    start: /index.html
+    steps:
+      - caption: "The Taskboard web app on a laptop."
+        hold: 3s
+      - highlight: ".api-key"
+        caption: "The sync key is blurred in every scene."
+        hold: 2.5s
+
+  phone_add:
+    device: phone                 # 390x844 touch browser with a mobile user agent, in a phone frame
+    start: /tasks.html
+    setup: ./steps/reset_board.py
+    steps:
+      - caption: "The same site on a phone."
+        hold: 2.5s
+      - click: { role: button, name: "Add task" }      # a tap, with a tap dot
+      - wait_for: "#task-form"
+      - fill: { css: "#title", value: "Water the office plants" }
+        caption: "Add a task with a few taps."
+      - click: { role: button, name: "Save task" }
+        hold: 2s
+
+  text_alert:
+    device: phone
+    still: screens/text-alert.png # your own screenshot, shown at its own shape inside the phone
+    caption: "A text message tells you when tasks are overdue."
+    hold: 3s
+
+  tablet_overview:
+    device: tablet                # 1180x820 from devices.tablet above
+    start: /index.html
+    steps:
+      - caption: "And on a tablet."
+        hold: 3s
+
+  email_phone:
+    device: phone
+    still: emails/overdue.eml     # an .eml still is an email scene: header from the message, cid: images inline
+    email: { date: "Mon 8:02 AM" }  # override one header field (the .eml's own date is a full RFC date)
+    caption: "The reminder email, on a phone."
+    hold: 3s
+
+  email_desktop:
+    still: emails/reminder.html   # an email: key makes any still an email scene
+    email:                        # header fields; each is optional and overrides an .eml's header
+      from: "Taskboard <reminders@taskboard.example>"
+      to: "Sam Rivera <sam@example.com>"
+      subject: "3 tasks are overdue"
+      date: "Mon 8:02 AM"
+    caption: "And on the desktop."
+    hold: 3s

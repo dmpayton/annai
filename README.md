@@ -812,6 +812,118 @@ unchanged captions runs no TTS. For an argv list only the argv is hashed, not
 the engine or its model: after upgrading the engine or changing the voice model,
 delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
 
+## Devices: phone and tablet scenes
+
+A video can mix desktop, phone and tablet scenes. One key, `device:`, picks per scene
+between `desktop` (today's behaviour), `phone` and `tablet`. Phone and tablet are the
+touch devices: a touch browser at the device's size, filmed inside a generic device
+frame, with a tap marker instead of a mouse pointer.
+
+```yaml
+device: desktop            # optional default for every scene (also allowed in a base file)
+devices:                   # optional tuning of the presets
+  phone: { viewport: 390x844 }
+  tablet: { viewport: 1180x820 }   # landscape; default 820x1180
+scenes:
+  overview: { start: /index.html, steps: [...] }
+  alerts:
+    device: phone
+    start: /alerts/
+    steps: [...]
+  sms:
+    device: phone
+    still: screens/text-alert.png
+  dashboard:
+    device: tablet
+    start: /dashboard/
+    steps: [...]
+```
+
+- **Precedence.** `device:` may be set in a base file (via `extends`), the scenario or a
+  scene; the most specific wins (base, then scenario, then scene). With no `device:`
+  anywhere, nothing changes: same fingerprints, clips and output as before.
+- **`devices:`** tunes the presets and accepts only `phone.viewport` (default `390x844`)
+  and `tablet.viewport` (default `820x1180`); any other key is an error. Both must be
+  even and positive. The phone must be portrait (width below height); the tablet may be
+  portrait or landscape. A base file's and the scenario's `devices:` merge per key, the
+  scenario winning. An explicit `device: desktop`, or a `devices:` block with no touch
+  scene, changes nothing.
+- **`desktop`** is the scenario's `viewport` and `style.frame` exactly as before. The
+  canvas, captions and cards stay tied to the scenario `viewport` and `output.size`; cards
+  ignore `device:`. For a portrait video, set `output.size` or `aspect` as usual.
+- **Emulation and user agents.** A touch scene gets its own browser context: the device's
+  viewport, touch on, mobile viewport handling, and a generic Chrome user agent (the phone's
+  carries the `Mobile` token, the tablet's does not, so sites serve their tablet layout).
+  `output.scale` sets the pixel density as for any scene. An `auth` hook's storage state
+  applies to every device, so the user stays signed in across devices.
+- **Touch model.** On a touch scene `click` is a tap and shows the tap marker. `fill` and
+  `select` work as usual and also show the dot on the field. `hover` stays a hover, with no
+  dot. `drag` uses mouse events, as on the desktop.
+- **Tap marker and `style.cursor`.** The cursor is a dot that appears where a tap lands,
+  presses and fades; no pointer travels between taps. The click ripple
+  (`cursor.ripple`, `ripple_color`) plays on each tap. On touch scenes `cursor.style` is
+  ignored (the dot is the cursor) and `cursor.size` scales the dot. Desktop scenes keep
+  their cursor settings.
+- **Frames.** `phone` and `tablet` are generic, unbranded frames: a rounded body, a thin
+  bezel and a camera dot; the tablet has a thicker bezel. They are chosen only by
+  `device:` (writing `phone` as `style.frame.window` is an error). The device is fitted
+  inside the canvas minus `frame.padding` and centred, so portrait and landscape outputs
+  both work, with no cropping. `frame.theme` (`dark` or `light`) sets the body colour;
+  `background`, `padding` and `shadow` apply as for any frame; `title` and `url` do not,
+  and touch frames show no address. Zoom, highlight, spotlight and blur act inside the
+  device screen, and captions keep their position on the canvas.
+- **Image stills.** A `.png`, `.jpg` or `.webp` still on a touch device sets the screen's
+  shape: the device is built around the image's own aspect ratio. For a sharp result the
+  image should be at least as tall as the device's screen on the canvas: about 900 px for
+  1080p and 1800 px for 4K. A phone screenshot such as 1080x2400 is plenty. HTML and SVG
+  stills on a touch device render without mobile emulation, at the device's screen size.
+- **Your site needs a viewport meta tag** for its phone layout:
+  `<meta name="viewport" content="width=device-width">`. Without it a phone shows the
+  desktop layout, squeezed.
+
+A video's scenes may change frame freely; each scene is staged with its own geometry and
+the scene fade covers the change.
+
+## Email scenes
+
+A still is an email scene when it has an `email:` key or its `still:` is a `.eml` file.
+`email:` is allowed only on still scenes.
+
+```yaml
+scenes:
+  reminder:
+    still: emails/reminder.html
+    email: { from: "Taskboard <noreply@taskboard.app>", to: sam@example.com,
+             subject: "3 tasks are overdue", date: "Mon 8:02 AM" }
+  overdue:
+    device: phone
+    still: emails/overdue.eml
+```
+
+- `email:` takes `from`, `to`, `subject` and `date`, all optional strings (each may be a
+  per-language set); one you leave out is not shown. The date is shown as written.
+- A `.eml` still is read with Python's standard `email` package. Its From, To, Subject and
+  Date headers fill the header, and the scene's `email:` keys override them. The body is
+  the `text/html` part, else the `text/plain` part escaped and wrapped to keep its line
+  breaks. `cid:` inline images are resolved from the message's parts. Attachments are not
+  shown.
+- **Desktop look.** An email scene is drawn in a mail window whatever `style.frame.window`
+  is: rounded, no traffic lights or address bar, the subject in the title bar, then a
+  header with the sender (name in bold), To and Date, a divider and the body. It uses the
+  frame's `background`, `padding`, `theme` and `shadow`.
+- **Touch look.** On `device: phone` or `tablet` the header is compact inside the screen:
+  the subject in bold, then sender and date on one line. The body does not scroll; it is a
+  still.
+- **Safety and offline rendering.** Email HTML renders with JavaScript off and nothing is
+  fetched from the network. The top frame loads only the still, and every other navigation
+  is ignored. `data:` URLs load. For `.html` stills only images, stylesheets and fonts
+  inside the still's own folder load; frames, `<object>`/`<embed>` and directory listings
+  are blocked. Remote loads are blocked, so a remote image shows broken: inline it
+  (a `data:` URL) or, in an `.eml`, use `cid:`. `blur:` still applies whatever the
+  email's markup or CSP says. Each email render has a 15 s limit, and a timeout error
+  names the scene.
+- Not shown: attachments, threads, reply UI and mail-client branding.
+
 ## Languages
 
 One scenario file can film the same tour in several languages: captions, cards
@@ -939,13 +1051,16 @@ video was made of.
 There are two fingerprints per recorded scene:
 
 - the record fingerprint covers what is filmed: the scene's steps (without
-  their captions), `hold`s, viewport, `blur`, base URL, and the contents of its
+  their captions), `hold`s, viewport, `blur`, a touch scene's `device:` and its device
+  viewport, base URL, and the contents of its
   `setup`, `run` and auth hook files. It is stored in the sidecar, with an id
   for the take (each recording gets a new one).
 - the compose fingerprint covers what the build draws: caption text, the
   style (caption font, accent), a card's text, style and files (logo, background image,
   `html:` card file, card template), a still's file, hold and caption (and `blur`, for
-  HTML/SVG stills), and the built-in page templates. It is stored in the manifest, with
+  HTML/SVG stills), a still's device and an email scene's header fields and `.eml`
+  contents, and the built-in page templates (changing `mail.html` or `device.html` is
+  compose-side: it rebuilds). It is stored in the manifest, with
   the record fingerprint and take of each clip the build used.
 
 `status` compares both:
@@ -962,6 +1077,11 @@ There are two fingerprints per recorded scene:
   size always fails the build, since it cannot be joined with the rest
 - `missing`: no clip yet, or a clip recorded by an older annai (no timeline);
   run `annai record`
+
+A scene's `device:` and its device viewport are record-side: switching one scene's
+device marks that scene `stale` and re-records it only. The device on a still and an
+email scene's header are compose-side (`rebuild`). Adding a touch scene to a video may
+rebuild its desktop scenes (compose side only, never a re-record).
 
 Editing only caption text (a step `caption:`, a scene `caption:`, a style
 colour) gives `rebuild`, never `stale`. Cards and stills are never `missing`
@@ -1017,6 +1137,11 @@ itself.
   (Playwright repeats them).
 - In scenes that are staged (a frame, a resized canvas or a moving camera) captions
   stack above the cursor; in pass-through scenes they are drawn below it (D10).
+- No landscape phones and no device variants (iPhone, Pixel, notch styles); the tablet may
+  be landscape.
+- `drag` on a touch device uses mouse events, not touch events.
+- Email scenes do not show attachments, threads or reply UI, and have no Gmail or
+  Outlook look.
 - 4k output is slow: expect several times the build time of 1080p.
 - Remote URLs in a `caption_template`, `card_template` or HTML stills are neither
   offline nor tracked.

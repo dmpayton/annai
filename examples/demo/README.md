@@ -7,12 +7,15 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
+devices.yaml          desktop, phone and tablet scenes in one video, plus a phone text-message still and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
 base.yaml              shared settings, extended by the three scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
 emails/reminder.html   still shown as its own scene
+emails/overdue.eml     an email still for the phone: an HTML body with the logo inline through cid:
+screens/text-alert.png a 1080x2340 text-message screenshot, shown as a phone still
 brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
 brand/bed.ogg          a 20 s quiet pad, the showcase's music bed (see below)
@@ -113,6 +116,21 @@ kill %1
 Expect the build to take about as long as the video (roughly 45 s for the 50 s video on a desktop) and
 the gif to be several MB. Edit a caption and `annai status` shows `rebuild` for that scene;
 change `timing.click_pause` and the recorded scenes show `stale`.
+
+## Devices
+
+`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), a phone
+text-message still (`screens/text-alert.png`), a landscape tablet scene, and two email
+scenes (`emails/overdue.eml` on a phone, `emails/reminder.html` on the desktop). The
+site has a viewport meta tag and one `@media (max-width: 700px)` block, so the phone
+shows the stacked board.
+
+```sh
+python -m http.server 8765 -d examples/demo/site &
+annai record examples/demo/devices.yaml       # desktop, phone and tablet scenes
+annai build  examples/demo/devices.yaml       # out/devices.mp4
+kill %1
+```
 
 ## Music provenance
 
