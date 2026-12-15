@@ -17,6 +17,7 @@ from annai.compose import (
     RingRun,
     caption_spans,
     cursor_at,
+    fill_image,
     fit_image,
     image_clip,
     ring_runs,
@@ -311,6 +312,19 @@ def test_fit_image(tmp_path):
     assert arr.shape == (48, 64, 3) and arr.dtype == np.uint8
     assert tuple(arr[24, 32]) == (0, 255, 0)
     assert tuple(arr[2, 32]) == (0, 0, 0)  # letterbox
+
+
+def test_fill_image_resizes_exactly(tmp_path):
+    Image.new("RGB", (100, 220), (0, 200, 0)).save(tmp_path / "s.png")
+    arr = fill_image(tmp_path / "s.png", (46, 100))
+    assert arr.shape == (100, 46, 3) and tuple(arr[50, 23]) == (0, 200, 0)
+    assert arr.dtype == np.uint8
+
+
+def test_fill_image_puts_transparency_over_black(tmp_path):
+    Image.new("RGBA", (20, 40), (255, 0, 0, 0)).save(tmp_path / "t.png")
+    arr = fill_image(tmp_path / "t.png", (10, 20))
+    assert arr.shape == (20, 10, 3) and arr.max() == 0
 
 
 def test_image_clip_caption_and_fades(red_png):

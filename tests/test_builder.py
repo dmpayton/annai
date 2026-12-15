@@ -1575,3 +1575,256 @@ def test_build_narrated_end_to_end(tmp_path, monkeypatch, tts_log):
     assert status(sc) == {"a": "ok"}
     build(sc)  # unchanged: no TTS, no Chromium
     assert len(tts_log()) == 2
+
+
+# --- devices: geometry per scene, device frames, touch stills (Task 6) ----------------------
+
+from dataclasses import replace as _replace  # noqa: E402
+
+from annai.builder import scene_geometry  # noqa: E402
+from annai.settings import effective_settings  # noqa: E402
+from annai.stage import device_html, frame_html, layout, url_segments  # noqa: E402
+from annai.timeline import load_timeline  # noqa: E402
+
+REC = {"start": "/", "steps": [{"go": "/"}]}
+_loads = iter(range(10_000))
+
+
+def load(tmp_path, data):
+    """Load ``data`` (base_url added) from a fresh folder under ``tmp_path``."""
+    root = tmp_path / f"d{next(_loads)}"
+    root.mkdir()
+    touch_stills(root, data.get("scenes"))
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", **data}, sort_keys=False))
+    return load_scenario(path)
+
+
+def record_touch(sc, scene, viewport, device="phone", scale=1, end=2.0, clicks=()):
+    """A recorded touch scene: clip, sidecar and a timeline filmed at ``viewport``."""
+    p = clip_path(sc, scene)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    write_sidecar(sc, scene, fingerprint=record_fingerprint(sc, scene))
+    save_timeline(Timeline(viewport=viewport, start=0.0, end=end, steps=[], captions=[],
+                           cursor=[], clicks=list(clicks), highlights=[], scale=scale,
+                           device=device), timeline_path(sc, scene))
+
+
+@pytest.fixture
+def device_frames(monkeypatch, fakes):
+    """Fake renders keyed by the job (one path per distinct job) and frame PNGs read as black
+    canvases, so a build with frame jobs runs without Chromium."""
+    def fake_render(jobs, cache, executable):
+        fakes["render"] += 1
+        fakes["jobs"] = list(jobs)
+        return {j: cache / f"{j.key}.png" for j in jobs}
+
+    monkeypatch.setattr(builder, "render_all", fake_render)
+    monkeypatch.setattr(builder, "_canvas_array",
+                        lambda png, size: np.zeros((size[1], size[0], 3), np.uint8))
+    return fakes
+
+
+def test_scene_geometry_desktop_and_cards_use_the_video_geometry(tmp_path):
+    sc = load(tmp_path, {"device": "phone", "intro": {"card": "Hi"},
+                         "scenes": {"d": {**REC, "device": "desktop"}, "p": REC}})
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    assert scene_geometry(sc, "d", effective_settings(sc, "d"), video) is video
+    assert scene_geometry(sc, "_intro", effective_settings(sc, "_intro"), video) is video
+    assert scene_geometry(sc, "p", effective_settings(sc, "p"), video).device == "phone"
+
+
+def test_scene_geometry_touch_recorded_scene_frames_the_device_viewport(tmp_path):
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"size": "720p"},
+                         "scenes": {"p": {**REC, "device": "phone"}}})
+    look = effective_settings(sc, "p")
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    geo = scene_geometry(sc, "p", look, video)
+    assert geo == layout(look, sc.viewport, 1, screen=(390, 844))
+    assert geo.canvas == video.canvas and geo.u == video.u and geo.page == (390, 844)
+
+
+def test_scene_geometry_touch_stills(tmp_path):
+    root = tmp_path / "imgs"
+    root.mkdir()
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"size": "720p", "scale": 2},
+                         "scenes": {"s": {"still": "still.png", "device": "phone"},
+                                    "h": {"still": "still.html", "device": "tablet"}}})
+    Image.new("RGB", (1080, 2400), (0, 200, 0)).save(sc.path.parent / "still.png")
+    video = layout(effective_settings(sc), sc.viewport, 2)
+    still = scene_geometry(sc, "s", effective_settings(sc, "s"), video)
+    x, y, w, h = still.content
+    assert still.device == "phone" and still.page == (w, h)  # filled to the content exactly
+    assert w / h == pytest.approx(1080 / 2400, abs=0.01)
+    assert still == _replace(layout(effective_settings(sc, "s"), sc.viewport, 2,
+                                    screen=(1080, 2400)), page=(w, h))
+    html = scene_geometry(sc, "h", effective_settings(sc, "h"), video)
+    assert html.device == "tablet" and html.page == (1640, 2360)
+
+
+def test_touch_scene_wrong_size_names_its_device_viewport(tmp_path, fakes):
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "scenes": {"d": REC, "p": {**REC, "device": "phone"}}})
+    record(sc, "d")
+    record_touch(sc, "p", (640, 360))
+    with pytest.raises(BuildError, match=re.escape("p (640x360; phone 390x844)")) as e:
+        build(sc)
+    assert fakes["render"] == 0
+    assert str(e.value) == (
+        "scenes recorded at another size than their device viewport: p (640x360; phone "
+        "390x844). Re-record them: annai record t.yaml p")
+
+
+def test_mixed_wrong_sizes_keep_the_desktop_wording(tmp_path, fakes):
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "scenes": {"d": REC, "p": {**REC, "device": "phone"}}})
+    record(sc, "d")
+    make_timeline(sc, "d")
+    save_timeline(Timeline(viewport=(320, 180), start=0.0, end=2.0, steps=[], captions=[],
+                           cursor=[], clicks=[], highlights=[]), timeline_path(sc, "d"))
+    record_touch(sc, "p", (400, 800))
+    with pytest.raises(BuildError) as e:
+        build(sc)
+    assert str(e.value) == (
+        "scenes recorded at another size than the scenario viewport 640x360: d (320x180), "
+        "p (400x800; phone 390x844). Re-record them: annai record t.yaml d p")
+
+
+def test_touch_scene_at_its_device_viewport_passes_the_size_check(tmp_path, fakes, device_frames):
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "scenes": {"p": {**REC, "device": "phone"}}})
+    record_touch(sc, "p", (390, 844))
+    build(sc)
+    (stage,) = fakes["stages"]
+    assert stage.geo.device == "phone" and stage.geo.page == (390, 844)
+
+
+def test_staged_touch_clip_of_another_size_names_its_device_viewport(tmp_path, monkeypatch,
+                                                                    fakes, device_frames):
+    from annai.compose import FrameSizeError
+
+    def wrong(video, tl, captions, style, look=None, stage=None):
+        raise FrameSizeError((32, 24), stage.geo.page)
+
+    monkeypatch.setattr(builder, "scene_clip", wrong)
+    sc = load(tmp_path, {"viewport": "640x360", "scenes": {"p": {**REC, "device": "phone"}}})
+    record_touch(sc, "p", (390, 844))
+    with pytest.raises(BuildError, match=r"^scene p: clip frames are 32x24, phone viewport is "
+                                         r"390x844\. Re-record it: annai record t\.yaml p$"):
+        build(sc)
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"scale": 2},
+                         "scenes": {"p": {**REC, "device": "phone"}}})
+    record_touch(sc, "p", (390, 844), scale=2)
+    with pytest.raises(BuildError, match=r"^scene p: clip frames are 32x24, expected 780x1688 "
+                                         r"\(phone 390x844 at scale 2\)\. Re-record it"):
+        build(sc)
+
+
+def test_touch_scenes_are_always_staged_and_stage_every_clip(tmp_path, monkeypatch, fakes,
+                                                             stills, device_frames):
+    """A touch scene never takes the pass-through graph (which would draw a pointer), and it
+    stages the desktop clips and cards too (one layer order, as with a zoom)."""
+    from annai.compose import _passthrough
+
+    seen = []
+
+    def fake_image_clip(image, duration, captions, frame, look=DEFAULT_SETTINGS, stage=None,
+                        scale=1.0):
+        seen.append(("image", stage))
+        return FakeClip(duration, stage.geo.canvas)
+
+    monkeypatch.setattr(builder, "image_clip", fake_image_clip)
+    sc = load(tmp_path, {"viewport": "640x360", "intro": {"card": "Hi"},
+                         "scenes": {"d": REC, "p": {**REC, "device": "phone"}}})
+    record(sc, "d")
+    record_touch(sc, "p", (390, 844))
+    build(sc)
+    desk, phone = fakes["stages"]
+    assert desk.geo.passthrough and desk.force_staged and not _passthrough(desk)
+    assert not phone.geo.passthrough and not _passthrough(phone)
+    ((_, card),) = seen
+    assert card.force_staged
+
+
+def test_without_touch_scenes_nothing_is_forced(tmp_path, fakes):
+    sc = load(tmp_path, {"viewport": "64x48", "device": "desktop", "scenes": {"d": REC}})
+    record(sc, "d")
+    build(sc)
+    (desk,) = fakes["stages"]
+    assert not desk.force_staged and desk.backgrounds == ()
+
+
+def test_one_device_frame_per_device_geometry(tmp_path, fakes, stills, device_frames):
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "style": {"frame": {"window": "browser"}},
+                         "scenes": {"d": REC, "p1": {**REC, "device": "phone"},
+                                    "p2": {**REC, "device": "phone"},
+                                    "t": {**REC, "device": "tablet"}}})
+    record(sc, "d")
+    record_touch(sc, "p1", (390, 844))
+    record_touch(sc, "p2", (390, 844))
+    record_touch(sc, "t", (820, 1180), device="tablet")
+    build(sc)
+    frames = [j for j in fakes["jobs"] if j.html and "<html" in j.html and not j.transparent]
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    phone = scene_geometry(sc, "p1", effective_settings(sc, "p1"), video)
+    tablet = scene_geometry(sc, "t", effective_settings(sc, "t"), video)
+    htmls = {j.html for j in frames}
+    assert device_html(phone, effective_settings(sc, "p1").frame) in htmls
+    assert device_html(tablet, effective_settings(sc, "t").frame) in htmls
+    ((_, text),) = url_segments(sc, "d", load_timeline(timeline_path(sc, "d")))
+    assert frame_html(video, effective_settings(sc).frame, text) in htmls
+    assert len(frames) == 3
+    desk, p1, p2, t = fakes["stages"]
+    assert len(p1.backgrounds) == 1 and p1.backgrounds[0][0] == 0.0
+    assert p1.backgrounds[0][1] is p2.backgrounds[0][1]  # one PNG, one array
+    assert p1.geo == p2.geo != t.geo and t.geo.device == "tablet"
+
+
+def test_touch_stills_render_at_the_device_viewport_or_fill_the_screen(tmp_path, monkeypatch,
+                                                                       fakes, stills,
+                                                                       device_frames):
+    filled = []
+
+    def fake_fill(path, size):
+        filled.append((path, size))
+        return np.zeros((size[1], size[0], 3), np.uint8)
+
+    monkeypatch.setattr(builder, "fill_image", fake_fill)
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"scale": 2},
+                         "scenes": {"h": {"still": "s.html", "device": "phone"},
+                                    "v": {"still": "s.svg", "device": "tablet"},
+                                    "r": {"still": "s.png", "device": "phone"},
+                                    "dr": {"still": "s.png"}}})
+    Image.new("RGB", (300, 640)).save(sc.path.parent / "s.png")
+    (sc.path.parent / "s.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+    build(sc)
+    stills_jobs = [j for j in fakes["jobs"] if j.scale == 2 and j.viewport in
+                   ((390, 844), (820, 1180))]
+    assert sorted(j.viewport for j in stills_jobs) == [(390, 844), (820, 1180)]
+    video = layout(effective_settings(sc), sc.viewport, 2)
+    r = scene_geometry(sc, "r", effective_settings(sc, "r"), video)
+    assert filled == [(sc.scenes["r"].still, r.page)]
+    assert stills["fit"] == [(sc.scenes["dr"].still, (1280, 720))]  # desktop: as before
+    frames = [frame for _, _, _, frame in stills["image"]]
+    assert frames == [(780, 1688), (1640, 2360), r.page, (1280, 720)]
+
+
+def test_touch_geometry_upscale_warned_once(tmp_path, fakes, device_frames):
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"size": "1080p", "aspect": "9:16"},
+                         "scenes": {"p1": {**REC, "device": "phone"},
+                                    "p2": {**REC, "device": "phone"}}})
+    record_touch(sc, "p1", (390, 844))
+    record_touch(sc, "p2", (390, 844))
+    with pytest.warns(UserWarning) as caught:
+        build(sc)
+    texts = [str(w.message) for w in caught]
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    phone = scene_geometry(sc, "p1", effective_settings(sc, "p1"), video)
+    assert phone.content[3] > 844  # the phone screen is shown larger than filmed
+    assert texts.count("output 1080x1920 upscales the 390x844 recording; "
+                       "set output.scale: 2") == 1
+    assert texts.count("output 1080x1920 upscales the 640x360 recording; "
+                       "set output.scale: 2") == 1  # the video's own, as before

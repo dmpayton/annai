@@ -451,3 +451,107 @@ def test_lang_in_reverse_order_still_runs_in_scenario_order(tmp_path, base_url, 
     result = CliRunner().invoke(cli.app, ["build", str(path), *args])
     assert result.exit_code == 0, result.output
     assert result.output.index("s.en-us.mp4") < result.output.index("s.es-us.mp4")
+
+
+def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
+    """One video of a desktop scene, a phone scene with a tap, a tablet scene and a phone
+    image still, at ``output.scale: 2`` into 720p: the desktop page fills the canvas; the
+    touch scenes sit in their device bodies on the window background, the phone with the tap
+    dot on the button; the image fills the phone's screen; one device frame per geometry."""
+    from annai.builder import scene_geometry
+    from annai.compose import clip_duration
+    from annai.cache import clip_path
+    from annai.settings import effective_settings
+    from annai.stage import layout, map_point
+
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
+    path = tmp_path / "m.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": base_url, "viewport": "640x360", "output": {"size": "720p", "scale": 2},
+        "scenes": {
+            "desk": {"start": "/index.html", "hold": "1s", "steps": [{"hold": "1s"}]},
+            "phone": {"device": "phone", "start": "/touch.html", "steps": [{"click": "#b"}]},
+            "tab": {"device": "tablet", "start": "/index.html", "hold": "1s",
+                    "steps": [{"hold": "1s"}]},
+            "sms": {"device": "phone", "still": "sms.png", "hold": "1s"},
+        }}, sort_keys=False))
+    Image.new("RGB", (300, 640), (0, 200, 0)).save(tmp_path / "sms.png")
+    sc = load_scenario(path)
+    for name in ("desk", "phone", "tab"):
+        record_scene(sc, name)
+    out = build(sc)
+    size = (1280, 720)
+    info = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(out)],
+                          capture_output=True, text=True).stderr
+    assert "1280x720" in info
+
+    video = layout(effective_settings(sc), sc.viewport, 2)
+    geos = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in sc.scenes}
+    lengths = {}
+    for name in ("desk", "phone", "tab"):
+        tl = load_timeline(timeline_path(sc, name))
+        assert tl.scale == 2
+        lengths[name] = min(tl.end, clip_duration(clip_path(sc, name))) - tl.start
+    offsets = {"desk": 0.0, "phone": lengths["desk"], "tab": lengths["desk"] + lengths["phone"],
+               "sms": lengths["desk"] + lengths["phone"] + lengths["tab"]}
+    lengths["sms"] = 1.0
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+
+    def near(px, rgb, tol=12):
+        return abs(px.astype(int) - rgb).max() <= tol
+
+    background = (0x1E, 0x29, 0x3B)
+    frames = {}
+    for name in ("desk", "tab", "sms"):
+        frames[name] = decode_at(out, offsets[name] + lengths[name] / 2, size)
+        Image.fromarray(frames[name]).save(keep / f"devices-{name}.png")
+
+    # the phone at its tap: the click mapped from CSS px to the canvas through the screen
+    phone = load_timeline(timeline_path(sc, "phone"))
+    assert phone.device == "phone" and phone.viewport == (390, 844) and phone.clicks
+    t, cx, cy = phone.clicks[0]
+    frames["phone"] = decode_at(out, offsets["phone"] + (t - phone.start) + 0.04, size)
+    Image.fromarray(frames["phone"]).save(keep / "devices-phone.png")
+
+    # desktop: the page fills the canvas, no window
+    desk = frames["desk"]
+    assert video.passthrough and np.median(desk) > 200
+    assert desk[4, 4].min() > 200 and desk[715, 1275].min() > 200
+
+    # phone: white page in the screen, light body in the bezel, window background around it
+    g = geos["phone"]
+    x, y, w, h = g.content
+    f = frames["phone"]
+    assert g.device == "phone" and g.page == (780, 1688)
+    assert f[y + h // 2, x + w // 2].min() > 240  # the white page
+    bezel = x - g.window[0]
+    assert near(f[y + h // 2, x - bezel // 2], (0xE4, 0xE5, 0xEA))  # the body
+    assert near(f[4, 4], background)  # the canvas corner
+    tx, ty = map_point((0, 0, *g.page), g, cx * 2, cy * 2)
+    before = decode_at(out, offsets["phone"] + (t - phone.start) - 0.3, size)
+
+    def bright(frame):  # near-white pixels around the click: the dot is whiter than the button
+        box = frame[int(ty) - 8:int(ty) + 9, int(tx) - 8:int(tx) + 9].astype(int)
+        return int((box.min(axis=2) > 248).sum())
+
+    assert bright(f) > bright(before) + 20, (bright(f), bright(before), (tx, ty))
+    assert g.content[0] < tx < g.content[0] + w and y < ty < y + h // 4  # on the button
+
+    # tablet: wider than the phone, the page showing across it
+    t_geo = geos["tab"]
+    assert t_geo.device == "tablet" and t_geo.content[2] > g.content[2]
+    tx0, ty0, tw, th = t_geo.content
+    tab = frames["tab"]
+    assert np.median(tab[ty0 + 10:ty0 + th - 10, tx0 + 10:tx0 + tw - 10]) > 200
+    assert near(tab[4, 4], background)
+
+    # the image still fills the phone screen
+    s_geo = geos["sms"]
+    sx, sy, sw, sh = s_geo.content
+    assert s_geo.page == (sw, sh) and sw / sh == pytest.approx(300 / 640, abs=0.01)
+    assert near(frames["sms"][sy + sh // 2, sx + sw // 2], (0, 200, 0))
+    for px in (frames["sms"][sy + sh // 2, sx + 3], frames["sms"][sy + 3, sx + sw // 2]):
+        assert near(px, (0, 200, 0))  # to the screen's edges (its corners are rounded)
+    # one device frame per geometry (phone, tablet, the image's phone); desktop draws none
+    assert len(list(render_dir(sc).glob("*.png"))) >= 3
