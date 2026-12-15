@@ -397,7 +397,7 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "on": Key(choice_set(*ZOOM_VERBS), ("click", "fill", "select", "highlight"), "compose"),
     },
     # Site and scenario only (not a scene block). padding and background default by window
-    # (resolve): 48 and #1e293b with a window, 0 and #000 without.
+    # (resolve): 48 and #64748b with a window, 0 and #000 without.
     "style.frame": {
         "window": Key(choice("none", "browser", "plain"), "none", "compose"),
         "title": Key(text(), None, "compose"),
@@ -598,7 +598,7 @@ class AudioLook:
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set
-WINDOW_BACKGROUND = "#1e293b"  # behind a window when background is not set
+WINDOW_BACKGROUND = "#64748b"  # behind a window when background is not set
 
 
 @dataclass(frozen=True)

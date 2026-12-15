@@ -784,7 +784,7 @@ def test_frame_defaults_depend_on_the_window():
     assert FrameLook() == FrameLook(window="none", title=None, url=True, theme="light", padding=0,
                                     radius=12, shadow=True, background="#000")
     framed = resolve({"style.frame": {"window": "browser"}}).frame
-    assert (framed.padding, framed.background) == (48, "#1e293b")
+    assert (framed.padding, framed.background) == (48, "#64748b")
     plain = resolve({"style.frame": {"window": "plain", "padding": 10, "background": "red"}}).frame
     assert (plain.padding, plain.background) == (10, "red")
 
@@ -794,7 +794,7 @@ def test_frame_explicit_contextual_defaults_hash_as_implicit(tmp_path):
     (tmp_path / "b").mkdir()
     implicit = load_scenario(write(tmp_path / "a", style={"frame": {"window": "browser"}}))
     explicit = load_scenario(write(tmp_path / "b", style={"frame": {
-        "window": "browser", "padding": 48, "background": "#1e293b", "radius": 12,
+        "window": "browser", "padding": 48, "background": "#64748b", "radius": 12,
         "url": True, "theme": "light", "shadow": True}}))
     for name in ("a",):
         assert compose_fingerprint(implicit, name) == compose_fingerprint(explicit, name)
@@ -1057,7 +1057,7 @@ def test_frame_window_device_values_are_not_user_keys():
 def test_touch_scene_gets_its_device_window(tmp_path):
     sc = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
     frame = effective_settings(sc, "b").frame
-    assert (frame.window, frame.padding, frame.background) == ("phone", 48, "#1e293b")
+    assert (frame.window, frame.padding, frame.background) == ("phone", 48, "#64748b")
     assert effective_settings(sc, "a") == effective_settings(sc, None)
     assert effective_settings(sc, None).frame.window == "none"
     sc = load(tmp_path, {"style": {"frame": {"padding": 20, "window": "browser"}},
@@ -1080,7 +1080,7 @@ def test_desktop_email_scene_gets_the_mail_window(tmp_path):
     assert effective_settings(sc, "p").frame.window == "phone"
     assert effective_settings(sc, "s") == effective_settings(sc, None)
     frame = effective_settings(sc, "m").frame
-    assert (frame.padding, frame.background) == (48, "#1e293b")
+    assert (frame.padding, frame.background) == (48, "#64748b")
 
 
 def test_scene_window(tmp_path):

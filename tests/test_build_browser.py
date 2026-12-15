@@ -247,14 +247,14 @@ def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch)
     x, y, w, h = geo.content
     wx, wy, ww, wh = geo.window
     assert np.median(frame[y + 30:y + h - 10, x + 10:x + w - 10]) > 200  # the white page
-    assert abs(frame[4, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12  # the background
-    assert abs(frame[wy + wh // 2, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12
+    assert abs(frame[4, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12  # the background
+    assert abs(frame[wy + wh // 2, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12
     assert frame[wy + 3:wy + geo.bar - 3, wx + ww - 12].mean() < 70  # the dark title bar
     # one frame PNG per URL text: the page's URL and the still's file name
     assert len(list((tmp_path / "clips" / "f" / "render").glob("*.png"))) == 2
     still = decode_frame(out, (tl.end - tl.start) + 0.5)  # the still, mid-hold
     assert abs(still[y + h // 2, x + w // 2].astype(int) - (0, 200, 0)).max() <= 12
-    assert abs(still[4, 4].astype(int) - (0x1E, 0x29, 0x3B)).max() <= 12
+    assert abs(still[4, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12
 
 
 def decode_at(path, t, size):
@@ -510,7 +510,7 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
     def near(px, rgb, tol=12):
         return abs(px.astype(int) - rgb).max() <= tol
 
-    background = (0x1E, 0x29, 0x3B)
+    background = (0x64, 0x74, 0x8B)
     frames = {}
     for name in ("desk", "tab", "sms", "mail"):
         frames[name] = decode_at(out, offsets[name] + lengths[name] / 2, size)

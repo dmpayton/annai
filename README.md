@@ -533,7 +533,7 @@ style:
     padding: 64                # px around the window, 0-400 (default 48 with a window, else 0)
     radius: 12                 # window corner radius, 0-40 (default 12)
     shadow: true               # drop shadow (default true)
-    background: ./brand/bg.png # a colour, or an image path (default #1e293b with a window, else #000)
+    background: ./brand/bg.png # a colour, or an image path (default #64748b with a window, else #000)
 ```
 
 `browser` draws a title bar with traffic lights, title and address field;
