@@ -81,10 +81,9 @@ def perf_fixture(tmp_path: Path, scale: int = 1, settings: dict | None = None) -
     caption and card PNGs exist."""
     viewport = (1280, 720)
     page = (viewport[0] * scale, viewport[1] * scale)
-    (tmp_path / "sites").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    tmp_path.mkdir(parents=True, exist_ok=True)
     doc = {
-        "site": "demo", "viewport": f"{viewport[0]}x{viewport[1]}",
+        "base_url": "http://x", "viewport": f"{viewport[0]}x{viewport[1]}",
         "intro": {"card": "Perf", "subtitle": "A recorded scene", "hold": 2},
         "outro": {"card": "Done", "hold": 2},
         "scenes": {"main": {"steps": STEPS}},

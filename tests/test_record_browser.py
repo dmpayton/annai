@@ -86,11 +86,11 @@ def short_timeout(monkeypatch):
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
 
 
-def make(tmp_path, base_url, scenes, site_extra="", **extra):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n{site_extra}")
+def make(tmp_path, base_url, scenes, base_extra="", **extra):
+    (tmp_path / "base.yaml").write_text(f"base_url: {base_url}\n{base_extra}")
     path = tmp_path / "s.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "viewport": "640x360", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({"extends": "base.yaml", "viewport": "640x360", "scenes": scenes,
+                                    **extra}))
     return load_scenario(path)
 
 
@@ -241,7 +241,7 @@ def test_blur_on_second_origin_inside_modal_dialog(tmp_path, base_url, other_ori
         {"click": "#xo"},
         {"wait_for": ".secret"},
         {"run": "check.py"},
-    ]}}, site_extra="blur: ['.secret']\n")
+    ]}}, base_extra="blur: ['.secret']\n")
     record_scene(sc, "x")
 
 
@@ -260,8 +260,7 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
         "def setup(ctx):\n"
         "    assert ctx.page.url == 'about:blank'  # runs before navigation\n"
         "    Path(__file__).with_name('setup-ran').write_text('1')\n")
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "auth.py").write_text(
+    (tmp_path / "auth.py").write_text(  # next to base.yaml, which names it
         "def cookies(ctx):\n"
         "    return [{'name': 'sid', 'value': 'v', 'url': ctx.base_url}]\n")
     (tmp_path / "run.py").write_text(
@@ -289,7 +288,7 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
             {"caption": ""},
         ]},
         "email": {"still": "still.html", "caption": "An email", "hold": "0.5s"},
-    }, site_extra="auth:\n  hook: auth.py\n", intro={"card": "Hello", "subtitle": "Sub"})
+    }, base_extra="auth:\n  hook: ./auth.py\n", intro={"card": "Hello", "subtitle": "Sub"})
     assert record_scene(sc, "tour").stat().st_size > 0
     assert record_scene(sc, "_intro") is None and record_scene(sc, "email") is None
     assert not clip_path(sc, "_intro").exists() and not clip_path(sc, "email").exists()
@@ -529,9 +528,6 @@ def test_locale_reaches_the_page_and_the_server(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _EchoLanguage)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        (tmp_path / "sites").mkdir()
-        (tmp_path / "sites" / "demo.yaml").write_text(
-            f"base_url: http://127.0.0.1:{server.server_address[1]}\n")
         (tmp_path / "echo.py").write_text(
             "import os\n"
             "from pathlib import Path\n"
@@ -541,7 +537,8 @@ def test_locale_reaches_the_page_and_the_server(tmp_path):
             "        ctx.lang, os.environ['ANNAI_LANG']]))\n")
         path = tmp_path / "s.yaml"
         path.write_text(yaml.safe_dump({
-            "site": "demo", "viewport": "640x360", "languages": ["en-us", "es-us"],
+            "base_url": f"http://127.0.0.1:{server.server_address[1]}",
+            "viewport": "640x360", "languages": ["en-us", "es-us"],
             "scenes": {"a": {"start": "/", "steps": [{"run": "echo.py"}]}}}))
         seen = tmp_path / "seen.txt"
         for tag, slug in (("es-US", "es-us"), ("en-US", "en-us")):

@@ -55,10 +55,8 @@ def decode_frame(path, t):
 
 def test_caption_and_cursor_draw_over_top_layer_dialog(tmp_path, base_url, monkeypatch):
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     path = tmp_path / "s.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "viewport": "640x360", "scenes": {"over": {
+    path.write_text(yaml.safe_dump({"base_url": base_url, "viewport": "640x360", "scenes": {"over": {
         "start": "/dialog.html", "hold": "1s",
         "steps": [{"click": "#ok", "caption": "Over the dialog"}],
     }}}))
@@ -93,14 +91,12 @@ def test_caption_and_cursor_draw_over_top_layer_dialog(tmp_path, base_url, monke
 
 
 def test_cards_and_html_stills_render_at_build(tmp_path, base_url):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(
-        f"base_url: {base_url}\nstyle:\n  accent: '#e11d48'\n")
     (tmp_path / "still.html").write_text(
         "<body style='margin:0;background:#00ff00'><h1 style='color:#0000ff'>Hello</h1></body>")
     path = tmp_path / "s.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360", "intro": {"card": "Welcome"},
+        "base_url": base_url, "style": {"accent": "#e11d48"},
+        "viewport": "640x360", "intro": {"card": "Welcome"},
         "scenes": {"page": {"still": "still.html", "hold": "1s"}}}))
     sc = load_scenario(path)
     out = build(sc)  # nothing recorded: no clips needed
@@ -122,11 +118,9 @@ def _card_png(tmp_path, intro, name):
     from annai.browser import executable
     from annai.render import RenderJob, card_look, render_all, render_card
 
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
     path = tmp_path / f"{name}.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360", "intro": intro,
+        "base_url": "http://x", "viewport": "640x360", "intro": intro,
         "scenes": {"s": {"steps": [{"go": "/"}]}}}))
     sc = load_scenario(path)
     if sc.intro.html is not None:
@@ -184,11 +178,9 @@ def test_vertical_output_letterboxes_the_page(tmp_path, base_url, monkeypatch):
     the 640x360 page contained (720x404), centred, black above and below, the caption on the
     bottom bar."""
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     path = tmp_path / "v.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360", "output": {"size": "720p", "aspect": "9:16"},
+        "base_url": base_url, "viewport": "640x360", "output": {"size": "720p", "aspect": "9:16"},
         "scenes": {
             "home": {"start": "/index.html", "hold": "1s",
                      "steps": [{"click": ".button", "caption": "Press the button"}]},
@@ -232,11 +224,9 @@ def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch)
     from annai.stage import layout
 
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     path = tmp_path / "f.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360",
+        "base_url": base_url, "viewport": "640x360",
         "style": {"frame": {"window": "browser", "title": "Fixture", "theme": "dark"}},
         "scenes": {"home": {"start": "/index.html", "hold": "1s", "steps": [{"hold": "1s"}]},
                    "shot": {"still": "shot.png", "hold": "1s"}},
@@ -285,11 +275,9 @@ def test_auto_zoom_on_a_click_at_scale_two(tmp_path, base_url, monkeypatch):
     from annai.stage import layout, map_point, scene_plan
 
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     path = tmp_path / "z.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360", "output": {"scale": 2},
+        "base_url": base_url, "viewport": "640x360", "output": {"scale": 2},
         "style": {"zoom": {"auto": True}},
         "intro": {"card": "Zoom", "hold": 1},
         "scenes": {"zoom": {"start": "/text.html",
@@ -362,12 +350,10 @@ FAKE_TTS = str(Path(__file__).parent / "fixtures" / "tts" / "fake_tts.py")
 
 def _lang_scenario(tmp_path, base_url, *, es_caption="Escribe el nombre", es_click="#name",
                    en_click="#name"):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     tts = lambda v: [sys.executable, FAKE_TTS, "--out", "{out}", "--text", "{text}", "--voice", v]
     path = tmp_path / "s.yaml"
     path.write_text(yaml.safe_dump({
-        "site": "demo", "viewport": "640x360", "languages": ["en-us", "es-us"],
+        "base_url": base_url, "viewport": "640x360", "languages": ["en-us", "es-us"],
         "audio": {"voice": "captions", "tts": {"en-us": tts("en"), "es-us": tts("es")}},
         "scenes": {"form": {"start": "/form.html", "hold": "1s", "steps": [
             {"click": {"en-us": en_click, "es-us": es_click},
