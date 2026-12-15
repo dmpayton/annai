@@ -298,6 +298,10 @@ another base. A cycle is an error naming the files in the loop
   scenario's new ones. A scene with the same name replaces the base's scene
   whole (its steps are not merged). A `null` scene is not a way to delete one;
   it is an error.
+- `intro` and `outro` cards are mappings too, so they merge key by key: a
+  scenario cannot swap a base's text card (`card:`) for an `html:` card, or drop
+  its `background`, because the base's keys stay. Keep such cards out of the
+  base and write them in each scenario.
 
 **Paths.** The path in `extends:` is relative to the file that names it, and so
 is every other path in a base (`auth.hook`, `browser.executable`, `logo`,

@@ -342,3 +342,33 @@ def test_bad_blur_in_the_scenario_names_it(tmp_path, blur):
     with pytest.raises(ScenarioError,
                        match=r"^scenario .*t\.yaml: key 'blur': must be a list of selectors$"):
         load_scenario(path)
+
+
+@pytest.mark.parametrize("bad, said", [
+    ({"timing": {"fade": "zz"}}, "timing: key 'fade': "),
+    ({"intro": {"card": "Hi", "hold": "q"}}, "intro: key 'hold': "),
+    ({"scenes": {"b": {"steps": [{"clik": ".x"}]}}}, "scene 'b', step 1: unknown verb 'clik'"),
+    ({"viewport": "7x7"}, "viewport: width and height must be"),
+    ({"style": {"accent": "url(x)"}}, "style: key 'accent': invalid colour"),
+])
+def test_value_errors_from_a_base_say_with_bases(tmp_path, bad, said):
+    write(tmp_path, "base.yaml", {"base_url": "http://x", **bad})
+    path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "scenes": SCENES})
+    with pytest.raises(ScenarioError,
+                       match=rf"^scenario .*t\.yaml \(with bases\): {re.escape(said)}"):
+        load_scenario(path)
+
+
+def test_empty_bases_still_say_with_bases(tmp_path):
+    (tmp_path / "empty.yaml").write_text("{}\n")
+    path = write(tmp_path, "t.yaml", {"extends": "empty.yaml", "base_url": "http://x",
+                                      "timing": {"fade": "zz"}, "scenes": SCENES})
+    with pytest.raises(ScenarioError, match=r"^scenario .*t\.yaml \(with bases\): timing: "):
+        load_scenario(path)
+
+
+def test_value_errors_in_a_plain_scenario_keep_their_text(tmp_path):
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "timing": {"fade": "zz"},
+                                      "scenes": SCENES})
+    with pytest.raises(ScenarioError, match=r"^timing: key 'fade': "):
+        load_scenario(path)

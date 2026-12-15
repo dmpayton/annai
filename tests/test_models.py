@@ -19,13 +19,13 @@ def touch_stills(root, scenes):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-def make_scenario(tmp_path, scenes, *, plain=False, **extra):
-    """A scenario extending ``shared/base.yaml`` (just ``base_url``), or with ``plain`` one
-    that sets ``base_url`` itself and has no bases."""
+def make_scenario(tmp_path, scenes, *, bases=False, **extra):
+    """A plain scenario (``base_url`` written in it), or with ``bases`` one extending
+    ``shared/base.yaml`` (just ``base_url`` until a test rewrites it)."""
     touch_stills(tmp_path, scenes)
     (tmp_path / "shared").mkdir(exist_ok=True)
     (tmp_path / "shared" / "base.yaml").write_text("base_url: http://x\n")
-    head = {"base_url": "http://x"} if plain else {"extends": "shared/base.yaml"}
+    head = {"extends": "shared/base.yaml"} if bases else {"base_url": "http://x"}
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({**head, "scenes": scenes, **extra}))
     return path
@@ -174,7 +174,7 @@ def test_steps_must_be_a_list(tmp_path):
 
 @pytest.mark.parametrize("key", ["auth", "browser", "style"])
 def test_base_sections_must_be_mappings(tmp_path, key):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True)
     (tmp_path / "shared" / "base.yaml").write_text(f"base_url: http://x\n{key}: nope\n")
     with pytest.raises(ScenarioError, match=key):
         load_scenario(path)
@@ -194,14 +194,14 @@ def test_unknown_scenario_key_rejected(tmp_path):
     ("style: {colour: red}\n", "style.colour", r"t\.yaml \(with bases\)"),
 ])
 def test_unknown_base_key_rejected(tmp_path, extra, key, where):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True)
     (tmp_path / "shared" / "base.yaml").write_text(f"base_url: http://x\n{extra}")
     with pytest.raises(ScenarioError, match=rf"{where}: unknown key '{key}'"):
         load_scenario(path)
 
 
 def test_known_base_keys_accepted(tmp_path):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, title="T", blur=[],
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True, title="T", blur=[],
                          viewport="640x360", intro={"card": "I"}, outro={"card": "O"})
     (tmp_path / "shared" / "l.svg").write_text("<svg/>")
     (tmp_path / "shared" / "base.yaml").write_text(
@@ -307,7 +307,8 @@ from annai.models import Card, Style, effective_style  # noqa: E402
 def styled(tmp_path, base_style=None, **extra):
     """Write a scenario with one still scene plus ``extra`` top-level keys, extending
     ``shared/base.yaml`` (with ``base_style`` as its style)."""
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, **extra)
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=base_style is not None,
+                         **extra)
     if base_style is not None:
         (tmp_path / "shared" / "base.yaml").write_text(
             yaml.safe_dump({"base_url": "http://x", "style": base_style}))
@@ -422,9 +423,10 @@ def test_bad_scenario_style_rejected(tmp_path, style, match):
 
 
 def test_bad_base_style_rejected(tmp_path):
-    with pytest.raises(ScenarioError, match=r"^style: key 'accent': invalid colour"):
+    with pytest.raises(ScenarioError, match=r"^scenario .*t\.yaml \(with bases\): style: key 'accent': invalid colour"):
         load_scenario(styled(tmp_path, {"accent": "url(x)"}))
-    with pytest.raises(ScenarioError, match=r"^style: key 'logo': file not found: .*shared/missing"):
+    with pytest.raises(ScenarioError,
+                       match=r"^scenario .*t\.yaml \(with bases\): style: key 'logo': file not found: .*shared/missing"):
         load_scenario(styled(tmp_path, {"logo": "missing.svg"}))
 
 
@@ -501,7 +503,7 @@ def test_timing_block_parsed_into_settings(tmp_path):
 
 
 def test_base_timing_block_parsed(tmp_path):
-    path = make_scenario(tmp_path, {"a": {"still": "x.png"}})
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}}, bases=True)
     (tmp_path / "shared" / "base.yaml").write_text(
         yaml.safe_dump({"base_url": "http://x", "timing": {"settle": "1s"}}))
     assert load_scenario(path).settings == {"timing": {"settle": 1.0}}
@@ -518,18 +520,18 @@ def test_base_timing_block_parsed(tmp_path):
 ])
 def test_bad_settings_blocks_rejected(tmp_path, extra, match):
     with pytest.raises(ScenarioError, match=match):
-        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, plain=True, **extra))
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, **extra))
 
 
 @pytest.mark.parametrize("base,match", [
-    # a base's blocks are checked after the merge, like the scenario's own
-    ({"timing": {"fade": "5s"}}, r"^timing: key 'fade': must be a number from 0 to 2"),
+    # a base's blocks are checked after the merge: the scenario "with bases"
+    ({"timing": {"fade": "5s"}}, r"^scenario .*t\.yaml \(with bases\): timing: key 'fade': must be a number from 0 to 2"),
     ({"timing": {"bogus": 1}}, r"t\.yaml \(with bases\): unknown key 'timing\.bogus'$"),
     ({"output": {"bogus": 4}}, r"t\.yaml \(with bases\): unknown key 'output\.bogus'$"),
-    ({"style": {"zoom": {"speed": 2}}}, r"^style: unknown key 'zoom\.speed'$"),
+    ({"style": {"zoom": {"speed": 2}}}, r"^scenario .*t\.yaml \(with bases\): style: unknown key 'zoom\.speed'$"),
 ])
 def test_bad_base_settings_blocks_rejected(tmp_path, base, match):
-    path = make_scenario(tmp_path, {"a": {"still": "x.png"}})
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}}, bases=True)
     (tmp_path / "shared" / "base.yaml").write_text(yaml.safe_dump({"base_url": "http://x", **base}))
     with pytest.raises(ScenarioError, match=match):
         load_scenario(path)

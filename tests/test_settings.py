@@ -256,12 +256,15 @@ def test_resolve_applies_values_and_cross_key_rule():
 # --- precedence through the loader ---------------------------------------------------------
 
 def write(tmp_path, base_extra=None, scenes=None, **extra):
+    """A plain scenario, or with ``base_extra`` one extending ``shared/base.yaml`` (which holds
+    ``base_url`` and ``base_extra``)."""
     (tmp_path / "shared").mkdir(exist_ok=True)
     (tmp_path / "shared" / "base.yaml").write_text(
         yaml.safe_dump({"base_url": "http://x", **(base_extra or {})}))
     scenes = scenes or {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]}}
+    head = {"base_url": "http://x"} if base_extra is None else {"extends": "shared/base.yaml"}
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({**head, "scenes": scenes, **extra}))
     return path
 
 
@@ -940,8 +943,8 @@ def test_zoom_scale_above_max_scale_after_the_merge(tmp_path):
                             style={"zoom": {"max_scale": 3.5}},
                             scenes={"add": {"steps": [{"go": "/"}],
                                             "style": {"zoom": {"max_scale": 2.5}}}}))
-    assert str(info.value) == ("scene 'add': style: key 'zoom.scale': must be from 1 to "
-                               "max_scale (2.5), got 3")
+    assert str(info.value) == (f"scenario {tmp_path / 't.yaml'} (with bases): scene 'add': "
+                               "style: key 'zoom.scale': must be from 1 to max_scale (2.5), got 3")
     with pytest.raises(ScenarioError, match=r"^style: key 'zoom\.scale': must be from 1 to "
                                             r"max_scale \(2\.5\), got 3$"):
         resolve({"style.zoom": {"scale": 3.0}})

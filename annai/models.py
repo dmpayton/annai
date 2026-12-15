@@ -494,16 +494,16 @@ def _parse_style(raw: dict, base: Path, where: str) -> Style:
         raise ScenarioError(f"{where}: {exc}") from None
 
 
-def _parse_settings(data: dict, style: dict, base: Path, file_where: str, prefix: str) -> dict:
+def _parse_settings(data: dict, style: dict, base: Path, file_where: str) -> dict:
     """The settings Tree of a scenario (bases merged in): its ``timing``, ``output`` and ``audio``
     blocks and the nested blocks of its ``style`` mapping. ``file_where`` names the file in
-    unknown-key errors (``scenario x.yaml: unknown key 'output.size'``); ``prefix`` goes
-    before block-relative errors (``timing: key 'fade': ...``)."""
+    unknown-key errors (``scenario x.yaml: unknown key 'output.size'``); block-relative errors
+    name the block (``timing: key 'fade': ...``)."""
     from annai import settings  # annai.settings imports this module
 
     _reject_unknown(style, (*STYLE_KEYS, *settings.STYLE_BLOCKS), file_where, "style.")
     tree = settings.parse_blocks({k: v for k, v in style.items() if k not in STYLE_KEYS}, base,
-                                 f"{prefix}style",
+                                 "style",
                                  [f"style.{b}" for b in settings.STYLE_BLOCKS])
     for block in settings.TOP_BLOCKS:
         raw = data.get(block)
@@ -512,7 +512,7 @@ def _parse_settings(data: dict, style: dict, base: Path, file_where: str, prefix
         if not isinstance(raw, dict):
             raise ScenarioError(f"{file_where}: {block!r} must be a mapping")
         _reject_unknown(raw, settings.SCHEMA[block], file_where, f"{block}.")
-        tree.update(settings.parse_blocks(raw, base, f"{prefix}{block}", [block]))
+        tree.update(settings.parse_blocks(raw, base, block, [block]))
     return tree
 
 
@@ -590,7 +590,8 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
 
 
 def effective_style(sc: "Scenario") -> Style:
-    """The scenario's flat style (bases are merged into it at load)."""
+    """The scenario's flat style (bases are merged into it at load). Kept as the one name
+    callers (render, builder, cache, settings) use for "the style in effect"."""
     return sc.style
 
 
@@ -664,27 +665,27 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
 
 
-def _label(path: Path | str, inherited: dict) -> str:
+def _label(path: Path | str, has_bases: bool) -> str:
     """How errors found after the merge name the scenario: ``(with bases)`` says the key may
     be written in one of its base files."""
-    return f"scenario {path}" + (" (with bases)" if inherited else "")
+    return f"scenario {path}" + (" (with bases)" if has_bases else "")
 
 
-def _languages(data: dict, path: Path, inherited: dict) -> list[str]:
+def _languages(data: dict, path: Path, has_bases: bool) -> list[str]:
     """The scenario's declared languages, canonical ([] when it declares none)."""
     if "languages" not in data:
         return []
     try:
         return parse_languages(data["languages"])
     except ValueError as exc:
-        raise ScenarioError(f"{_label(path.name, inherited)}: {exc}") from None
+        raise ScenarioError(f"{_label(path.name, has_bases)}: {exc}") from None
 
 
 def scenario_languages(path: Path) -> list[str]:
     """The canonical language tags a scenario declares ([] without ``languages:``)."""
     path = Path(path).resolve()
     own, inherited = _layers(path)
-    return _languages(merge(inherited, own), path, inherited)
+    return _languages(merge(inherited, own), path, bool(own.get("extends")))
 
 
 def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | None:
@@ -708,16 +709,30 @@ def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | 
 
 def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = None) -> Scenario:
     path = Path(path).resolve()
-    root = path.parent
     own, inherited = _layers(path)
     merged = merge(inherited, own)
-    where, short = _label(path, inherited), _label(path.name, inherited)
-    languages = _languages(merged, path, inherited)
+    has_bases = bool(own.get("extends"))
+    where = _label(path, has_bases)
+    languages = _languages(merged, path, has_bases)
     lang = _pick_language(languages, lang, path)
     try:
         data = resolve_sets({k: v for k, v in merged.items() if k != "languages"}, languages, lang)
-    except ValueError as exc:
-        raise ScenarioError(f"{short}: {exc}") from None
+    except ValueError as exc:  # about a set, not one language: the short name (see cli)
+        raise ScenarioError(f"{_label(path.name, has_bases)}: {exc}") from None
+    try:
+        return _build(path, inherited, data, languages, lang, where, fetch_voices)
+    except ScenarioError as exc:
+        text = str(exc)
+        if not has_bases or text.startswith(("scenario ", "base file ", "missing key")):
+            raise
+        # a value from a base or the scenario: say the key may be in a base file
+        raise ScenarioError(f"{where}: {text}") from None
+
+
+def _build(path: Path, inherited: dict, data: dict, languages: list[str],
+           lang: str | None, where: str, fetch_voices: bool) -> Scenario:
+    """The scenario from its merged, language-resolved mapping ``data``."""
+    root = path.parent
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, dict) or not raw_scenes:
         raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
@@ -732,7 +747,7 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
     raw_style = data.get("style") or {}
     if not isinstance(raw_style, dict):
         raise ScenarioError(f"{where}: 'style' must be a mapping")
-    settings = _parse_settings(data, raw_style, root, where, "")
+    settings = _parse_settings(data, raw_style, root, where)
     style = _parse_style(raw_style, root, "style")
     intro = _parse_card("intro", data.get("intro"), root)
     outro = _parse_card("outro", data.get("outro"), root)
@@ -770,7 +785,7 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
             lang=lang,
         )
     except ValidationError as exc:
-        raise ScenarioError(f"{short}: {_fmt_validation(exc)}") from None
+        raise ScenarioError(f"{where}: {_fmt_validation(exc)}") from None
     _check_settings(sc, fetch_voices)
     return sc
 

@@ -479,3 +479,14 @@ def test_plain_status_output_unchanged(tmp_path):
     result = runner.invoke(cli.app, ["status", str(scenario(tmp_path))])
     assert result.exit_code == 0
     assert result.output.splitlines() == PLAIN
+
+
+def test_with_bases_value_error_names_its_language_once(tmp_path):
+    path = two_lang(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["timing"] = {"fade": {"en-us": 0.5, "es-us": "zz"}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    result = runner.invoke(cli.app, ["status", str(path)])
+    assert result.exit_code == 2
+    assert result.output.count("scenario") == 1 and result.output.count("es-us") == 1
+    assert f"{path.name} (with bases) (es-us): timing: key 'fade': " in result.output
