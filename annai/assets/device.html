@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; }
+  body {
+    position: relative; overflow: hidden;
+    width: {{width}}; height: {{height}};
+    background: {{background}};
+  }
+  #body {
+    position: absolute;
+    left: {{body_x}}; top: {{body_y}}; width: {{body_w}}; height: {{body_h}};
+    border-radius: {{body_radius}}; box-shadow: {{shadow}};
+    background: {{body_color}};
+  }
+  #screen {
+    position: absolute; overflow: hidden;
+    left: {{screen_x}}; top: {{screen_y}}; width: {{screen_w}}; height: {{screen_h}};
+    border-radius: {{screen_radius}};
+    background: #000;
+  }
+  #camera {
+    position: absolute;
+    left: {{camera_x}}; top: {{camera_y}}; width: {{camera_d}}; height: {{camera_d}};
+    border-radius: 50%;
+    background: {{camera_color}};
+  }
+  /* The email header strip at the top of the screen: the subject, then sender and date. */
+  #strip {
+    position: absolute; left: 0; top: 0; right: 0; box-sizing: border-box; overflow: hidden;
+    padding: 0 {{strip_pad}};
+    display: flex; flex-direction: column; justify-content: center; gap: {{strip_gap}};
+    background: {{theme_bg}}; color: {{theme_fg}};
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell,
+                 "Helvetica Neue", Arial, sans-serif;
+    box-shadow: inset 0 -1px 0 rgba(127, 127, 127, .25);
+  }
+  #strip div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.2; }
+  #subject { font-weight: 700; font-size: {{subject_size}}; }
+  #meta { font-size: {{meta_size}}; opacity: .7; }
+</style>
+</head>
+<body>
+  <div id="body"></div>
+  <div id="screen">{{strip}}</div>
+  <div id="camera"></div>
+</body>
+</html>

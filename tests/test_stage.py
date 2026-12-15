@@ -662,3 +662,155 @@ def test_stage_rounds_all_four_screen_corners():
         assert tuple(out[cy, cx]) == (255, 0, 0)
     assert tuple(out[y + h // 2, x + w // 2]) == (255, 255, 255)
     assert tuple(out[y, x + w // 2]) == (255, 255, 255)
+
+
+def test_layout_device_body_stays_inside_the_canvas_at_padding_0():
+    # the even rounding of the screen plus a rounded bezel used to overshoot by 1 px:
+    # screen 2x156 gave a body at (952, -1, 16, 1082)
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone", "padding": 0}})
+    geo = layout(look, (1280, 720), 1, screen=(2, 156))
+    bx, by, bw, bh = geo.window
+    assert by >= 0 and by + bh <= 1080
+    for window in DEVICE_WINDOWS:
+        for aspect in (None, "9:16"):
+            output = {"size": "1080p"} if aspect is None else {"size": "1080p", "aspect": aspect}
+            for padding in (0, 48):
+                look = resolve({"output": output,
+                                "style.frame": {"window": window, "padding": padding}})
+                pad = round(padding * look_u(look))
+                for sw in range(2, 400, 7):
+                    for sh in range(2, 1200, 13):
+                        geo = layout(look, (1280, 720), 1, screen=(sw, sh))
+                        bx, by, bw, bh = geo.window
+                        cw, ch = geo.canvas
+                        assert pad <= bx and pad <= by, (window, padding, sw, sh, geo.window)
+                        assert bx + bw <= cw - pad and by + bh <= ch - pad, \
+                            (window, padding, sw, sh, geo.window)
+
+
+def look_u(look):
+    return layout(resolve({"output": {"size": look.output.size, "aspect": look.output.aspect}}),
+                  (1280, 720), 1).u
+
+
+def test_layout_device_header_must_be_shorter_than_the_screen():
+    for header in (844, 900, -1):
+        with pytest.raises(ValueError, match="email header strip"):
+            layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), header=header)
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), header=843)
+    assert geo.page == (390, 1) and geo.content[3] >= 1
+
+
+# --- device and mail frame pages (Task 5 of devices) -----------------------------------------
+
+from annai.cache import DEVICE_ASSET, MAIL_ASSET  # noqa: E402
+from annai.stage import (  # noqa: E402
+    CAMERA, TOUCH_MAIL_HEADER, _css_px, device_html, frame_asset, mail_html,
+)
+
+
+def header_geo(window="phone"):
+    return layout(phone_look("1080p", window=window), (1280, 720), 1, screen=(390, 844),
+                  header=TOUCH_MAIL_HEADER)
+
+
+def mail_geo():
+    return layout(framed(window="mail"), VP, 1)
+
+
+def _loads_nothing(page):
+    assert "{{" not in page and "http" not in page and "src=" not in page
+    for bad in ("url(//", "@import", "<script"):
+        assert bad not in page
+
+
+def test_device_html_draws_body_screen_and_camera_and_loads_nothing():
+    look = phone_look("1080p")
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    page = device_html(geo, look.frame)
+    _loads_nothing(page)
+    u = geo.u
+    bx, by, bw, bh = geo.window
+    x, y, w, h = geo.content
+    bezel = x - bx
+    assert f"left: {_css_px(bx / u)}" in page and "#e4e5ea" in page and "#9a9ca5" in page
+    assert f"width: {_css_px(bw / u)}; height: {_css_px(bh / u)}" in page
+    assert f"border-radius: {_css_px((bezel + geo.radius) / u)}" in page  # the body
+    assert f"left: {_css_px(x / u)}; top: {_css_px((y - geo.bar) / u)}" in page  # the screen
+    assert f"border-radius: {_css_px(geo.radius / u)}" in page
+    dot = max(2, round(CAMERA * bezel))
+    assert f"width: {_css_px(dot / u)}; height: {_css_px(dot / u)}" in page
+    # centred on the top bezel
+    assert f"left: {_css_px((bx + bw / 2 - dot / 2) / u)}" in page
+    assert f"top: {_css_px((by + bezel / 2 - dot / 2) / u)}" in page
+    assert f"0 {_css_px(0.02 * bh / u)} {_css_px(0.05 * bh / u)} rgba(0,0,0,.45)" in page
+    assert 'id="strip"' not in page  # no email header
+    assert "background: #1e293b" in page  # the window's default background
+
+
+def test_device_html_dark_theme_no_shadow_and_safe_values():
+    from dataclasses import replace
+    look = phone_look("1080p")
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    page = device_html(geo, replace(look.frame, theme="dark", shadow=False))
+    assert "#1b1b1f" in page and "#3a3a40" in page and "#e4e5ea" not in page
+    assert "rgba(0,0,0,.45)" not in page and "box-shadow: none" in page
+    bad = FrameLook(window="phone", background="red;}</style><script>x()</script>")
+    page = device_html(geo, bad)
+    assert "<script>" not in page and "x()" not in page and "background: #000" in page
+
+
+def test_device_html_email_strip_escapes_and_joins_sender_and_date():
+    look = phone_look("1080p").frame
+    geo = header_geo()
+    page = device_html(geo, look, {"subject": "<b>3 due</b>",
+                                   "from": "Taskboard <noreply@t.app>", "date": "Mon 8:02 AM"})
+    _loads_nothing(page)
+    assert "&lt;b&gt;3 due&lt;/b&gt;" in page and "Taskboard · Mon 8:02 AM" in page
+    assert "noreply@t.app" not in page and "<b>3 due" not in page
+    assert 'id="strip"' in page and f"height: {_css_px(geo.bar / geo.u)}" in page
+    # no display name: the address; a missing key is not shown
+    page = device_html(geo, look, {"from": "noreply@t.app"})
+    assert "noreply@t.app" in page and " · " not in page and 'id="subject"' not in page
+    page = device_html(geo, look, {"date": "Mon & Tue"})
+    assert "Mon &amp; Tue" in page and " · " not in page
+
+
+def test_mail_html_title_and_header_lines():
+    look = framed(window="mail").frame
+    geo = mail_geo()
+    page = mail_html(geo, look, {"subject": "Overdue", "from": "Taskboard <n@t.app>",
+                                 "date": "Mon"})
+    _loads_nothing(page)
+    assert "Overdue" in page and "<b>Taskboard</b>" in page and "&lt;n@t.app&gt;" in page
+    assert "Date:" in page and "To:" not in page and "#ff5f57" not in page  # no traffic lights
+    assert 'id="url"' not in page
+    u = geo.u
+    assert f"height: {_css_px(round(40 * u) / u)}" in page  # the title bar
+    assert f"height: {_css_px((geo.bar - round(40 * u)) / u)}" in page  # the header block
+    assert f"border-radius: {_css_px(geo.radius / u)}" in page
+    assert "0 24px 64px rgba(0,0,0,.45)" in page
+
+
+def test_mail_html_address_only_escapes_and_drops_missing_lines():
+    look = framed(window="mail", theme="dark").frame
+    page = mail_html(mail_geo(), look, {"from": "n@t.app", "to": "<sam@x.io>",
+                                        "subject": "<i>x</i>"})
+    assert "<b>n@t.app</b>" in page and "To:" in page and "&lt;sam@x.io&gt;" in page
+    assert "&lt;i&gt;x&lt;/i&gt;" in page and "<i>x" not in page
+    assert "Date:" not in page and "#24242b" in page
+    page = mail_html(mail_geo(), look, {})
+    assert "From:" not in page and "To:" not in page and "Date:" not in page
+    page = mail_html(mail_geo(), look, {"from": 'Sam "<b>" <s@x.io>'})
+    assert '"<b>"' not in page and "&lt;b&gt;" in page and "&lt;s@x.io&gt;" in page
+
+
+def test_frame_asset_by_window():
+    assert frame_asset(phone_look(), VP) == DEVICE_ASSET == "device.html"
+    assert frame_asset(phone_look(window="tablet"), VP) == DEVICE_ASSET
+    assert frame_asset(framed(window="mail"), VP) == MAIL_ASSET == "mail.html"
+    assert frame_asset(framed(window="browser"), VP) == "frame.html"
+    assert frame_asset(framed(window="plain"), VP) == "frame.html"
+    assert frame_asset(framed(padding=20, background="#334155"), VP) == "frame.html"
+    assert frame_asset(DEFAULT_SETTINGS, VP) is None
+    assert frame_asset(resolve({"style.frame": {"padding": 20}}), VP) is None

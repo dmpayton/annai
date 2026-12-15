@@ -925,3 +925,85 @@ def test_desktop_viewport_does_not_restale_a_phone_scene(tmp_path):
     large = load(tmp_path, {"viewport": "1920x1080", "scenes": scenes})
     assert record_fingerprint(large, "p") == record_fingerprint(small, "p")
     assert record_fingerprint(large, "a") != record_fingerprint(small, "a")
+
+
+# --- devices: the compose fingerprint of touch and email scenes ----------------------------
+
+def test_compose_device_switch_rebuilds_only_that_scene(tmp_path):
+    before = load(tmp_path, {"scenes": {"a": REC, "b": REC}})
+    after = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    assert compose_fingerprint(after, "a") == compose_fingerprint(before, "a")
+    assert compose_fingerprint(after, "b") != compose_fingerprint(before, "b")
+    tablet = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "tablet"}}})
+    assert compose_fingerprint(tablet, "b") != compose_fingerprint(after, "b")
+
+
+def test_compose_unused_devices_block_changes_nothing(tmp_path):
+    plain = load(tmp_path, {"scenes": {"a": REC}})
+    other = load(tmp_path, {"device": "desktop", "devices": {"phone": {"viewport": "400x860"}},
+                            "scenes": {"a": {**REC, "device": "desktop"}}})
+    assert compose_fingerprint(other, "a") == compose_fingerprint(plain, "a")
+
+
+def test_compose_phone_viewport_rebuilds_phone_scenes_only(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}, "t": {**REC, "device": "tablet"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "400x860"}}, "scenes": scenes})
+    assert compose_fingerprint(after, "p") != compose_fingerprint(before, "p")
+    assert compose_fingerprint(after, "t") == compose_fingerprint(before, "t")
+    assert compose_fingerprint(after, "a") == compose_fingerprint(before, "a")
+
+
+def _asset_copy(tmp_path, monkeypatch):
+    from annai import cache
+    assets = tmp_path / "assets"
+    shutil.copytree(cache._ASSETS, assets)
+    monkeypatch.setattr(cache, "_ASSETS", assets)
+    return assets
+
+
+def _touch(assets, name):
+    path = assets / name
+    path.write_text(path.read_text() + "<!-- changed -->")
+
+
+def test_device_html_is_hashed_for_touch_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    sc = load(tmp_path, {"style": {"frame": {"window": "browser"}},
+                         "scenes": {"a": REC, "p": {**REC, "device": "phone"},
+                                    "t": {**REC, "device": "tablet"}}})
+    before = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    _touch(assets, "device.html")
+    after = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    assert {n: before[n] != after[n] for n in before} == {"a": False, "p": True, "t": True}
+    _touch(assets, "frame.html")  # touch scenes never hash frame.html (pre-flight F2)
+    again = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    assert {n: after[n] != again[n] for n in after} == {"a": True, "p": False, "t": False}
+
+
+def test_mail_html_is_hashed_for_email_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    root = tmp_path / "m"
+    root.mkdir()
+    (root / "m.html").write_text("<p>hi</p>")
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "style": {"frame": {"window": "browser"}},
+                                    "scenes": {"a": REC, "m": {"still": "m.html",
+                                                               "email": {"subject": "x"}},
+                                               "s": {"still": "m.html"}}}))
+    sc = load_scenario(path)
+    names = ("a", "m", "s")
+    before = {n: compose_fingerprint(sc, n) for n in names}
+    _touch(assets, "mail.html")
+    after = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: before[n] != after[n] for n in names} == {"a": False, "m": True, "s": False}
+    _touch(assets, "frame.html")
+    again = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: after[n] != again[n] for n in names} == {"a": True, "m": False, "s": True}
+
+
+def test_frame_asset_constants():
+    from annai import cache
+    assert (cache.DEVICE_ASSET, cache.MAIL_ASSET, cache.FRAME_ASSET) == (
+        "device.html", "mail.html", "frame.html")
+    assert cache.COMPOSE_ASSETS == ("caption.html", "card.html")

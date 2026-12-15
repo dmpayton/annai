@@ -21,7 +21,7 @@ from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
     DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
 )
-from annai.stage import canvas_size, draws_frame
+from annai.stage import canvas_size, frame_asset
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -32,6 +32,10 @@ _ASSETS = Path(__file__).parent / "assets"
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
 FRAME_ASSET = "frame.html"  # hashed only when the build draws a frame (stage.draws_frame)
+# The device and mail windows' frame pages, hashed in place of frame.html for touch-device and
+# email scenes only (stage.frame_asset): frame.html stays out of their fingerprints.
+DEVICE_ASSET = "device.html"
+MAIL_ASSET = "mail.html"
 HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
@@ -203,8 +207,10 @@ def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | Non
 def compose_fingerprint(sc: Scenario, scene: str) -> str:
     """sha256 over everything the build draws for a scene: caption texts, caption font and
     accent, the viewport, a card's body, style and files, a still's file, hold and caption
-    (and blur, for HTML/SVG stills), and the built-in page templates. A change here means
-    rebuild; it never needs a re-record."""
+    (and blur, for HTML/SVG stills), and the built-in page templates (the frame's: ``frame.html``,
+    or ``device.html`` / ``mail.html`` for touch-device and email scenes). A touch-device scene
+    adds its device and device viewport. A change here means rebuild; it never needs a
+    re-record."""
     from annai.render import safe_accent, safe_font  # annai.render imports this module
 
     style = effective_style(sc)
@@ -244,8 +250,9 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
         if isinstance(voice, Path):
             files.append(voice)
     look = effective_settings(sc, scene)
-    if draws_frame(look, sc.viewport):  # the frame template draws every page's background
-        files.append(_ASSETS / FRAME_ASSET)
+    asset = frame_asset(look, sc.viewport)  # the frame template draws every page's background
+    if asset is not None:
+        files.append(_ASSETS / asset)
     if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
         files.append(_ASSETS / HAND_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
@@ -257,6 +264,9 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
         gif = gif_size_for(out, canvas[0])
         if gif != gif_size_for(DEFAULT_SETTINGS.output, canvas[0]):
             parts.append(_json(["gif", *gif]))
+    device = scene_device(sc, scene)
+    if is_touch(device):  # the device and its screen size set the frame (desktop: nothing)
+        parts.append(_json(["device", device, list(device_viewport(sc, scene))]))
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.

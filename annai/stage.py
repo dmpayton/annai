@@ -8,6 +8,8 @@ import bisect
 import html
 import os
 import re
+from collections.abc import Mapping
+from email.utils import parseaddr
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -34,6 +36,11 @@ _RATIOS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
 def _even(x: float) -> int:
     """The nearest even integer (at least 2)."""
     return max(2, 2 * round(x / 2))
+
+
+def _floor_even(x: int) -> int:
+    """The largest even integer up to ``x`` (at least 2)."""
+    return max(2, x - x % 2)
 
 
 def canvas_size(output: OutputLook, viewport: tuple[int, int], scale: int) -> tuple[int, int]:
@@ -130,14 +137,20 @@ def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
     radius are fractions of the fitted size, never of ``u``, so a device keeps its
     proportions at any canvas."""
     device, (width, height) = frame.window, canvas
+    if not 0 <= header < screen[1]:
+        raise ValueError(f"the email header strip ({header} px) does not fit the "
+                         f"{screen[0]}x{screen[1]} screen")
     pad = round(frame.padding * u)
     room = (width - 2 * pad, height - 2 * pad)
     if room[0] < 2 or room[1] < 2:
         raise _no_room(frame, width, height)
     m, kb = min(screen), BEZEL[device]
     f = min(room[0] / (screen[0] + 2 * kb * m), room[1] / (screen[1] + 2 * kb * m))
-    sw, sh = _even(screen[0] * f), _even(screen[1] * f)
     bezel = max(1, round(kb * m * f))
+    # Rounding the screen to even and the bezel to whole px can overshoot the room by 1 px:
+    # the screen gives way (down to even), so the body stays inside the padding.
+    sw = min(_even(screen[0] * f), _floor_even(room[0] - 2 * bezel))
+    sh = min(_even(screen[1] * f), _floor_even(room[1] - 2 * bezel))
     bw, bh = sw + 2 * bezel, sh + 2 * bezel
     bx, by = (width - bw) // 2, (height - bh) // 2
     body_radius = round(BODY_RADIUS[device] * min(bw, bh))
@@ -167,7 +180,7 @@ def upscale_warning(geo: Geometry, scale: int) -> str | None:
 def draws_frame(settings: Settings, viewport: tuple[int, int]) -> bool:
     """Whether the build renders a frame PNG (background, window, URL text) behind staged
     pages: something shows around the page and it is not plain black. Shared by the builder
-    and the compose fingerprint (which then hashes ``frame.html``). The device and mail
+    and the compose fingerprint (through ``frame_asset``). The device and mail
     windows always draw one (their geometry needs the scene's screen, not asked here)."""
     if settings.frame.window in DEVICE_WINDOWS or settings.frame.window == "mail":
         return True
@@ -176,6 +189,18 @@ def draws_frame(settings: Settings, viewport: tuple[int, int]) -> bool:
     except ValueError:  # the build fails on it; hash the template as if drawn
         return True
     return not geo.passthrough and (geo.window is not None or settings.frame.background != "#000")
+
+
+def frame_asset(settings: Settings, viewport: tuple[int, int]) -> str | None:
+    """The page template the build draws a scene's frame with: ``device.html`` for the
+    device windows, ``mail.html`` for the mail window, ``frame.html`` for a desktop frame
+    (``draws_frame``), else None (nothing is drawn). The compose fingerprint hashes it."""
+    window = settings.frame.window
+    if window in DEVICE_WINDOWS:
+        return "device.html"
+    if window == "mail":
+        return "mail.html"
+    return "frame.html" if draws_frame(settings, viewport) else None
 
 
 # --- the window frame (spec 6.2, 6.4) -------------------------------------------------------
@@ -194,15 +219,9 @@ def frame_html(geo: Geometry, look: FrameLook, url_text: str | None) -> str:
     ``geo.window`` with its title bar, and the content rect painted black (the page is pasted
     there). Rendered at the canvas CSS size with device scale ``geo.u``, so every position is
     a canvas px divided by ``u``. Loads nothing by URL: system fonts, the image inlined."""
-    from annai.render import _fill, data_uri  # render imports cache, which imports this module
+    from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
-    background = look.background
-    if isinstance(background, Path):
-        background = f'url("{data_uri(background)}") center/cover no-repeat'
-    elif not is_safe_color(background):  # a FrameLook built in code: never into the CSS
-        background = "#000"
-    else:
-        background = background.strip()
+    background = _frame_background(look)
     wx, wy, ww, wh = geo.window or (0, 0, 0, 0)
     theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
     url = ("" if look.url is False
@@ -216,6 +235,115 @@ def frame_html(geo: Geometry, look: FrameLook, url_text: str | None) -> str:
         "shadow": _SHADOW if look.shadow and geo.window is not None else "none",
         "theme_bg": theme_bg, "theme_fg": theme_fg,
         "title": html.escape(look.title or ""), "url": url,
+    })
+
+
+def _frame_background(look: FrameLook) -> str:
+    """The CSS background of a frame page: an image inlined, else a colour re-checked (a
+    FrameLook built in code never reaches the CSS unchecked), else black."""
+    from annai.render import data_uri  # render imports cache, which imports this module
+    background = look.background
+    if isinstance(background, Path):
+        return f'url("{data_uri(background)}") center/cover no-repeat'
+    if not is_safe_color(background):
+        return "#000"
+    return background.strip()
+
+
+# The device body and camera dot colours by theme.
+_DEVICE_THEMES = {"light": ("#e4e5ea", "#9a9ca5"), "dark": ("#1b1b1f", "#3a3a40")}
+
+
+def _sender(value: str, bold: bool) -> str:
+    """An escaped ``From`` value. Bold: the display name in ``<b>`` and ``<address>`` muted
+    (no name: the address bold). Not bold: the display name, else the address."""
+    name, address = parseaddr(value)
+    if not name and not address:
+        name = value
+    if not bold:
+        return html.escape(name or address)
+    if not name:
+        return f"<b>{html.escape(address)}</b>"
+    shown = f"<b>{html.escape(name)}</b>"
+    return shown + (f' <span class="muted">{html.escape(f"<{address}>")}</span>' if address else "")
+
+
+def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None = None) -> str:
+    """The frame page of a device window: the background over the canvas, the body at
+    ``geo.window``, the screen (black, the page is pasted there) with the email header strip
+    (``geo.bar`` high) at its top when ``header`` is given, and the camera dot centred on the
+    top bezel. Rendered at device scale ``geo.u`` like ``frame_html``: every length is a canvas
+    px divided by ``u``. Loads nothing by URL."""
+    from annai.render import _fill  # render imports cache, which imports this module
+    u = geo.u
+    bx, by, bw, bh = geo.window or (0, 0, 0, 0)
+    x, y, w, h = geo.content
+    bezel = x - bx
+    dot = max(2, round(CAMERA * bezel))
+    body_color, camera_color = _DEVICE_THEMES.get(look.theme, _DEVICE_THEMES["light"])
+    theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
+    strip = ""
+    if header is not None:
+        rows = []
+        if header.get("subject"):
+            rows.append(f'<div id="subject">{html.escape(header["subject"])}</div>')
+        meta = [part for part in (_sender(header["from"], bold=False) if header.get("from") else "",
+                                  html.escape(header["date"]) if header.get("date") else "")
+                if part]
+        if meta:
+            rows.append(f'<div id="meta">{" · ".join(meta)}</div>')
+        strip = (f'<div id="strip" style="height: {_css_px(geo.bar / u)}">'
+                 + "".join(rows) + "</div>")
+
+    def px(v: float) -> str:  # canvas px to CSS px
+        return _css_px(v / u)
+
+    return _fill("device.html", {
+        "width": px(geo.canvas[0]), "height": px(geo.canvas[1]),
+        "background": _frame_background(look),
+        "body_x": px(bx), "body_y": px(by), "body_w": px(bw), "body_h": px(bh),
+        "body_radius": px(bezel + geo.radius), "body_color": body_color,
+        "shadow": (f"0 {px(0.02 * bh)} {px(0.05 * bh)} rgba(0,0,0,.45)"
+                   if look.shadow and geo.window is not None else "none"),
+        "screen_x": px(x), "screen_y": px(y - geo.bar), "screen_w": px(w),
+        "screen_h": px(h + geo.bar), "screen_radius": px(geo.radius),
+        "camera_x": px(bx + bw / 2 - dot / 2), "camera_y": px(by + bezel / 2 - dot / 2),
+        "camera_d": px(dot), "camera_color": camera_color,
+        "theme_bg": theme_bg, "theme_fg": theme_fg,
+        "strip_pad": px(0.05 * w), "strip_gap": px(0.04 * geo.bar),
+        "subject_size": px(0.27 * geo.bar), "meta_size": px(0.21 * geo.bar),
+        "strip": strip,
+    })
+
+
+def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
+    """The frame page of the mail window: the window as ``frame_html`` draws it (radius,
+    shadow, theme) without traffic lights or URL field, the subject centred in its title bar
+    (``BAR`` CSS px), then a ``MAIL_HEADER`` block of From (name bold, ``<address>`` muted),
+    To and Date lines over a divider. A missing value drops its line. Loads nothing by URL."""
+    from annai.render import _fill  # render imports cache, which imports this module
+    u = geo.u
+    wx, wy, ww, wh = geo.window or (0, 0, 0, 0)
+    theme_bg, theme_fg = _THEMES.get(look.theme, _THEMES["light"])
+    bar = round(BAR * u)
+    lines = []
+    for key, label in (("from", "From:"), ("to", "To:"), ("date", "Date:")):
+        value = header.get(key)
+        if not value:
+            continue
+        shown = _sender(value, bold=True) if key == "from" else html.escape(value)
+        lines.append(f'<div class="line"><span class="key">{label}</span> {shown}</div>')
+    return _fill("mail.html", {
+        "width": _css_px(geo.canvas[0] / u), "height": _css_px(geo.canvas[1] / u),
+        "background": _frame_background(look),
+        "window_x": _css_px(wx / u), "window_y": _css_px(wy / u),
+        "window_w": _css_px(ww / u), "window_h": _css_px(wh / u),
+        "radius": _css_px(geo.radius / u),
+        "shadow": _SHADOW if look.shadow and geo.window is not None else "none",
+        "theme_bg": theme_bg, "theme_fg": theme_fg,
+        "bar": _css_px(bar / u), "header": _css_px((geo.bar - bar) / u),
+        "divider": _css_px(1 / u),
+        "subject": html.escape(header.get("subject") or ""), "lines": "".join(lines),
     })
 
 

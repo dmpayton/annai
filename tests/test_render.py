@@ -604,3 +604,64 @@ def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
     assert (b[wy:wy + geo.bar, wx:wx + ww].max(axis=2) < 110).sum() > 60  # dark text on it
     g = out["gradient"]
     assert g[5, 1900, 0] > g[5, 20, 0] + 100 and g[5, 20, 2] > g[1075, 20, 2] + 60  # the image
+
+
+@pytest.mark.browser
+def test_device_and_mail_frame_pngs(tmp_path, chromium):
+    """The phone frame at 1080p (u = 1.5): the body in its colour, the screen black with
+    rounded corners, the camera dot on the top bezel, an email strip at the screen's top;
+    the mail window with its subject bar and header block over a black content rect."""
+    import numpy as np
+
+    from annai.settings import resolve
+    from annai.stage import TOUCH_MAIL_HEADER, device_html, layout, mail_html
+
+    keep = Path(os.environ.get("ANNAI_FRAME_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+
+    def shot(name, page, geo):
+        job = RenderJob(html=page, file=None, viewport=(1280, 720), element=None,
+                        transparent=False, scale=geo.u)
+        png = render_all([job], tmp_path / "cache", chromium)[job]
+        (keep / f"frame-{name}.png").write_bytes(png.read_bytes())
+        return np.asarray(read_png(png))[..., :3].astype(int)
+
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone"}})
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844))
+    a = shot("phone", device_html(geo, look.frame), geo)
+    assert a.shape == (1080, 1920, 3)
+    x, y, w, h = geo.content
+    bx, by, bw, bh = geo.window
+    bezel = x - bx
+    assert a[y + 40:y + h - 40, x + 2:x + w - 2].max() <= 8  # the screen is black
+    assert abs(a[y + h // 2, bx + bezel // 2] - (0xE4, 0xE5, 0xEA)).max() <= 3  # the body
+    dot = a[by + bezel // 2, bx + bw // 2]
+    assert abs(dot - (0x9A, 0x9C, 0xA5)).max() <= 12  # the camera dot
+    assert a[by + bezel // 2, bx + bw // 2 + 40].min() > 200  # bezel beside the dot
+    assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the window's default background
+    assert a[by + bh + 8, bx + bw // 2].sum() < a[10, 10].sum() - 10  # the shadow
+
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844), header=TOUCH_MAIL_HEADER)
+    a = shot("phone-email", device_html(geo, look.frame, {
+        "subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>", "date": "Mon"}), geo)
+    x, y, w, h = geo.content
+    strip = a[y - geo.bar + 4:y - 2, x + 4:x + w - 4]
+    assert strip.mean() > 150, "no light strip"
+    assert (strip.max(axis=2) < 110).sum() > 60, "no text in the strip"
+    assert a[y + 20:y + h - 40, x + 2:x + w - 2].max() <= 8  # the screen under it is black
+
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "mail"}})
+    geo = layout(look, VIEWPORT, 1)
+    m = shot("mail", mail_html(geo, look.frame, {
+        "subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>", "to": "sam@x.io",
+        "date": "Mon 8:02 AM"}), geo)
+    x, y, w, h = geo.content
+    wx, wy, ww, wh = geo.window
+    assert m[y + 1:y + h - geo.radius, x + 1:x + w - 1].max() <= 8  # the content rect
+    head = m[wy:y, wx:wx + ww]
+    assert head.mean() > 180  # light theme
+    bar = round(40 * geo.u)
+    title = head[:bar].max(axis=2) < 110
+    assert title[:, ww // 2 - 150:ww // 2 + 150].sum() > 30, "no centred subject"
+    assert title[4:-4, 24:150].sum() == 0, "a traffic light or text at the left of the bar"
+    assert (head[bar:].max(axis=2) < 110).sum() > 200, "no header lines"
