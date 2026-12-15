@@ -9,7 +9,7 @@ output:
 style:
   frame:
     window: browser               # desktop scenes sit in a browser window; touch devices use their own frame
-    theme: dark                   # dark window and dark device bodies
+    theme: dark                   # dark browser window, device bodies and mail window
 devices:                          # tune the presets (only viewport, per device)
   tablet:
     viewport: 1180x820            # landscape; the default is 820x1180 portrait (phone default 390x844)
@@ -59,7 +59,7 @@ scenes:
     hold: 3s
 
   email_desktop:
-    still: emails/reminder.html   # an email: key makes any still an email scene
+    still: emails/reminder-body.html   # an email: key makes any still an email scene
     email:                        # header fields; each is optional and overrides an .eml's header
       from: "Taskboard <reminders@taskboard.example>"
       to: "Sam Rivera <sam@example.com>"

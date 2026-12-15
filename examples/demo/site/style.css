@@ -91,9 +91,11 @@ h1 { margin: 0 0 6px; font-size: 30px; letter-spacing: -.4px; }
 
 /* phone and tablet widths; the 1280 px desktop layout above is unchanged */
 @media (max-width: 700px) {
-  header { gap: 12px; padding: 0 16px; height: 60px; }
-  .logo { font-size: 19px; }
-  nav a { padding: 6px 10px; }
+  header { gap: 8px; padding: 0 12px; height: 60px; }
+  .logo { font-size: 17px; }
+  nav a { padding: 6px 8px; font-size: 14px; }
+  nav a, .btn { white-space: nowrap; }
+  header .btn { display: none; }
   main { padding: 20px 16px 40px; }
   h1 { font-size: 26px; }
   .board { grid-template-columns: 1fr; gap: 16px; }

@@ -14,6 +14,7 @@ site/                  the app: index.html (task list), tasks.html (board + Add 
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
 emails/reminder.html   still shown as its own scene
+emails/reminder-body.html  the reminder without its own header block, for the email scene that draws one
 emails/overdue.eml     an email still for the phone: an HTML body with the logo inline through cid:
 screens/text-alert.png a 1080x2340 text-message screenshot, shown as a phone still
 brand/logo.svg         logo shown on both cards (style: logo)
@@ -121,7 +122,7 @@ change `timing.click_pause` and the recorded scenes show `stale`.
 
 `devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), a phone
 text-message still (`screens/text-alert.png`), a landscape tablet scene, and two email
-scenes (`emails/overdue.eml` on a phone, `emails/reminder.html` on the desktop). The
+scenes (`emails/overdue.eml` on a phone, `emails/reminder-body.html` on the desktop). The
 site has a viewport meta tag and one `@media (max-width: 700px)` block, so the phone
 shows the stacked board.
 
