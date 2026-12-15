@@ -608,8 +608,8 @@ def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
 
 @pytest.mark.browser
 def test_device_and_mail_frame_pngs(tmp_path, chromium):
-    """The phone frame at 1080p (u = 1.5): the body in its colour, the screen black with
-    rounded corners, the camera dot on the top bezel, an email strip at the screen's top;
+    """The phone frame at 1080p (u = 1.5): the body in its colour, the screen in it too
+    (the page is pasted there), the camera dot on the top bezel, an email strip at the screen's top;
     the mail window with its subject bar and header block over a black content rect."""
     import numpy as np
 
@@ -633,7 +633,8 @@ def test_device_and_mail_frame_pngs(tmp_path, chromium):
     x, y, w, h = geo.content
     bx, by, bw, bh = geo.window
     bezel = x - bx
-    assert a[y + 40:y + h - 40, x + 2:x + w - 2].max() <= 8  # the screen is black
+    screen = a[y + 40:y + h - 40, x + 2:x + w - 2]
+    assert abs(screen - (0xE4, 0xE5, 0xEA)).max() <= 3  # the screen: body colour, no seam
     assert abs(a[y + h // 2, bx + bezel // 2] - (0xE4, 0xE5, 0xEA)).max() <= 3  # the body
     dot = a[by + bezel // 2, bx + bw // 2]
     assert abs(dot - (0x9A, 0x9C, 0xA5)).max() <= 12  # the camera dot
@@ -648,7 +649,8 @@ def test_device_and_mail_frame_pngs(tmp_path, chromium):
     strip = a[y - geo.bar + 4:y - 2, x + 4:x + w - 4]
     assert strip.mean() > 150, "no light strip"
     assert (strip.max(axis=2) < 110).sum() > 60, "no text in the strip"
-    assert a[y + 20:y + h - 40, x + 2:x + w - 2].max() <= 8  # the screen under it is black
+    under = a[y + 20:y + h - 40, x + 2:x + w - 2]
+    assert abs(under - (0xE4, 0xE5, 0xEA)).max() <= 3  # the screen under it: body colour
 
     look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "mail"}})
     geo = layout(look, VIEWPORT, 1)
@@ -665,3 +667,29 @@ def test_device_and_mail_frame_pngs(tmp_path, chromium):
     assert title[:, ww // 2 - 150:ww // 2 + 150].sum() > 30, "no centred subject"
     assert title[4:-4, 24:150].sum() == 0, "a traffic light or text at the left of the bar"
     assert (head[bar:].max(axis=2) < 110).sum() > 200, "no header lines"
+
+
+@pytest.mark.browser
+def test_device_frame_has_no_seam_under_an_odd_px_screen(tmp_path, chromium):
+    """A tablet at u = 2 whose screen starts at an odd canvas px (a half CSS px): Chromium
+    snaps the screen box a device row off the content rect, so the frame must not paint the
+    screen in a colour that shows there. The rows just outside the content are body, not
+    black."""
+    import numpy as np
+
+    from annai.settings import resolve
+    from annai.stage import device_html, layout
+
+    look = resolve({"output": {"size": "720p", "scale": 2}, "style.frame": {"window": "tablet"}})
+    geo = layout(look, (640, 360), 2, screen=(820, 1180))
+    x, y, w, h = geo.content
+    assert geo.u == 2 and y % 2 == 1  # the screen top is a half CSS px
+    job = RenderJob(html=device_html(geo, look.frame), file=None, viewport=(640, 360),
+                    element=None, transparent=False, scale=geo.u)
+    a = np.asarray(read_png(render_all([job], tmp_path / "cache", chromium)[job]))[..., :3]
+    a = a.astype(int)
+    body = (0xE4, 0xE5, 0xEA)
+    for row in (y - 1, y + h):  # just above and just under the screen
+        assert abs(a[row, x + w // 2] - body).max() <= 12, (row, a[row, x + w // 2])
+    for col in (x - 1, x + w):
+        assert abs(a[y + h // 2, col] - body).max() <= 12, (col, a[y + h // 2, col])

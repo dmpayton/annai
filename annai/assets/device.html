@@ -15,11 +15,13 @@
     border-radius: {{body_radius}}; box-shadow: {{shadow}};
     background: {{body_color}};
   }
+  /* The screen in the body's colour: the page is pasted over it. At a half CSS px
+     Chromium snaps this box a device row off the page's rect, and black would show there. */
   #screen {
     position: absolute; overflow: hidden;
     left: {{screen_x}}; top: {{screen_y}}; width: {{screen_w}}; height: {{screen_h}};
     border-radius: {{screen_radius}};
-    background: #000;
+    background: {{body_color}};
   }
   #camera {
     position: absolute;

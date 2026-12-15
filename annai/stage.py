@@ -270,9 +270,9 @@ def _sender(value: str, bold: bool) -> str:
 
 def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None = None) -> str:
     """The frame page of a device window: the background over the canvas, the body at
-    ``geo.window``, the screen (black, the page is pasted there) with the email header strip
-    (``geo.bar`` high) at its top when ``header`` is given, and the camera dot centred on the
-    top bezel. Rendered at device scale ``geo.u`` like ``frame_html``: every length is a canvas
+    ``geo.window``, the screen (in the body colour: the page is pasted there) with the email
+    header strip (``geo.bar`` high) at its top when ``header`` is given, and the camera dot
+    centred on the top bezel. Rendered at device scale ``geo.u`` like ``frame_html``: every length is a canvas
     px divided by ``u``. Loads nothing by URL."""
     from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
