@@ -31,6 +31,22 @@ def device_viewport(sc: Scenario, scene: str) -> tuple[int, int]:
     return sc.devices.get(device, DEFAULT_VIEWPORTS[device])
 
 
+def context_options(device: str, viewport: tuple[int, int], scale: int) -> dict:
+    """The ``browser.new_context`` options for filming on ``device`` at ``viewport`` (CSS px)
+    and ``output.scale``. Desktop gets exactly the options it always had; a touch device adds
+    mobile emulation, touch events and its user agent."""
+    width, height = viewport
+    options: dict = {
+        "viewport": {"width": width, "height": height},
+        "device_scale_factor": scale,
+        "record_video_size": {"width": width * scale, "height": height * scale},
+    }
+    if is_touch(device):
+        options.update(is_mobile=True, has_touch=True,
+                       user_agent=PHONE_UA if device == "phone" else TABLET_UA)
+    return options
+
+
 def is_email(scene: Scene) -> bool:
     """An email scene: an ``email:`` header, or an ``.eml`` still."""
     return scene.email is not None or (

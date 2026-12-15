@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
+from annai.devices import device_viewport, is_touch, scene_device
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
@@ -154,10 +155,13 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     Captions are drawn at build, so they are removed (scene caption, step captions and
     the ``caption`` verb's text); a caption step's ``hold`` still counts. Zoom is drawn at build
     too: a step's ``zoom:`` key and the ``zoom`` verb's value are removed (a ``zoom`` step
-    itself still counts, like a caption step). Style is not included."""
+    itself still counts, like a caption step). Style is not included. A touch-device scene
+    hashes its device viewport in place of the scenario's, and its device after the language;
+    a desktop scene hashes as it always has."""
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
+    device = scene_device(sc, scene)
     dump = s.model_dump(exclude=set(NEW_SCENE_FIELDS))
     dump["steps"] = [step.model_dump(exclude=set(NEW_STEP_FIELDS)) for step in s.steps]
     dump["caption"] = None
@@ -168,12 +172,14 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     parts = [
         _json(RECORD_FORMAT),
         _json(_portable(dump, sc.root)),
-        _json(list(sc.viewport)),
+        _json(list(device_viewport(sc, scene))),
         _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
     if sc.lang is not None:
         parts.append(_json(["lang", sc.lang]))
+    if is_touch(device):
+        parts.append(_json(["device", device]))
     runs = [step.arg for step in s.steps if step.verb == "run"]
     files: list[Path | None] = [s.setup, *runs, sc.site.auth_hook]
     _settings_inputs(sc, scene, "record", parts, files)

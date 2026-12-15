@@ -47,6 +47,9 @@ class Timeline(BaseModel):
     # [t, x, y, w, h]: the element each pointer action glides to, logged as the glide starts
     # (zoom targets). Empty in files written before it was logged.
     focus: list[tuple[float, float, float, float, float]] = []
+    # The device the clip was filmed on (annai/devices.py). Left out of the file for desktop,
+    # so desktop timeline files stay as they were.
+    device: str = "desktop"
 
 
 def timeline_tail(tl: Timeline) -> float:
@@ -59,7 +62,8 @@ def save_timeline(tl: Timeline, path: Path) -> None:
     tmp = path.with_name(f".{path.name}.part")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        tmp.write_text(tl.model_dump_json())
+        tmp.write_text(tl.model_dump_json(exclude={"device"}) if tl.device == "desktop"
+                       else tl.model_dump_json())
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -101,9 +105,10 @@ def _finite(*values: float) -> None:
 
 class TimelineLog:
     def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic,
-                 scale: int = 1):
+                 scale: int = 1, device: str = "desktop"):
         self._viewport = viewport
         self._scale = scale
+        self._device = device
         self._clock = clock
         self._t0 = 0.0
         self._start: float | None = None
@@ -224,4 +229,5 @@ class TimelineLog:
             tail=self._tail,
             scale=self._scale,
             focus=[tuple(r(v) for v in f) for f in self._focus],
+            device=self._device,
         )

@@ -866,3 +866,62 @@ def test_spanish_locator_edit_stales_spanish_only(tmp_path):
     en_after, es_after = (load_scenario(path, lang=t) for t in ("en-us", "es-us"))
     assert status(en_after) == {"overview": "ok"}
     assert status(es_after) == {"overview": "stale"}
+
+
+# --- devices: the record fingerprint of touch scenes ---------------------------------------
+
+REC = {"steps": [{"go": "/a"}, {"click": "#b"}]}
+_loads = iter(range(10_000))
+
+
+def load(tmp_path, data):
+    """Load ``data`` (base_url added) from a fresh folder under ``tmp_path``."""
+    root = tmp_path / f"d{next(_loads)}"
+    root.mkdir()
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", **data}))
+    return load_scenario(path)
+
+
+def test_device_switch_restales_only_that_scene(tmp_path):
+    before = load(tmp_path, {"scenes": {"a": REC, "b": REC}})
+    after = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+    assert record_fingerprint(after, "b") != record_fingerprint(before, "b")
+
+
+def test_phone_and_tablet_scenes_hash_apart(tmp_path):
+    phone = load(tmp_path, {"device": "phone", "scenes": {"a": REC}})
+    tablet = load(tmp_path, {"device": "tablet", "scenes": {"a": REC}})
+    assert record_fingerprint(phone, "a") != record_fingerprint(tablet, "a")
+
+
+def test_explicit_desktop_and_an_unused_devices_block_change_nothing(tmp_path):
+    plain = load(tmp_path, {"scenes": {"a": REC}})
+    other = load(tmp_path, {"device": "desktop", "devices": {"phone": {"viewport": "400x860"}},
+                            "scenes": {"a": {**REC, "device": "desktop"}}})
+    assert record_fingerprint(other, "a") == record_fingerprint(plain, "a")
+
+
+def test_phone_tuning_restales_phone_scenes_only(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}, "t": {**REC, "device": "tablet"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "400x860"}}, "scenes": scenes})
+    assert record_fingerprint(after, "p") != record_fingerprint(before, "p")
+    assert record_fingerprint(after, "t") == record_fingerprint(before, "t")
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+
+
+def test_default_phone_viewport_written_out_changes_nothing(tmp_path):
+    scenes = {"p": {**REC, "device": "phone"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "390x844"}}, "scenes": scenes})
+    assert record_fingerprint(after, "p") == record_fingerprint(before, "p")
+
+
+def test_desktop_viewport_does_not_restale_a_phone_scene(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}}
+    small = load(tmp_path, {"viewport": "1280x720", "scenes": scenes})
+    large = load(tmp_path, {"viewport": "1920x1080", "scenes": scenes})
+    assert record_fingerprint(large, "p") == record_fingerprint(small, "p")
+    assert record_fingerprint(large, "a") != record_fingerprint(small, "a")

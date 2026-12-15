@@ -293,3 +293,39 @@ def test_focus_shifts_and_scales():
     doubled = scaled(tl.model_copy(update={"scale": 2}))
     assert doubled.focus == [(2.0, 20.0, 40.0, 400.0, 80.0)]
     assert scaled(tl).focus == tl.focus
+
+
+# --- devices: the device a clip was filmed on ---------------------------------------------
+
+def make_tl(**over):
+    return Timeline(**{"viewport": (390, 844), "start": 0.0, "end": 1.0, "steps": [],
+                       "captions": [], "cursor": [], "clicks": [], "highlights": [], **over})
+
+
+def test_device_saved_only_when_not_desktop(tmp_path):
+    desk, phone = make_tl(), make_tl().model_copy(update={"device": "phone"})
+    save_timeline(desk, tmp_path / "d.json")
+    save_timeline(phone, tmp_path / "p.json")
+    assert "device" not in json.loads((tmp_path / "d.json").read_text())
+    assert json.loads((tmp_path / "p.json").read_text())["device"] == "phone"
+    assert load_timeline(tmp_path / "p.json").device == "phone"
+    assert load_timeline(tmp_path / "d.json").device == "desktop"
+
+
+def test_desktop_timeline_file_is_byte_identical_to_the_old_dump(tmp_path):
+    tl = make_tl(cursor=[(0.1, 2.0, 3.0)], tail=0.9, scale=2)
+    save_timeline(tl, tmp_path / "d.json")
+    old = tl.model_dump_json(exclude={"device"})
+    assert (tmp_path / "d.json").read_text() == old and '"device"' not in old
+
+
+def test_timeline_log_device():
+    assert TimelineLog((1280, 720)).result().device == "desktop"
+    log = TimelineLog((390, 844), scale=2, device="tablet")
+    tl = log.result()
+    assert (tl.device, tl.viewport, tl.scale) == ("tablet", (390, 844), 2)
+
+
+def test_shift_keeps_the_device():
+    tl = make_tl(device="phone", start=1.0)
+    assert shift_timeline(tl, 0.5).device == "phone"
