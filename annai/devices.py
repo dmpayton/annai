@@ -52,6 +52,8 @@ def top_strips(sc: Scenario, scene: str) -> tuple[tuple[str, int], ...]:
     status = ("status", STATUS_BAR[device])
     if is_email(s):
         return (status, ("mail", TOUCH_MAIL_HEADER))
+    if s.sms is not None:
+        return (status,)
     if s.still is not None:
         return (status,) if s.still.suffix.lower() in MARKUP_STILLS else ()
     from annai.settings import effective_settings  # settings imports this module

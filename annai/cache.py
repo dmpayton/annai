@@ -40,7 +40,7 @@ _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
 # settings.fingerprint_inputs, and only when they differ from the defaults.
-NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice", "device", "email")
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice", "device", "email", "sms")
 NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
 NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
 # The Style keys the card dump has always hashed; new flat style keys are settings inputs.
@@ -243,6 +243,8 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
             if email:  # the scene's header keys (an .eml's own are in its bytes, below)
                 parts.append(_json(["email", s.email or {}]))
+            if s.sms is not None:
+                parts.append(_json(["sms", s.sms.model_dump()]))
             files = [s.still]
     if style.caption_template is not None:  # a template changes every caption's PNG
         files.append(style.caption_template)

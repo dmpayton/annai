@@ -36,10 +36,13 @@ SITE_HINT = ("key 'site': site files are gone: move sites/{name}.yaml into a bas
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
 SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style", "voice", "device",
-              "email")
+              "email", "sms")
 DEVICES = ("desktop", "phone", "tablet")
 EMAIL_KEYS = ("from", "to", "subject", "date")
 EMAIL_STILLS = (".html", ".htm", ".eml")
+SMS_KEYS = ("look", "name", "time", "accent", "placeholder", "messages")
+SMS_LOOKS = ("android", "ios")
+SMS_ACCENT = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html",
              "voice")
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
@@ -246,6 +249,19 @@ def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
     return value
 
 
+class Sms(BaseModel):
+    """A scene's ``sms:`` screen: a phone messaging conversation drawn from YAML alone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    look: Literal["android", "ios"] = "android"
+    name: str
+    time: str | None = None
+    accent: str | None = None  # as written, stripped
+    placeholder: str | None = None
+    messages: list[tuple[Literal["them", "me"], str]]
+
+
 class Scene(BaseModel):
     start: str | None = None
     setup: Path | None = None
@@ -259,6 +275,7 @@ class Scene(BaseModel):
     voice: Path | Literal["captions", False] | None = None
     device: str | None = None  # as written; None: the scenario's device decides
     email: dict[str, str] | None = None  # the header keys that were set (EMAIL_KEYS)
+    sms: Sms | None = None
 
 
 class Card(BaseModel):
@@ -681,15 +698,79 @@ def _parse_email(name: str, raw: Any, still: Path | None) -> dict[str, str] | No
     return out
 
 
+def _sms_text(value: Any) -> str | None:
+    """A YAML text value (numbers and dates become their text) as a string; None otherwise."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, datetime.date)):
+        return None
+    return str(value)
+
+
+def _parse_sms(name: str, raw: Any) -> Sms | None:
+    """A scene's ``sms:`` mapping. Null keys are dropped, so ``time: null`` is no separator."""
+    if raw is None:
+        return None
+    which = f"scene {name!r}"
+    if not isinstance(raw, dict):
+        raise ScenarioError(f"{which}: key 'sms': must be a mapping")
+    _reject_unknown(raw, SMS_KEYS, which, "sms.")
+    raw = {k: v for k, v in raw.items() if v is not None}
+    texts: dict[str, str] = {}
+    for key in ("name", "time", "placeholder"):
+        if key not in raw:
+            if key == "name":
+                raise ScenarioError(f"{which}: key 'sms.name' is required")
+            continue
+        text = _sms_text(raw[key])
+        if text is None:
+            raise ScenarioError(f"{which}: key 'sms.{key}': must be a string")
+        if key == "name" and not text.strip():
+            raise ScenarioError(f"{which}: key 'sms.name': must not be empty")
+        texts[key] = text
+    look = raw.get("look", "android")
+    if look not in SMS_LOOKS:
+        raise ScenarioError(f"{which}: key 'sms.look': must be android or ios, got {look!r}")
+    accent = raw.get("accent")
+    if accent is not None:
+        accent = str(accent).strip()
+        if not SMS_ACCENT.match(accent):
+            raise ScenarioError(
+                f"{which}: key 'sms.accent': must be a hex colour (#rgb or #rrggbb), "
+                f"got {accent!r}")
+    items = raw.get("messages")
+    if items is None or items == []:
+        raise ScenarioError(f"{which}: key 'sms.messages': needs at least one message")
+    if not isinstance(items, list):
+        raise ScenarioError(f"{which}: key 'sms.messages': must be a list of messages")
+    messages = []
+    for index, item in enumerate(items, start=1):
+        shape = f"{which}: sms message {index}: must be one key, them or me, with a text"
+        if not isinstance(item, dict) or len(item) != 1:
+            raise ScenarioError(shape)
+        (who, value), = item.items()
+        text = _sms_text(value) if who in ("them", "me") else None
+        if text is None:
+            raise ScenarioError(shape)
+        if not text.strip():
+            raise ScenarioError(f"{which}: sms message {index}: the text is empty")
+        messages.append((who, text))
+    return Sms(look=look, accent=accent, messages=messages, **texts)
+
+
 def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     if not isinstance(raw, dict):
         raise ScenarioError(f"scene {name!r}: must be a mapping")
     unknown = set(raw) - set(SCENE_KEYS)
     if unknown:
         raise ScenarioError(f"scene {name!r}: unknown key {sorted(unknown)[0]!r}")
+    is_sms = raw.get("sms") is not None
+    if is_sms:
+        for key in ("still", "steps", "start", "setup", "email"):
+            if raw.get(key) is not None:
+                raise ScenarioError(
+                    f"scene {name!r}: 'sms' cannot be combined with {key!r}")
     if raw.get("still") and raw.get("steps"):
         raise ScenarioError(f"scene {name!r}: cannot have both 'still' and 'steps'")
-    if not raw.get("still") and not raw.get("steps"):
+    if not raw.get("still") and not raw.get("steps") and not is_sms:
         raise ScenarioError(f"scene {name!r}: needs either 'still' or 'steps'")
     if raw.get("steps") is not None and not isinstance(raw["steps"], list):
         raise ScenarioError(f"scene {name!r}: 'steps' must be a list")
@@ -707,6 +788,10 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     if raw.get("still") and hold is not None and hold <= 0:
         raise ScenarioError(
             f"scene {name!r}: key 'hold': must be greater than 0 on a still, got {raw['hold']!r}")
+    if is_sms and hold is not None and hold <= 0:
+        raise ScenarioError(
+            f"scene {name!r}: key 'hold': must be greater than 0 on an SMS scene, "
+            f"got {raw['hold']!r}")
     still = None
     if raw.get("still"):
         try:
@@ -720,6 +805,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     except ScenarioError as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
     email = _parse_email(name, raw.get("email"), still)
+    sms = _parse_sms(name, raw.get("sms"))
     steps = []
     for index, raw_step in enumerate(raw.get("steps") or [], start=1):
         try:
@@ -738,6 +824,7 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
             voice=voice,
             device=device,
             email=email,
+            sms=sms,
         )
     except (ValueError, ValidationError) as exc:
         raise ScenarioError(f"scene {name!r}: {exc}") from None
@@ -868,8 +955,16 @@ def _build(path: Path, inherited: dict, data: dict, languages: list[str],
         )
     except ValidationError as exc:
         raise ScenarioError(f"{where}: {_fmt_validation(exc)}") from None
+    _check_sms_devices(sc)
     _check_settings(sc, fetch_voices)
     return sc
+
+
+def _check_sms_devices(sc: Scenario) -> None:
+    """An SMS scene needs a touch device, from the scene, the scenario or a base."""
+    for name, scene in sc.scenes.items():
+        if scene.sms is not None and (scene.device or sc.device or "desktop") == "desktop":
+            raise ScenarioError(f"scene {name!r}: key 'sms': needs device: phone or tablet")
 
 
 def _blur(inherited: dict, data: dict, languages: list[str],
