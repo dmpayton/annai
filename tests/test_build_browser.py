@@ -555,3 +555,192 @@ def test_mixed_devices_build_end_to_end(tmp_path, base_url, monkeypatch):
         assert near(px, (0, 200, 0))  # to the screen's edges (its corners are rounded)
     # one device frame per geometry (phone, tablet, the image's phone); desktop draws none
     assert len(list(render_dir(sc).glob("*.png"))) >= 3
+
+
+# --- email scenes: offline renders and the mail and device frames (Task 7) -----------------
+
+class _Counting(SimpleHTTPRequestHandler):
+    """Counts every request (and the server every connection): an offline render makes none."""
+
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class _CountingServer(ThreadingHTTPServer):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.hits, self.connections = [], 0
+
+    def get_request(self):
+        request = super().get_request()
+        self.connections += 1
+        return request
+
+
+@pytest.fixture
+def server():
+    srv = _CountingServer(("127.0.0.1", 0), _Counting)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    yield srv
+    srv.shutdown()
+
+
+def executable_for_tests():
+    return os.environ.get("ANNAI_CHROMIUM") or None
+
+
+def pixel(png, x, y):
+    with Image.open(png) as img:
+        return img.convert("RGB").getpixel((x, y))
+
+
+def _offline(tmp_path, html=None, file=None, viewport=(320, 240), blur=()):
+    from annai.render import RenderJob, render_all
+    job = RenderJob(html=html, file=file, viewport=viewport, element=None, transparent=False,
+                    blur=blur, offline=True)
+    return render_all([job], tmp_path / "cache", executable_for_tests())[job]
+
+
+def test_offline_render_runs_nothing_and_fetches_nothing(tmp_path, server):
+    url = server.url
+    html = ("<body style='margin:0;background:#00c800'>"
+            "<script>document.body.style.background='red'</script>"
+            f"<img src='{url}/x.png'><link rel=stylesheet href='{url}/s.css'>"
+            f"<link rel=preconnect href='{url}'><link rel=dns-prefetch href='{url}'>"
+            f"<link rel=prefetch href='{url}/p'><iframe src='{url}/frame'></iframe>"
+            f"<div style=\"background:url('{url}/bg.png')\">x</div>"
+            "<img src=x onerror=\"document.body.style.background='red'\">"
+            f"<meta http-equiv=refresh content='0;url={url}/away'></body>")
+    png = _offline(tmp_path, html=html)
+    import time
+    time.sleep(0.3)  # a late request or connection would show by now
+    assert pixel(png, 160, 120) == pytest.approx((0, 200, 0), abs=12)
+    assert server.hits == [] and server.connections == 0
+
+
+def test_offline_html_still_reads_files_in_its_own_folder_only(tmp_path):
+    mail, secret = tmp_path / "mail", tmp_path / "secret"
+    mail.mkdir()
+    secret.mkdir()
+    Image.new("RGB", (8, 8), (0, 200, 0)).save(mail / "ok.png")
+    Image.new("RGB", (8, 8), (220, 0, 0)).save(secret / "red.png")
+    (mail / "link.png").symlink_to(secret / "red.png")  # in the folder, but names a file outside
+    box = "display:block;width:100px;height:100px;margin:0;border:0"
+    page = mail / "m.html"
+    page.write_text(
+        f"<body style='margin:0;background:#fff;display:flex'>"
+        f"<img style='{box}' src='ok.png'><img style='{box}' src='../secret/red.png'>"
+        f"<img style='{box}' src='{(secret / 'red.png').as_uri()}'>"
+        f"<img style='{box}' src='link.png'></body>")
+    png = _offline(tmp_path, file=page, viewport=(400, 100))
+    assert pixel(png, 50, 50) == pytest.approx((0, 200, 0), abs=12)
+    for x in (150, 250, 350):  # broken images: never the red file
+        r, g, b = pixel(png, x, 50)
+        assert not (r > 150 and g < 60 and b < 60), (x, (r, g, b))
+
+
+def test_offline_eml_body_reads_no_file(tmp_path):
+    Image.new("RGB", (8, 8), (220, 0, 0)).save(tmp_path / "red.png")
+    box = "display:block;width:100px;height:100px"
+    png = _offline(tmp_path, viewport=(200, 100), html=(
+        f"<body style='margin:0;background:#fff;display:flex'>"
+        f"<img style='{box}' src='{(tmp_path / 'red.png').as_uri()}'>"
+        f"<img style='{box}' src='red.png'></body>"))
+    for x in (50, 150):
+        r, g, b = pixel(png, x, 50)
+        assert not (r > 150 and g < 60 and b < 60), (x, (r, g, b))
+
+
+def test_offline_render_still_blurs(tmp_path):
+    html = ("<body style='margin:0;background:#fff'><div class='s' style='font:700 40px monospace;"
+            "padding:20px'>SECRET 12345</div></body>")
+    plain, blurred = (_offline(tmp_path / n, html=html, blur=b, viewport=(400, 100))
+                      for n, b in (("a", ()), ("b", (".s",))))
+
+    def variance(path):
+        with Image.open(path) as img:
+            return np.asarray(img.convert("L"), dtype=float).var()
+
+    assert variance(blurred) < variance(plain) * 0.6
+    # an .html still: the blur is served with the page (no script runs to add it); a selector
+    # cannot close the style element and inject markup
+    page = tmp_path / "p.html"
+    page.write_text(html)
+    plain, blurred = (_offline(tmp_path / n, file=page, blur=b, viewport=(400, 100))
+                      for n, b in (("c", ()), ("d", (".s", "</style><p>x"))))
+    assert variance(blurred) < variance(plain) * 0.6
+
+
+def test_email_scenes_build_on_desktop_and_phone(tmp_path):
+    """One video of a desktop email (an HTML still in the mail window), a phone email (the
+    same still under the header strip) and a phone .eml with a cid: image: the body shows
+    green in each, the mail window's title bar is the light theme's colour, and above the
+    phone's body is the header strip."""
+    from annai.builder import scene_geometry
+    from annai.settings import effective_settings
+    from annai.stage import layout
+
+    (tmp_path / "mail.html").write_text("<body style='margin:0;background:#00c800'></body>")
+    import base64
+    from io import BytesIO
+    buf = BytesIO()
+    Image.new("RGB", (400, 800), (0, 200, 0)).save(buf, "PNG")
+    logo = base64.b64encode(buf.getvalue()).decode()
+    (tmp_path / "m.eml").write_bytes((
+        'From: Taskboard <n@t.app>\r\nSubject: Overdue\r\nDate: Mon 8:02 AM\r\n'
+        'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="b"\r\n\r\n'
+        '--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n'
+        '<body style="margin:0;background:#fff"><img src="cid:logo" '
+        'style="display:block;width:100vw;height:100vh"></body>\r\n'
+        '--b\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\n'
+        f'Content-Transfer-Encoding: base64\r\n\r\n{logo}\r\n--b--\r\n').encode())
+    header = {"from": "Taskboard <noreply@taskboard.app>", "subject": "3 tasks are overdue",
+              "date": "Mon 8:02 AM"}
+    path = tmp_path / "e.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360", "output": {"size": "720p"},
+        "scenes": {
+            "desk": {"still": "mail.html", "hold": "1s", "email": header},
+            "phone": {"still": "mail.html", "hold": "1s", "device": "phone", "email": header},
+            "eml": {"still": "m.eml", "hold": "1s", "device": "phone"},
+        }}, sort_keys=False))
+    sc = load_scenario(path)
+    out = build(sc)
+    size = (1280, 720)
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    geos = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in sc.scenes}
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+    frames = {}
+    for i, name in enumerate(("desk", "phone", "eml")):
+        frames[name] = decode_at(out, i + 0.5, size)
+        Image.fromarray(frames[name]).save(keep / f"email-{name}.png")
+
+    def near(px, rgb, tol=12):
+        return abs(px.astype(int) - rgb).max() <= tol
+
+    green = (0, 200, 0)
+    # desktop: the mail window's title bar (light theme) above the header, the body green
+    d = geos["desk"]
+    assert d.device is None and d.window is not None and d.bar > 0
+    wx, wy, ww, wh = d.window
+    x, y, w, h = d.content
+    f = frames["desk"]
+    assert near(f[wy + 6, wx + ww // 4], (0xE9, 0xE9, 0xEE))  # the title bar, left of the subject
+    assert near(f[y + h // 2, x + w // 2], green)
+    assert not near(f[y - d.bar // 3, x + w // 2], green)  # the header block is not the body
+    # phone: the strip above the body is not green, the body is
+    for name in ("phone", "eml"):
+        g = geos[name]
+        x, y, w, h = g.content
+        f = frames[name]
+        assert g.device == "phone" and g.bar > 0
+        assert near(f[y + h // 2, x + w // 2], green), name
+        assert not near(f[y - g.bar // 2, x + w // 2], green), name

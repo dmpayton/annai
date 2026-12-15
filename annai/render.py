@@ -9,6 +9,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -28,6 +30,7 @@ CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
 BLUR_PX = 9
 ELEMENT_TIMEOUT_MS = 5000
+OFFLINE_TIMEOUT_MS = 15000  # an offline render's waits (load, screenshot)
 DEFAULT_TEXT_COLOR = "#fff"
 # The built-in card's sheen over a flat accent, and the scrim that keeps text readable on an image.
 _SHEEN = "linear-gradient(160deg, rgba(255,255,255,.12), rgba(0,0,0,.28))"
@@ -237,6 +240,9 @@ class RenderJob:
     transparent: bool
     blur: tuple[str, ...] = ()
     scale: float = 1.0
+    # Untrusted HTML (an email body): rendered with JavaScript off and nothing fetched but
+    # ``data:`` URIs and, for a file job, files in the file's own folder (``render_all``).
+    offline: bool = False
 
     def __post_init__(self):
         if (self.html is None) == (self.file is None):
@@ -267,10 +273,16 @@ class RenderJob:
             part(sel.encode())
         if self.scale != 1:  # hashed only when not 1: keys made before scale existed stay put
             part(f"scale:{float(self.scale)!r}".encode())
+        if self.offline:  # hashed only when set: every other key stays put
+            part(b"offline")
         for name in RENDER_ASSETS:
             part(name.encode())
             part((ASSETS / name).read_bytes())
         return h.hexdigest()
+
+
+def _blur_css(blur: tuple[str, ...]) -> str:
+    return "".join(f"{sel}{{filter:blur({BLUR_PX}px) !important}}\n" for sel in blur if sel.strip())
 
 
 def _shoot(page, job: RenderJob, target: Path) -> None:
@@ -279,11 +291,14 @@ def _shoot(page, job: RenderJob, target: Path) -> None:
     else:
         page.goto(job.file.as_uri())  # type: ignore[union-attr]
     if job.blur:
-        css = "".join(f"{sel}{{filter:blur({BLUR_PX}px) !important}}\n" for sel in job.blur if sel.strip())
         try:
-            page.add_style_tag(content=css)
+            page.add_style_tag(content=_blur_css(job.blur))
         except Exception as exc:
             raise RenderError(f"bad blur selector in {list(job.blur)!r}: {exc}") from exc
+    _capture(page, job, target)
+
+
+def _capture(page, job: RenderJob, target: Path) -> None:
     part = target.with_name(target.name + ".part")
     try:
         if job.element:
@@ -299,8 +314,87 @@ def _shoot(page, job: RenderJob, target: Path) -> None:
         part.unlink(missing_ok=True)
 
 
+# An offline context's proxy: nothing listens there, so a connection the route never sees
+# (``<link rel=preconnect>``, a DNS prefetch) goes nowhere either. Loopback included.
+_DEAD_PROXY = {"server": "http://127.0.0.1:9", "bypass": "<-loopback>"}
+
+
+def _file_path(url: str) -> Path | None:
+    """The resolved path a local ``file:`` URL names, else None."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost"):
+        return None
+    try:
+        return Path(url2pathname(parts.path)).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _offline_route(document: Path | None, style: str):
+    """The route handler of an offline render. ``document`` (a file job's page) is served
+    with ``style`` appended; ``data:`` URLs and ``file:`` URLs in the document's folder load;
+    any other navigation gets an empty 204 (the browser stays on the page); every other
+    request is aborted. Every request is answered, so nothing waits on the handler."""
+    folder = document.parent if document is not None else None
+
+    def handle(route) -> None:
+        try:
+            request = route.request
+            url = request.url
+            path = _file_path(url)
+            if (document is not None and path == document and request.is_navigation_request()
+                    and request.frame.parent_frame is None):
+                route.fulfill(status=200, content_type="text/html",
+                              body=document.read_bytes() + style.encode())
+            elif url[:5].lower() == "data:" or (
+                    folder is not None and path is not None and path.is_relative_to(folder)):
+                route.continue_()
+            elif request.is_navigation_request():
+                route.fulfill(status=204, body="")
+            else:
+                route.abort()
+        except Exception:  # never leave a request hanging: refuse it
+            try:
+                route.abort()
+            except Exception:
+                pass
+    return handle
+
+
+def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
+    """Render an offline job in a context of its own: JavaScript off, every request through
+    ``_offline_route``, a fresh page (``set_content`` keeps the page's URL, so a page used
+    before would lend its folder to the body's relative URLs).
+
+    No script runs in the page, Playwright's included (with JavaScript off a main-world
+    evaluation never returns, so ``add_style_tag`` would block): the blur CSS is appended to
+    the document itself, and every wait has a deadline (``OFFLINE_TIMEOUT_MS``)."""
+    w, h = job.viewport
+    extra = {"device_scale_factor": job.scale} if job.scale != 1 else {}
+    context = browser.new_context(viewport={"width": w, "height": h}, java_script_enabled=False,
+                                  bypass_csp=True, proxy=_DEAD_PROXY, **extra)
+    try:
+        context.set_default_timeout(OFFLINE_TIMEOUT_MS)
+        css = _blur_css(job.blur).replace("<", "\\3c ")  # cannot close the style element
+        style = f"<style>{css}</style>" if css else ""
+        document = job.file.resolve() if job.file is not None else None
+        context.route("**/*", _offline_route(document, style))
+        page = context.new_page()
+        try:
+            if job.html is not None:
+                page.set_content(job.html + style)
+            else:
+                page.goto(job.file.as_uri())  # type: ignore[union-attr]
+        except PlaywrightTimeoutError as exc:
+            raise RenderError(f"offline render timed out: {exc}") from exc
+        _capture(page, job, target)
+    finally:
+        context.close()
+
+
 def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -> dict[RenderJob, Path]:
-    """Render each job to ``cache/<key>.png``; Chromium starts only if a PNG is missing."""
+    """Render each job to ``cache/<key>.png``; Chromium starts only if a PNG is missing.
+    Offline jobs render in their own context each (``_shoot_offline``)."""
     paths = {job: cache / f"{job.key}.png" for job in jobs}
     todo = [job for job, path in paths.items() if not path.exists()]
     if not todo:
@@ -312,6 +406,9 @@ def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -
             try:
                 pages: dict[tuple[tuple[int, int], float], object] = {}
                 for job in todo:
+                    if job.offline:
+                        _shoot_offline(browser, job, paths[job])
+                        continue
                     page = pages.get((job.viewport, job.scale))
                     if page is None:
                         w, h = job.viewport

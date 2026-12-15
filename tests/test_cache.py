@@ -1007,3 +1007,51 @@ def test_frame_asset_constants():
     assert (cache.DEVICE_ASSET, cache.MAIL_ASSET, cache.FRAME_ASSET) == (
         "device.html", "mail.html", "frame.html")
     assert cache.COMPOSE_ASSETS == ("caption.html", "card.html")
+
+
+# --- email scenes: the compose fingerprint (Task 7) ----------------------------------------
+
+def _mail_scenario(root, scenes, **extra):
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "scenes": scenes, **extra}))
+    return load_scenario(path)
+
+
+def test_email_header_change_rebuilds_only_that_scene(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    scenes = {"a": REC, "m": {"still": "m.html", "email": {"subject": "A"}},
+              "n": {"still": "m.html", "email": {"subject": "A"}}}
+    before = _mail_scenario(tmp_path, scenes)
+    after = _mail_scenario(tmp_path, {**scenes, "m": {"still": "m.html",
+                                                      "email": {"subject": "B"}}})
+    changed = {n: compose_fingerprint(after, n) != compose_fingerprint(before, n)
+               for n in ("a", "m", "n")}
+    assert changed == {"a": False, "m": True, "n": False}
+    added = _mail_scenario(tmp_path, {**scenes, "m": {"still": "m.html",
+                                                      "email": {"subject": "A", "to": "t"}}})
+    assert compose_fingerprint(added, "m") != compose_fingerprint(before, "m")
+
+
+def test_eml_bytes_change_rebuilds_that_scene(tmp_path):
+    (tmp_path / "m.eml").write_text("Subject: A\n\nhello\n")
+    scenes = {"a": REC, "m": {"still": "m.eml"}}
+    before = _mail_scenario(tmp_path, scenes)
+    fps = {n: compose_fingerprint(before, n) for n in ("a", "m")}
+    (tmp_path / "m.eml").write_text("Subject: B\n\nhello\n")
+    after = _mail_scenario(tmp_path, scenes)
+    assert compose_fingerprint(after, "a") == fps["a"]
+    assert compose_fingerprint(after, "m") != fps["m"]
+
+
+def test_eml_still_hashes_blur_like_an_html_still(tmp_path):
+    (tmp_path / "m.eml").write_text("Subject: A\n\nhello\n")
+    plain = _mail_scenario(tmp_path, {"m": {"still": "m.eml"}})
+    blurred = _mail_scenario(tmp_path, {"m": {"still": "m.eml"}}, blur=[".k"])
+    assert compose_fingerprint(blurred, "m") != compose_fingerprint(plain, "m")
+
+
+def test_email_key_on_a_still_is_in_the_fingerprint_without_an_eml(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    still = _mail_scenario(tmp_path, {"m": {"still": "m.html"}})
+    mail = _mail_scenario(tmp_path, {"m": {"still": "m.html", "email": {}}})
+    assert compose_fingerprint(mail, "m") != compose_fingerprint(still, "m")

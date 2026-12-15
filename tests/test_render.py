@@ -337,6 +337,13 @@ def test_key_unchanged_at_scale_one_and_different_at_two():
     assert job().scale == 1.0
 
 
+def test_offline_flag_leaves_existing_keys_alone():
+    plain = RenderJob(html="<p>x</p>", file=None, viewport=(64, 48), element=None, transparent=False)
+    assert plain.offline is False
+    assert RenderJob(**{**vars(plain), "offline": False}).key == plain.key
+    assert RenderJob(**{**vars(plain), "offline": True}).key != plain.key
+
+
 def test_key_changes_with_blur_radius(monkeypatch):
     before = job(blur=(".s",)).key
     monkeypatch.setattr(render, "BLUR_PX", render.BLUR_PX + 3)

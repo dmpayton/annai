@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
-from annai.devices import device_viewport, is_touch, scene_device
+from annai.devices import device_viewport, is_email, is_touch, scene_device
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
@@ -207,8 +207,9 @@ def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | Non
 def compose_fingerprint(sc: Scenario, scene: str) -> str:
     """sha256 over everything the build draws for a scene: caption texts, caption font and
     accent, the viewport, a card's body, style and files, a still's file, hold and caption
-    (and blur, for HTML/SVG stills), and the built-in page templates (the frame's: ``frame.html``,
-    or ``device.html`` / ``mail.html`` for touch-device and email scenes). A touch-device scene
+    (and blur, for HTML/SVG/.eml stills; an email scene's ``email:`` keys), and the built-in
+    page templates (the frame's: ``frame.html``, or ``device.html`` / ``mail.html`` for
+    touch-device and email scenes). A touch-device scene
     adds its device and device viewport. A change here means rebuild; it never needs a
     re-record."""
     from annai.render import safe_accent, safe_font  # annai.render imports this module
@@ -234,9 +235,13 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             if zooms:  # only scenes that zoom: the others hash as before
                 parts.append(_json(["zoom", zooms]))
         else:
+            email = is_email(s)
+            # A page Chromium renders (an .eml body too): the blur selectors apply to it.
             vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
-            blur = [list(sc.site.blur), list(sc.blur)] if vector else None
+            blur = [list(sc.site.blur), list(sc.blur)] if vector or email else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
+            if email:  # the scene's header keys (an .eml's own are in its bytes, below)
+                parts.append(_json(["email", s.email or {}]))
             files = [s.still]
     if style.caption_template is not None:  # a template changes every caption's PNG
         files.append(style.caption_template)

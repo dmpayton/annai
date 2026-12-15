@@ -1828,3 +1828,96 @@ def test_touch_geometry_upscale_warned_once(tmp_path, fakes, device_frames):
                        "set output.scale: 2") == 1
     assert texts.count("output 1080x1920 upscales the 640x360 recording; "
                        "set output.scale: 2") == 1  # the video's own, as before
+
+
+# --- email scenes (Task 7) -----------------------------------------------------------------
+
+from annai.stage import TOUCH_MAIL_HEADER, mail_html  # noqa: E402
+
+_EML = (b"From: Taskboard <n@t.app>\r\nSubject: Overdue\r\nDate: Mon 8:02 AM\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n<p style='color:red'>Body</p>\r\n")
+
+
+def test_desktop_email_still_renders_offline_in_a_mail_window(tmp_path, fakes, stills,
+                                                              device_frames):
+    sc = load(tmp_path, {"viewport": "640x360", "output": {"scale": 2}, "blur": [".k"],
+                         "scenes": {"m": {"still": "m.html", "hold": "1s", "email": {
+                             "from": "A <a@x.org>", "subject": "Hi <b>", "date": "Mon"}}}})
+    build(sc)
+    (body,) = [j for j in fakes["jobs"] if j.offline]
+    assert body == RenderJob(html=None, file=sc.scenes["m"].still, viewport=(640, 360),
+                             element=None, transparent=False, blur=(".k",), scale=2,
+                             offline=True)
+    look = effective_settings(sc, "m")
+    assert look.frame.window == "mail"
+    geo = layout(look, sc.viewport, 2)
+    assert scene_geometry(sc, "m", look, layout(effective_settings(sc), sc.viewport, 2)) == geo
+    page = mail_html(geo, look.frame, {"from": "A <a@x.org>", "subject": "Hi <b>",
+                                       "date": "Mon"})
+    assert [j.html for j in fakes["jobs"] if j.html == page] == [page]
+    assert "Hi &lt;b&gt;" in page
+    (image, _, _, frame) = stills["image"][0]
+    assert frame == geo.page == (1280, 720) and stills["fit"] == []
+
+
+def test_touch_eml_still_renders_its_body_under_the_header_strip(tmp_path, fakes, stills,
+                                                                 device_frames):
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "scenes": {"m": {"still": "m.eml", "device": "phone",
+                                          "email": {"subject": "Mine"}}}})
+    sc.scenes["m"].still.write_bytes(_EML)
+    build(sc)
+    (body,) = [j for j in fakes["jobs"] if j.offline]
+    assert body.file is None and "<p style='color:red'>Body</p>" in body.html
+    assert body.viewport == (390, 844 - TOUCH_MAIL_HEADER) and body.scale == 1
+    look = effective_settings(sc, "m")
+    geo = layout(look, sc.viewport, 1, screen=(390, 844), header=TOUCH_MAIL_HEADER)
+    assert scene_geometry(sc, "m", look, layout(effective_settings(sc), sc.viewport, 1)) == geo
+    assert geo.page == (390, 844 - TOUCH_MAIL_HEADER) and geo.bar > 0
+    header = {"from": "Taskboard <n@t.app>", "subject": "Mine", "date": "Mon 8:02 AM"}
+    page = device_html(geo, look.frame, header)
+    assert any(j.html == page for j in fakes["jobs"])
+    (_, _, _, frame) = stills["image"][0]
+    assert frame == geo.page
+
+
+def test_desktop_eml_still_body_is_an_html_job(tmp_path, fakes, stills, device_frames):
+    sc = load(tmp_path, {"viewport": "640x360", "scenes": {"m": {"still": "m.eml"}}})
+    sc.scenes["m"].still.write_bytes(_EML)
+    build(sc)
+    (body,) = [j for j in fakes["jobs"] if j.offline]
+    assert body.file is None and body.viewport == (640, 360) and "Body" in body.html
+    look = effective_settings(sc, "m")
+    page = mail_html(layout(look, sc.viewport, 1), look.frame,
+                     {"from": "Taskboard <n@t.app>", "subject": "Overdue", "date": "Mon 8:02 AM"})
+    assert any(j.html == page for j in fakes["jobs"])
+
+
+def test_eml_without_a_body_is_a_build_error(tmp_path, fakes, stills):
+    sc = load(tmp_path, {"viewport": "640x360", "scenes": {"m": {"still": "m.eml"}}})
+    sc.scenes["m"].still.write_bytes(
+        b"Content-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\nxx\r\n")
+    with pytest.raises(BuildError, match=r"^scene m: m\.eml: no text/html or text/plain part$"):
+        build(sc)
+    assert fakes["render"] == 0
+
+
+def test_email_frames_one_per_distinct_header(tmp_path, fakes, stills, device_frames):
+    same = {"still": "m.html", "email": {"subject": "A"}}
+    sc = load(tmp_path, {"viewport": "640x360",
+                         "scenes": {"m1": same, "m2": same,
+                                    "m3": {"still": "m.html", "email": {"subject": "B"}}}})
+    build(sc)
+    look = effective_settings(sc, "m1")
+    geo = layout(look, sc.viewport, 1)
+    want = {mail_html(geo, look.frame, {"subject": s}) for s in ("A", "B")}
+    pages = [j.html for j in fakes["jobs"] if j.html in want]
+    assert sorted(pages) == sorted(want)  # each once
+    assert len({j for j in fakes["jobs"] if j.offline}) == 1  # one equal job: one render
+
+
+def test_without_email_scenes_no_job_is_offline(tmp_path, fakes, stills):
+    (tmp_path / "page.html").write_text("<h1>x</h1>")
+    sc = make(tmp_path, {"s": {"still": "page.html"}})
+    build(sc)
+    assert fakes["jobs"] and not any(j.offline for j in fakes["jobs"])

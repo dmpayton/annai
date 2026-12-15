@@ -24,8 +24,9 @@ from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip,
     fill_image, fit_image, image_clip, scene_clip, write_outputs, write_video,
 )
-from annai.devices import device_viewport, is_touch, scene_device
+from annai.devices import device_viewport, is_email, is_touch, scene_device
 from annai.languages import tag_slug
+from annai.mail import MailError, email_header, read_eml
 from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
@@ -34,8 +35,8 @@ from annai.render import (
 from annai.settings import FrameLook, Settings, effective_settings, gif_size_for, scene_voice
 from annai.sprites import parse_color
 from annai.stage import (
-    Geometry, device_html, draws_frame, frame_html, full_canvas, layout, scene_plan,
-    upscale_warning, url_segments,
+    TOUCH_MAIL_HEADER, Geometry, device_html, draws_frame, frame_html, full_canvas, layout,
+    mail_html, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -154,15 +155,21 @@ _MARKUP = (".html", ".htm", ".svg")  # stills rendered by Chromium; anything els
 
 def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry) -> Geometry:
     """Where scene ``name`` (``look``: its settings) goes on the canvas. Cards and desktop
-    scenes share ``video_geo``. A touch scene's page is its device's screen: the device
-    viewport for a recorded scene or an HTML/SVG still (rendered at that viewport), the
-    image's own px size for a raster still, whose page is then the screen as shown (the image
-    is filled to it, never resized again). The canvas and ``u`` stay the scenario's.
-    Raises ValueError (no room for the page) or OSError (an unreadable image)."""
-    if name in ("_intro", "_outro") or not is_touch(scene_device(sc, name)):
+    scenes share ``video_geo``; a desktop email scene has its mail window (``look`` says
+    so). A touch scene's page is its device's screen: the device viewport for a recorded
+    scene or an HTML/SVG still (rendered at that viewport), less the email header strip for
+    an email scene, the image's own px size for a raster still, whose page is then the screen
+    as shown (the image is filled to it, never resized again). The canvas and ``u`` stay the
+    scenario's. Raises ValueError (no room for the page) or OSError (an unreadable image)."""
+    if name in ("_intro", "_outro"):
         return video_geo
     scale = look.output.scale
     scene = sc.scenes[name]
+    if not is_touch(scene_device(sc, name)):
+        return layout(look, sc.viewport, scale) if is_email(scene) else video_geo
+    if is_email(scene):
+        return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
+                      header=TOUCH_MAIL_HEADER)
     if scene.still is None or scene.still.suffix.lower() in _MARKUP:
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name))
     with Image.open(scene.still) as img:
@@ -217,23 +224,33 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     # around the page. Without it a staged page sits on black, as before.
     framed = draws_frame(video_look, viewport)
 
-    def frame_job(g: Geometry, look: FrameLook, text: str | None, header=None) -> tuple:
+    def frame_job(g: Geometry, look: FrameLook, text: str | None,
+                  header: tuple[tuple[str, str], ...] | None = None) -> tuple:
         """The key of the frame job for geometry ``g``, frame look ``look``, URL text and
-        email header: one job (one PNG) per distinct set. Opaque, full canvas, device scale
-        u. A device geometry draws its body (``device_html``), any other the desktop frame."""
+        email header (sorted ``(key, value)`` pairs, None: not an email): one job (one PNG)
+        per distinct set. Opaque, full canvas, device scale u. A device geometry draws its
+        body (``device_html``, with the header strip for an email), a desktop email the mail
+        window (``mail_html``), any other the desktop frame."""
         key = ("frame", g, look, text, header)
         if key not in jobs:  # the HTML inlines the background image: build it once
-            page = (device_html(g, look, dict(header) if header else None)
-                    if g.device is not None else frame_html(g, look, text))
+            shown = dict(header) if header is not None else None
+            if g.device is not None:
+                page = device_html(g, look, shown)
+            elif shown is not None:
+                page = mail_html(g, look, shown)
+            else:
+                page = frame_html(g, look, text)
             jobs[key] = RenderJob(html=page, file=None, viewport=canvas_css, element=None,
                                   transparent=False, scale=u)
         return key
 
-    def segments(name: str, tl, g: Geometry, look: Settings) -> list[tuple[float, tuple]]:
-        """The scene's frame backgrounds: ``(start time, frame job key)``. A touch scene has
-        one, its device (no URL bar); a desktop scene one per URL text when framed."""
-        if g.device is not None:
-            return [(0.0, frame_job(g, look.frame, None))]
+    def segments(name: str, tl, g: Geometry, look: Settings,
+                 header: tuple[tuple[str, str], ...] | None = None) -> list[tuple[float, tuple]]:
+        """The scene's frame backgrounds: ``(start time, frame job key)``. A touch scene or an
+        email scene (``header``) has one, its device or mail window (no URL bar); a desktop
+        scene one per URL text when framed."""
+        if g.device is not None or header is not None:
+            return [(0.0, frame_job(g, look.frame, None, header))]
         if not framed:
             return []
         return [(t, frame_job(g, frame_look, text)) for t, text in url_segments(sc, name, tl)]
@@ -293,15 +310,22 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         rescaled = []  # recorded scenes filmed at another device scale than output.scale
         looks = {name: effective_settings(sc, name) for name in states}
         geos: dict[str, Geometry] = {}  # each scene's geometry: the video's, or its device's
+        # email scene -> (its header as sorted pairs, the .eml body or None for an HTML still)
+        mails: dict[str, tuple[tuple[tuple[str, str], ...], str | None]] = {}
         for name in states:
             try:
                 geos[name] = scene_geometry(sc, name, looks[name], geo)
-            except ValueError as e:
+                if name in sc.scenes and is_email(sc.scenes[name]):
+                    still = sc.scenes[name].still
+                    body = read_eml(still)[1] if still.suffix.lower() == ".eml" else None
+                    mails[name] = (tuple(sorted(email_header(sc, name).items())), body)
+            except (ValueError, MailError) as e:
                 raise BuildError(f"scene {name}: {e}") from None
             g = geos[name]
             filmed = name in sc.scenes and (sc.scenes[name].still is None
-                                            or sc.scenes[name].still.suffix.lower() in _MARKUP)
-            if g.device is not None and filmed:  # a raster still's page is never upscaled
+                                            or sc.scenes[name].still.suffix.lower() in _MARKUP
+                                            or name in mails)
+            if g is not geo and filmed:  # a raster still's page is never upscaled
                 upscaled = upscale_warning(g, scale)
                 if upscaled and upscaled not in warned:
                     warned.add(upscaled)
@@ -369,7 +393,16 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     wav, length = say(scene.caption)
                     hold = _voiced_hold(hold, timing.fade, length)
                     parts[name] = [(wav, timing.fade, length)]
-                job = still_job(scene.still, device_viewport(sc, name))
+                header = None
+                if name in mails:  # untrusted HTML: rendered offline, under its header
+                    header, body = mails[name]
+                    w, h = device_viewport(sc, name)
+                    job = RenderJob(
+                        html=body, file=None if body is not None else scene.still,
+                        viewport=(w, h - TOUCH_MAIL_HEADER) if geos[name].device else (w, h),
+                        element=None, transparent=False, blur=blur, scale=scale, offline=True)
+                else:
+                    job = still_job(scene.still, device_viewport(sc, name))
                 if job is not None:
                     jobs[("still", name)] = job
                 page = (caption_html(scene.caption, style, canvas_css, looks[name].caption)
@@ -377,7 +410,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 if page is not None:
                     caption_job(page)
                 plans.append((name, "still", (scene, hold, job, page,
-                                              segments(name, None, geos[name], looks[name]))))
+                                              segments(name, None, geos[name], looks[name],
+                                                       header))))
         if resized:
             # Even when not --strict: frames of another size cannot be concatenated (the
             # writer would produce a short, garbled mp4), and resizing would misplace the
