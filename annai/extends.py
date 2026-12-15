@@ -46,14 +46,18 @@ def origin(value: Any, default: Path) -> Path:
 
 def _merge_values(base: Any, over: Any) -> Any:
     if isinstance(over, dict):
-        return _merge_maps(base if isinstance(base, dict) else {}, over)
+        return _merge_maps(base if isinstance(base, dict) else {}, over, keep_null=True)
     return copy.deepcopy(over)
 
 
-def _merge_maps(base: dict, over: dict) -> dict:
+def _merge_maps(base: dict, over: dict, keep_null: bool) -> dict:
+    """``keep_null``: a null with no base value under it stays (below the top level, where a
+    per-language set may hold one); at the top level it is dropped."""
     out = {k: copy.deepcopy(v) for k, v in base.items()}
     for key, value in over.items():
         if value is None:  # null keeps the base value
+            if keep_null and key not in out:
+                out[key] = None
             continue
         out[key] = _merge_values(out.get(key), value)
     return out
@@ -68,6 +72,7 @@ def merge(base: dict, over: dict) -> dict:
     out = _merge_maps(
         {k: v for k, v in base.items() if k != "scenes"},
         {k: v for k, v in over.items() if k != "scenes"},
+        keep_null=False,
     )
     b, o = base.get("scenes"), over.get("scenes")
     if isinstance(b, dict) and isinstance(o, dict):

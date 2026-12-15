@@ -9,22 +9,22 @@ from annai import voices
 from annai.settings import effective_settings
 
 
-def project(tmp_path, scenario_yaml: str, site_yaml: str = "base_url: http://x\n"):
-    (tmp_path / "sites").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(site_yaml)
+def project(tmp_path, scenario_yaml: str, base_yaml: str = "base_url: http://x\n"):
+    (tmp_path / "shared").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text(base_yaml)
     path = tmp_path / "s.yaml"
     path.write_text(textwrap.dedent(scenario_yaml))
     return path
 
 
-SITE_TWO_LANG = """\
+BASE_TWO_LANG = """\
 base_url:
   en-us: http://x/en
   es-us: http://x/es
 """
 
 TWO_LANG = """\
-site: demo
+extends: shared/base.yaml
 languages: [en-us, es-us]
 title: {en-us: Tour, es-us: Recorrido}
 intro: {card: {en-us: Hello, es-us: Hola}}
@@ -44,7 +44,7 @@ scenes:
 """
 
 PLAIN = """\
-site: demo
+extends: shared/base.yaml
 scenes:
   overview:
     steps:
@@ -52,7 +52,7 @@ scenes:
 """
 
 MISSING_ES = """\
-site: demo
+extends: shared/base.yaml
 languages: [en-us, es-us]
 scenes:
   overview:
@@ -61,7 +61,7 @@ scenes:
 """
 
 PLAIN_WITH_SET = """\
-site: demo
+extends: shared/base.yaml
 scenes:
   overview:
     steps:
@@ -69,7 +69,7 @@ scenes:
 """
 
 TWO_LANG_WITH_FR_STEP = """\
-site: demo
+extends: shared/base.yaml
 languages: [en-us, es-us]
 scenes:
   overview:
@@ -78,7 +78,7 @@ scenes:
 """
 
 ES_CAPTION_IS_A_LIST = """\
-site: demo
+extends: shared/base.yaml
 languages: [en-us, es-us]
 scenes:
   overview:
@@ -88,7 +88,7 @@ scenes:
 
 
 def test_each_language_resolves_every_field_kind(tmp_path):
-    path = project(tmp_path, TWO_LANG, SITE_TWO_LANG)
+    path = project(tmp_path, TWO_LANG, BASE_TWO_LANG)
     en, es = (load_scenario(path, lang=t) for t in ("en-us", "ES-US"))
     assert (en.lang, es.lang) == ("en-US", "es-US")
     assert es.title == "Recorrido" and es.intro.card == "Hola"
@@ -110,7 +110,7 @@ def test_scenario_languages(tmp_path):
 
 def test_scenario_languages_bad_list(tmp_path):
     with pytest.raises(ScenarioError, match=r"^scenario s\.yaml: languages: "):
-        scenario_languages(project(tmp_path, "site: demo\nlanguages: []\nscenes: {a: {steps: []}}\n"))
+        scenario_languages(project(tmp_path, "extends: shared/base.yaml\nlanguages: []\nscenes: {a: {steps: []}}\n"))
 
 
 def test_plain_scenario_unchanged(tmp_path):
@@ -151,9 +151,9 @@ def test_undeclared_tags_in_a_step_are_not_an_unknown_verb(tmp_path):
         load_scenario(project(tmp_path, TWO_LANG_WITH_FR_STEP), lang="en-us")
 
 
-def test_site_set_errors_name_the_site_file(tmp_path):
+def test_base_set_errors_are_found_after_the_merge(tmp_path):
     with pytest.raises(ScenarioError,
-                       match=r"^site file .*demo\.yaml: base_url: no value for es-us$"):
+                       match=r"^scenario s\.yaml: base_url: no value for es-us$"):
         load_scenario(project(tmp_path, TWO_LANG, "base_url: {en-us: http://x}\n"), lang="en-us")
 
 
@@ -166,9 +166,9 @@ def test_resolved_values_get_the_existing_validation(tmp_path):
 def test_scene_names_that_look_like_tags_are_not_sets(tmp_path):
     # Carry-over from the language-set review: scene names are the only user-chosen mapping
     # keys; a name such as ab-cde must not trip the undeclared-set rule.
-    plain = "site: demo\nscenes:\n  ab-cde: {steps: [{caption: hi}]}\n  fg-hij: {steps: [{caption: yo}]}\n"
+    plain = "extends: shared/base.yaml\nscenes:\n  ab-cde: {steps: [{caption: hi}]}\n  fg-hij: {steps: [{caption: yo}]}\n"
     assert list(load_scenario(project(tmp_path, plain)).scenes) == ["ab-cde", "fg-hij"]
-    declared = plain.replace("site: demo\n", "site: demo\nlanguages: [en-us]\n")
+    declared = plain.replace("extends: shared/base.yaml\n", "extends: shared/base.yaml\nlanguages: [en-us]\n")
     sc = load_scenario(project(tmp_path / "b", declared), lang="en-us")
     assert list(sc.scenes) == ["ab-cde", "fg-hij"]
 
@@ -203,8 +203,8 @@ def test_scenario_text_is_read_as_utf8_whatever_the_locale(tmp_path, monkeypatch
 
     monkeypatch.setattr(io, "open", cp1252_open)
     monkeypatch.setattr(builtins, "open", cp1252_open)
-    path = project(tmp_path, "site: demo\n")
-    path.write_bytes("site: demo\ntitle: Recorrido por sincronización\nscenes:\n  a: {steps: [{caption: título ñ}]}\n".encode("utf-8"))
+    path = project(tmp_path, "extends: shared/base.yaml\n")
+    path.write_bytes("extends: shared/base.yaml\ntitle: Recorrido por sincronización\nscenes:\n  a: {steps: [{caption: título ñ}]}\n".encode("utf-8"))
     sc = load_scenario(path)
     assert sc.title == "Recorrido por sincronización"
     assert sc.scenes["a"].steps[0].arg == "título ñ"

@@ -3,4 +3,4 @@ blur: [".api-key"]
 style:
   caption_font: Inter
   accent: "#3b5bdb"
-  logo: ../logo.svg
+  logo: logo.svg

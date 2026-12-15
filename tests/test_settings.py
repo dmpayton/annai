@@ -255,21 +255,19 @@ def test_resolve_applies_values_and_cross_key_rule():
 
 # --- precedence through the loader ---------------------------------------------------------
 
-def write(tmp_path, site_extra=None, scenes=None, **extra):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(
-        yaml.safe_dump({"base_url": "http://x", **(site_extra or {})}))
+def write(tmp_path, base_extra=None, scenes=None, **extra):
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", **(base_extra or {})}))
     scenes = scenes or {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]}}
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "scenes": scenes, **extra}))
     return path
 
 
-def test_precedence_site_then_scenario_per_key_null_does_not_override(tmp_path):
+def test_precedence_base_then_scenario_per_key_null_does_not_override(tmp_path):
     sc = load_scenario(write(tmp_path, {"timing": {"fade": "0.6s", "settle": "1s"}},
                              timing={"fade": "0.8s", "settle": None, "click_pause": "0.5s"}))
-    assert sc.site.settings == {"timing": {"fade": 0.6, "settle": 1.0}}
-    assert sc.settings == {"timing": {"fade": 0.8, "click_pause": 0.5}}
     assert effective_tree(sc) == {"timing": {"fade": 0.8, "settle": 1.0, "click_pause": 0.5}}
     t = effective_settings(sc, "a").timing
     assert (t.fade, t.settle, t.click_pause, t.ripple) == (0.8, 1.0, 0.5, 0.35)
@@ -284,7 +282,7 @@ def test_glide_max_below_glide_min_after_merge_is_error(tmp_path):
 def test_effective_tree_scene_layer(tmp_path):
     sc = load_scenario(write(tmp_path, timing={"fade": "0.8s"}))
     sc.scenes["a"].style = {"style.cursor": {"size": 2.0}}  # what Task 5 will parse
-    sc.site.settings = {"style.cursor": {"size": 1.5, "style": "dot"}}
+    sc.settings = {"style.cursor": {"size": 1.5, "style": "dot"}}
     assert effective_tree(sc, "a")["style.cursor"] == {"size": 2.0, "style": "dot"}
     assert effective_tree(sc, None)["style.cursor"] == {"size": 1.5, "style": "dot"}
     assert effective_tree(sc, "_intro")["style.cursor"] == {"size": 1.5, "style": "dot"}
@@ -403,10 +401,10 @@ def test_tables_cover_the_schema():
     assert set(EXCEPTIONS) <= set(all_keys())
 
 
-@pytest.mark.parametrize("where", ["scenario", "site"])
+@pytest.mark.parametrize("where", ["scenario", "base"])
 def test_explicit_defaults(tmp_path, where):
     path = project(tmp_path)
-    target = path if where == "scenario" else path.parent / "sites" / "demo.yaml"
+    target = path if where == "scenario" else path.parent / "base.yaml"
     target.write_text(yaml.safe_dump(deep_merge(yaml.safe_load(target.read_text()), DEFAULTS_YAML)))
     sc = load_scenario(path)
     assert effective_settings(sc) == DEFAULT_SETTINGS
@@ -468,7 +466,7 @@ def test_tts_is_an_argv_tuple_and_a_compose_input(tmp_path):
         {"audio.tts": ("espeak-ng", "-w", "{out}", "--stdin")}, [])
 
 
-def test_tts_in_the_site_lets_scenes_speak_captions(tmp_path):
+def test_tts_in_a_base_lets_scenes_speak_captions(tmp_path):
     path = write(tmp_path, {"audio": {"tts": ["piper", "{out}"]}}, audio={"voice": "captions"})
     assert effective_settings(load_scenario(path)).audio.voice == "captions"
 
@@ -482,11 +480,11 @@ def test_music_path_is_relative_to_the_scenario(tmp_path):
     assert look.music_fade == 1.5
 
 
-def test_music_in_the_site_is_relative_to_the_site(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "bed.wav").write_bytes(b"x")
+def test_music_in_a_base_is_relative_to_the_base(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "bed.wav").write_bytes(b"x")
     path = write(tmp_path, {"audio": {"music": "bed.wav"}})
-    assert effective_settings(load_scenario(path)).audio.music == (tmp_path / "sites" / "bed.wav").resolve()
+    assert effective_settings(load_scenario(path)).audio.music == (tmp_path / "shared" / "bed.wav").resolve()
 
 
 @pytest.mark.parametrize("raw,match", [

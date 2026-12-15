@@ -1,7 +1,7 @@
 """Clip paths, record and compose fingerprints, sidecars, the build manifest, and status.
 
 A recorded scene has two fingerprints. The *record* fingerprint covers what is filmed
-(steps without their captions, setup/run/auth hooks, site, viewport, blur); it is stored
+(steps without their captions, setup/run/auth hooks, base_url, viewport, blur); it is stored
 in the clip's sidecar, and a mismatch means re-record (``stale``). The *compose*
 fingerprint covers what the build draws on top (captions, style, cards, stills); the build
 stores it with the sidecar's record fingerprint in ``out/<name>.json``, and a mismatch

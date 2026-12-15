@@ -269,11 +269,9 @@ def _scenario(tmp_path, scenes, base_url="https://app.example.com/base/", **fram
     import yaml
 
     from annai.models import load_scenario
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n")
     (tmp_path / "shot.png").write_bytes(b"")
     path = tmp_path / "s.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes,
+    path.write_text(yaml.safe_dump({"base_url": base_url, "scenes": scenes,
                                     **({"style": {"frame": frame}} if frame else {})}))
     return load_scenario(path)
 

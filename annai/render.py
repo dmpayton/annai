@@ -76,7 +76,7 @@ class CardLook:
 
 
 def card_look(sc: Scenario, card: Card) -> CardLook:
-    """Resolve a card's look: card keys, then the scenario ``style``, then the site's, then defaults.
+    """Resolve a card's look: card keys, then the scenario ``style`` (bases merged in), then defaults.
     Values are sanitized again here, so a Card built in code cannot inject CSS."""
     style = effective_style(sc)
     accent = _safe_color(card.accent or style.accent, DEFAULT_ACCENT)

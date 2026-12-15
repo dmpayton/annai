@@ -2,7 +2,7 @@
 
 Blocks (``timing``, ``output``, ``audio``, ``style.caption|cursor|highlight|zoom|frame``) are
 parsed at load into a ``Tree`` (block -> key -> validated value, only keys that were set and
-not null). Precedence is per key: scene ``style`` > scenario > site > default. ``resolve``
+not null). Precedence is per key: scene ``style`` > scenario (bases merged in) > default. ``resolve``
 turns a tree into frozen dataclasses with defaults filled in.
 
 Each key is ``record``-side (the browser waits or moves differently: a change re-records) or
@@ -332,7 +332,7 @@ SCHEMA: dict[str, dict[str, Key]] = {
         # GIF frame delays are whole centiseconds: 12 plays at 12.5 fps (5, 10, 20, 25 are exact).
         "gif_fps": Key(number(5, 25, integer=True), 12, "compose"),
     },
-    # Video-wide (site and scenario, not a scene block). music: any file ffmpeg reads.
+    # Video-wide (scenario and bases, not a scene block). music: any file ffmpeg reads.
     "audio": {
         "music": Key(existing_file(), None, "compose", is_file=True),
         "music_volume": Key(number(0, 1), 0.25, "compose"),
@@ -458,8 +458,9 @@ def merge(*layers: Tree) -> Tree:
 
 
 def effective_tree(sc: "Scenario", scene: str | None = None) -> Tree:
-    """Site, then scenario, then the scene's ``style`` (none for cards or ``scene=None``)."""
-    layers = [sc.site.settings, sc.settings]
+    """The scenario (bases merged in), then the scene's ``style`` (none for cards or
+    ``scene=None``)."""
+    layers = [sc.settings]
     if scene is not None and scene in sc.scenes:
         layers.append(sc.scenes[scene].style)
     return merge(*layers)

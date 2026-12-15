@@ -98,14 +98,14 @@ def test_card_custom_template_unknown_placeholder_is_render_error(tmp_path):
         render_card(Card(card="T"), look(template=tpl), VIEWPORT)
 
 
-# --- card_look (precedence: card > scenario style > site style > default) --------
+# --- card_look (precedence: card > scenario style > base style > default) --------
 
-def scenario(tmp_path, site_style=None, style=None, **cards):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(
-        yaml.safe_dump({"base_url": "http://x", "style": site_style or {}}))
+def scenario(tmp_path, base_style=None, style=None, **cards):
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", "style": base_style or {}}))
     (tmp_path / "a.png").touch()
-    data = {"site": "demo", "scenes": {"s": {"still": "a.png"}}, **cards}
+    data = {"extends": "shared/base.yaml", "scenes": {"s": {"still": "a.png"}}, **cards}
     if style is not None:
         data["style"] = style
     path = tmp_path / "t.yaml"
@@ -113,26 +113,26 @@ def scenario(tmp_path, site_style=None, style=None, **cards):
     return load_scenario(path)
 
 
-@pytest.mark.parametrize("card,style,site,want", [
+@pytest.mark.parametrize("card,style,base,want", [
     ({"accent": "#000001"}, {"accent": "#000002"}, {"accent": "#000003"}, "#000001"),
     ({}, {"accent": "#000002"}, {"accent": "#000003"}, "#000002"),
     ({}, {}, {"accent": "#000003"}, "#000003"),
     ({}, {}, {}, render.DEFAULT_ACCENT),
 ])
-def test_card_look_accent_precedence(tmp_path, card, style, site, want):
-    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+def test_card_look_accent_precedence(tmp_path, card, style, base, want):
+    sc = scenario(tmp_path, base, style, intro={"card": "T", **card})
     lk = card_look(sc, sc.intro)
     assert lk.accent == want
     assert want in lk.background_css and "linear-gradient" in lk.background_css  # default background
 
 
-@pytest.mark.parametrize("card,style,site,want", [
-    ({"font": "Card"}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Card"),
-    ({}, {"caption_font": "Scen"}, {"caption_font": "Site"}, "Scen"),
-    ({}, {}, {"caption_font": "Site"}, "Site"),
+@pytest.mark.parametrize("card,style,base,want", [
+    ({"font": "Card"}, {"caption_font": "Scen"}, {"caption_font": "Base"}, "Card"),
+    ({}, {"caption_font": "Scen"}, {"caption_font": "Base"}, "Scen"),
+    ({}, {}, {"caption_font": "Base"}, "Base"),
 ])
-def test_card_look_font_precedence(tmp_path, card, style, site, want):
-    sc = scenario(tmp_path, site, style, intro={"card": "T", **card})
+def test_card_look_font_precedence(tmp_path, card, style, base, want):
+    sc = scenario(tmp_path, base, style, intro={"card": "T", **card})
     assert card_look(sc, sc.intro).font.startswith(f"{want}, ")
 
 
@@ -142,18 +142,18 @@ def test_card_look_font_default(tmp_path):
 
 
 def test_card_look_logo_precedence(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "site.svg").write_text("<svg id='site'/>")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "base.svg").write_text("<svg id='base'/>")
     (tmp_path / "scen.svg").write_text("<svg id='scen'/>")
     (tmp_path / "card.svg").write_text("<svg id='card'/>")
 
     def logo(style=None, **card):
-        sc = scenario(tmp_path, {"logo": "site.svg"}, style, intro={"card": "T", **card})
+        sc = scenario(tmp_path, {"logo": "base.svg"}, style, intro={"card": "T", **card})
         return card_look(sc, sc.intro).logo_uri
 
     assert logo(logo="card.svg") == render.data_uri(tmp_path / "card.svg")
     assert logo({"logo": "scen.svg"}) == render.data_uri(tmp_path / "scen.svg")
-    assert logo() == render.data_uri(tmp_path / "sites" / "site.svg")
+    assert logo() == render.data_uri(tmp_path / "shared" / "base.svg")
     assert logo({"logo": "scen.svg"}, logo=False) is None  # false hides it even when the style has one
     assert logo({"logo": False}) is None
 
@@ -181,11 +181,11 @@ def test_card_look_sanitizes_unvalidated_values(tmp_path):
 
 
 def test_card_look_template_from_effective_style(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "a.html").write_text("{{title}}")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "a.html").write_text("{{title}}")
     (tmp_path / "b.html").write_text("{{title}}!")
     sc = scenario(tmp_path, {"card_template": "a.html"}, intro={"card": "T"})
-    assert card_look(sc, sc.intro).template == tmp_path / "sites" / "a.html"
+    assert card_look(sc, sc.intro).template == tmp_path / "shared" / "a.html"
     sc = scenario(tmp_path, {"card_template": "a.html"}, {"card_template": "b.html"}, intro={"card": "T"})
     assert card_look(sc, sc.intro).template == tmp_path / "b.html"
     assert render_card(sc.intro, card_look(sc, sc.intro), VIEWPORT) == "T!"

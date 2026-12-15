@@ -59,11 +59,9 @@ def env(tmp_path, monkeypatch):
 
 
 def write(tmp_path, audio, scenes=None):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(yaml.safe_dump({"base_url": "http://x"}))
     scenes = scenes or {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]}}
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, "audio": audio}))
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "scenes": scenes, "audio": audio}))
     return path
 
 
@@ -192,14 +190,14 @@ def test_voice_path_preset(env):
         load_scenario(write(env, {"voice": "captions", "tts": "piper:voices/amy.onnx"}))
 
 
-def test_preset_in_the_site_resolves_against_the_site(env):
+def test_preset_in_a_base_resolves_against_the_base(env):
     fake_bin(env / "bin", "piper")
-    model = put_voice(env / "sites" / "v", "amy")
-    (env / "sites").mkdir(exist_ok=True)
-    (env / "sites" / "demo.yaml").write_text(yaml.safe_dump(
+    model = put_voice(env / "shared" / "v", "amy")
+    (env / "shared").mkdir(exist_ok=True)
+    (env / "shared" / "base.yaml").write_text(yaml.safe_dump(
         {"base_url": "http://x", "audio": {"tts": "piper:v/amy.onnx"}}))
     path = env / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "audio": {"voice": "captions"},
+    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "audio": {"voice": "captions"},
                                     "scenes": {"a": {"steps": [{"go": "/"}]}}}))
     assert effective_settings(load_scenario(path)).audio.tts.model == model
 

@@ -1,5 +1,5 @@
 title: Tour
-site: demo
+extends: shared/base.yaml
 intro: { card: "Hello", subtitle: "A tour" }
 outro: { card: "Bye" }
 scenes:

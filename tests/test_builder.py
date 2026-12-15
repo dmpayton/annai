@@ -40,15 +40,15 @@ def touch_stills(root, scenes):
                 path.touch()
 
 def make(tmp_path, scenes=None, lang=None, **extra):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text("base_url: http://x\n")
     scenes = scenes or {
         "a": {"steps": [{"go": "/a"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
     touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "scenes": scenes, **extra}))
     return load_scenario(path, lang=lang)
 
 
@@ -364,7 +364,7 @@ def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
     make_timeline(sc, "a", 0.0, 1.0, captions=[(0.0, "Hello")])
     make_timeline(sc, "b", 0.0, 1.0)
     # seed the cache with a dark caption PNG under the key the build will compute
-    job = RenderJob(caption_html("Hello", sc.site.style, VP), None, VP, "#wrap", True)
+    job = RenderJob(caption_html("Hello", sc.style, VP), None, VP, "#wrap", True)
     render_dir(sc).mkdir(parents=True)
     Image.new("RGBA", (VP[0], 20), (0, 0, 0, 255)).save(render_dir(sc) / f"{job.key}.png")
 
@@ -528,7 +528,7 @@ def test_build_html_card_is_a_file_job(tmp_path, fakes, stills):
     assert stills["image"][0][1] == 2.0
 
 
-def test_build_card_uses_scenario_style_over_site(tmp_path, fakes, stills):
+def test_build_card_uses_scenario_style_over_base(tmp_path, fakes, stills):
     Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
     sc = make(tmp_path, {"s": {"still": "pic.png", "caption": "Cap"}},
               intro={"card": "Hi"}, style={"accent": "#0a0b0c", "caption_font": "Georgia"})
@@ -579,14 +579,14 @@ def test_card_inputs_change_render_key_or_duration(tmp_path, fakes, stills, whic
     assert first[2] != second[2]
 
 
-def test_build_scenario_style_logo_false_hides_site_logo(tmp_path, fakes, stills):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+def test_build_scenario_style_logo_false_hides_base_logo(tmp_path, fakes, stills):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
     Image.new("RGB", (10, 10)).save(tmp_path / "pic.png")
 
     def card_html(**extra):
         sc = make(tmp_path, {"s": {"still": "pic.png"}}, intro={"card": "Hi"}, **extra)
-        (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\nstyle: {logo: logo.svg}\n")
+        (tmp_path / "shared" / "base.yaml").write_text("base_url: http://x\nstyle: {logo: logo.svg}\n")
         sc = load_scenario(sc.path)
         build(sc)
         (job,) = [j for j in fakes["jobs"] if j.element is None]
@@ -1553,7 +1553,7 @@ def test_build_narrated_end_to_end(tmp_path, monkeypatch, tts_log):
     timeline_with(sc, "a", 3.0, tail=0.5, steps=[(1, 0.0), (2, 0.0), (3, 1.5)])
     render_dir(sc).mkdir(parents=True)
     for text in ("Hello", "World"):  # cached captions: no Chromium
-        job = RenderJob(caption_html(text, sc.site.style, VP), None, VP, "#wrap", True)
+        job = RenderJob(caption_html(text, sc.style, VP), None, VP, "#wrap", True)
         Image.new("RGBA", (VP[0], 20), (0, 0, 0, 255)).save(render_dir(sc) / f"{job.key}.png")
     monkeypatch.setattr(render, "sync_playwright", lambda: (_ for _ in ()).throw(AssertionError))
     placed = []

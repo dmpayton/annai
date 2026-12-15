@@ -24,16 +24,16 @@ def touch_stills(root, scenes):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-def build(tmp_path, scenes=None, site="base_url: http://x\n", **extra):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(site)
+def build(tmp_path, scenes=None, base="base_url: http://x\n", **extra):
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text(base)
     scenes = scenes or {
         "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},
         "b": {"steps": [{"go": "/b"}]},
     }
     touch_stills(tmp_path, scenes)
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({"extends": "shared/base.yaml", "scenes": scenes, **extra}))
     return load_scenario(path)
 
 
@@ -151,22 +151,22 @@ def test_record_fingerprint_tracks_steps_and_hold(tmp_path):
     assert record_fingerprint(build(tmp_path, step_hold), "a") != base
 
 
-def test_record_fingerprint_site_and_viewport(tmp_path):
+def test_record_fingerprint_base_url_blur_and_viewport(tmp_path):
     base = record_fingerprint(build(tmp_path), "a")
     assert record_fingerprint(build(tmp_path, viewport="1280x720"), "a") != base
     assert record_fingerprint(build(tmp_path, blur=[".k"]), "a") != base
-    assert record_fingerprint(build(tmp_path, site="base_url: http://x\nblur: ['.k']\n"), "a") != base
-    assert record_fingerprint(build(tmp_path, site="base_url: http://y\n"), "a") != base
+    assert record_fingerprint(build(tmp_path, base="base_url: http://x\nblur: ['.k']\n"), "a") != base
+    assert record_fingerprint(build(tmp_path, base="base_url: http://y\n"), "a") != base
 
 
 def test_record_fingerprint_tracks_auth_hook(tmp_path):
-    (tmp_path / "sites").mkdir()
-    hook = tmp_path / "sites" / "auth.py"
+    (tmp_path / "shared").mkdir()
+    hook = tmp_path / "shared" / "auth.py"
     hook.write_text("def cookies(ctx): return []\n")
-    site = "base_url: http://x\nauth:\n  hook: auth.py\n"
-    before = record_fingerprint(build(tmp_path, site=site), "a")
+    base = "base_url: http://x\nauth:\n  hook: auth.py\n"
+    before = record_fingerprint(build(tmp_path, base=base), "a")
     hook.write_text("def cookies(ctx): return [1]\n")
-    assert record_fingerprint(build(tmp_path, site=site), "a") != before
+    assert record_fingerprint(build(tmp_path, base=base), "a") != before
 
 
 def test_compose_fingerprint_tracks_still_bytes_hold_and_missing_file(tmp_path):
@@ -201,12 +201,12 @@ def test_compose_fingerprint_viewport(tmp_path):
 
 
 def test_compose_fingerprint_cards(tmp_path):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    logo = tmp_path / "sites" / "logo.svg"
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    logo = tmp_path / "shared" / "logo.svg"
     logo.write_text("<svg/>")
 
     def make(card="Title"):
-        return build(tmp_path, site="base_url: http://x\nstyle:\n  logo: logo.svg\n",
+        return build(tmp_path, base="base_url: http://x\nstyle:\n  logo: logo.svg\n",
                      intro={"card": card}, outro={"card": "Bye"})
 
     base = compose_fingerprint(make(), "_intro")
@@ -223,20 +223,20 @@ def test_compose_fingerprint_cards(tmp_path):
 
 def test_fingerprints_independent_of_project_location(tmp_path):
     scenes = {"a": {"setup": "s.py", "steps": [{"run": "r.py"}]}, "s": {"still": "bg.png"}}
-    site = "base_url: http://x\nauth:\n  hook: auth.py\nstyle:\n  logo: logo.svg\n"
+    base = "base_url: http://x\nauth:\n  hook: auth.py\nstyle:\n  logo: logo.svg\n"
     first = tmp_path / "one"
     first.mkdir()
-    (first / "sites").mkdir()
+    (first / "shared").mkdir()
     for name in ("s.py", "r.py"):
         (first / name).write_text("x\n")
-    (first / "sites" / "auth.py").write_text("y\n")
-    (first / "sites" / "logo.svg").write_text("<svg/>")
+    (first / "shared" / "auth.py").write_text("y\n")
+    (first / "shared" / "logo.svg").write_text("<svg/>")
     (first / "bg.png").write_bytes(b"png")
     intro = {"card": "T", "background": "bg.png"}
-    a = build(first, scenes, site=site, intro=intro)
+    a = build(first, scenes, base=base, intro=intro)
     second = tmp_path / "two" / "deeper"
     shutil.copytree(first, second)
-    b = build(second, scenes, site=site, intro=intro)
+    b = build(second, scenes, base=base, intro=intro)
     for name in ("a", "s", "_intro"):
         assert record_fingerprint(a, name) == record_fingerprint(b, name)
         assert compose_fingerprint(a, name) == compose_fingerprint(b, name)
@@ -372,7 +372,8 @@ def test_status_rebuild_when_scene_order_changes(tmp_path):
     sc = build(tmp_path)
     take(sc, "a"), take(sc, "b"), built(sc)
     sc.path.write_text(yaml.safe_dump(
-        {"site": "demo", "scenes": {"b": SCENES["b"], "a": SCENES["a"]}}, sort_keys=False))
+        {"extends": "shared/base.yaml", "scenes": {"b": SCENES["b"], "a": SCENES["a"]}},
+        sort_keys=False))
     swapped = load_scenario(sc.path)
     assert list(swapped.scenes) == ["b", "a"]
     assert status(swapped) == {"b": "rebuild", "a": "rebuild"}
@@ -478,10 +479,10 @@ def test_explicit_default_timing_changes_nothing(tmp_path):
     assert compose_fingerprint(same, "a") == compose_fingerprint(base, "a")
 
 
-def test_site_timing_counts_like_scenario_timing(tmp_path):
-    from_site = build(tmp_path, site="base_url: http://x\ntiming: {settle: 1s}\n")
+def test_base_timing_counts_like_scenario_timing(tmp_path):
+    from_base = build(tmp_path, base="base_url: http://x\ntiming: {settle: 1s}\n")
     from_scenario = build(tmp_path, timing={"settle": "1s"})
-    assert record_fingerprint(from_site, "a") == record_fingerprint(from_scenario, "a")
+    assert record_fingerprint(from_base, "a") == record_fingerprint(from_scenario, "a")
 
 
 def test_new_scene_style_field_not_in_record_dump(tmp_path):
@@ -801,14 +802,11 @@ def test_file_digest_is_cached_per_path_size_mtime(tmp_path, monkeypatch):
 def two_lang(tmp_path, name: str = "s", same_text: bool = False):
     """A two-language scenario with one recorded scene whose click locator, caption and
     tts argv are per-language (identical in both when ``same_text``)."""
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
-
     def pair(en, es):
         return {"en-us": en, "es-us": en if same_text else es}
 
     data = {
-        "site": "demo", "languages": ["en-us", "es-us"],
+        "base_url": "http://x", "languages": ["en-us", "es-us"],
         "audio": {"tts": pair(["say-en", "{out}"], ["say-es", "{out}"])},
         "scenes": {"overview": {"steps": [
             {"click": {"role": "button", "name": pair("Add task", "Agregar tarea")},

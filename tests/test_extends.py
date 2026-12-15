@@ -20,8 +20,16 @@ def test_merge_null_keeps_base():
         {"timing": {"fade": 0.6}, "title": "A"}
 
 
-def test_merge_null_without_base_is_omitted():
-    assert merge({}, {"title": None, "style": {"accent": None}}) == {"style": {}}
+def test_merge_top_level_null_without_base_is_omitted():
+    assert merge({}, {"title": None, "style": {"accent": "red"}}) == {"style": {"accent": "red"}}
+
+
+def test_merge_nested_null_without_base_stays():
+    # a per-language set may say "nothing in this language": with no base value to keep,
+    # the null is what the file says (as before extends)
+    over = {"intro": {"en-us": {"card": "Hi"}, "es-us": None}, "style": {"accent": None}}
+    assert merge({}, over) == over
+    assert merge({"intro": {"es-us": {"card": "Hola"}}}, over)["intro"]["es-us"] == {"card": "Hola"}
 
 
 def test_merge_scenes_by_name_base_first_same_name_replaced_whole():

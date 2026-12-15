@@ -206,10 +206,19 @@ def test_bad_max_size_exits_2(tmp_path):
 
 def test_scenario_error_exits_2_no_traceback(tmp_path):
     bad = tmp_path / "bad.yaml"
-    bad.write_text("scenes: {}\n")
+    bad.write_text("scenes: {a: {steps: [{go: /}]}}\n")
     result = runner.invoke(cli.app, ["status", str(bad)])
     assert result.exit_code == 2
-    assert "site" in result.output
+    assert "base_url" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_site_key_exits_2_with_hint(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("site: demo\nscenes: {a: {steps: [{go: /}]}}\n")
+    result = runner.invoke(cli.app, ["status", str(bad)])
+    assert result.exit_code == 2
+    assert "site files are gone" in result.output
     assert "Traceback" not in result.output
 
 

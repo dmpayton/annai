@@ -1,8 +1,11 @@
-"""Scenario and site models, and the YAML loader."""
+"""Scenario models and the YAML loader.
+
+A scenario may name base files with ``extends``; their raw YAML is merged under the
+scenario's (``annai.extends.merge``) before anything is parsed. Strings read from a base keep
+that base's folder, so relative paths written there resolve against it."""
 
 import math
 import re
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -10,7 +13,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from annai.durations import parse_duration
-from annai.extends import origin
+from annai.extends import merge, origin, split_blur, tag_strings
 from annai.languages import canonical_tag, parse_languages, resolve_sets
 
 VERBS = (
@@ -23,20 +26,17 @@ RESERVED_SCENES = ("_intro", "_outro")
 DEFAULT_VIEWPORT = (1920, 1080)
 _NTH_PERCENT = re.compile(r"^\d+%$")
 _SCENE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-SCENARIO_KEYS = ("title", "site", "viewport", "intro", "outro", "scenes", "blur", "style",
-                 "timing", "output", "audio", "languages")
+SCENARIO_KEYS = ("title", "extends", "base_url", "auth", "browser", "viewport", "intro", "outro",
+                 "scenes", "blur", "style", "timing", "output", "audio", "languages")
+SECTION_KEYS = {"auth": ("hook",), "browser": ("executable",)}  # one-key mappings
+SITE_HINT = ("key 'site': site files are gone: move sites/{name}.yaml into a base file and add "
+             "\"extends: <base>.yaml\" (see README \"Sharing settings\")")
 # The flat style keys. The nested blocks (style.caption, style.cursor, ...) live in
 # annai.settings.SCHEMA and are parsed by annai.settings.parse_blocks.
 STYLE_KEYS = ("caption_font", "accent", "logo", "card_template", "caption_template")
 SCENE_KEYS = ("start", "setup", "steps", "still", "caption", "hold", "style", "voice")
 CARD_KEYS = ("card", "subtitle", "accent", "background", "text_color", "font", "logo", "hold", "html",
              "voice")
-SITE_KEYS = {
-    "base_url": None, "blur": None,
-    "auth": ("hook",), "browser": ("executable",), "style": STYLE_KEYS,
-    # validated against annai.settings.SCHEMA
-    "timing": None, "output": None, "audio": None,
-}
 CARD_PLACEHOLDERS = ("title", "subtitle", "accent", "background", "text_color", "font", "logo",
                      "width", "height")
 CAPTION_PLACEHOLDERS = ("text", "font", "size", "color", "background", "max_width", "accent", "width",
@@ -52,7 +52,7 @@ PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")  # {{name}}, inner spaces allow
 
 
 class ScenarioError(Exception):
-    """A scenario or site file is invalid. The message names scene/step/key."""
+    """A scenario or base file is invalid. The message names scene/step/key."""
 
 
 def is_safe_color(value: Any) -> bool:
@@ -273,7 +273,7 @@ class Card(BaseModel):
 
 
 class Style(BaseModel):
-    """Site or scenario style. Unset keys are None; ``logo: False`` hides an inherited logo."""
+    """Scenario style, bases merged in. Unset keys are None; ``logo: False`` hides a base's logo."""
 
     caption_font: str | None = None
     accent: str | None = None
@@ -283,12 +283,14 @@ class Style(BaseModel):
 
 
 class Site(BaseModel):
+    """What is filmed: the site and how to reach it. ``blur`` is the part of the scenario's
+    blur list inherited from its bases (``Scenario.blur`` holds the rest); the two are hashed
+    apart, as when they came from a site file and a scenario."""
+
     base_url: str
     auth_hook: Path | None = None
     browser_executable: Path | None = None
-    style: Style = Style()
     blur: list[str] = []
-    settings: dict = {}  # a settings Tree: timing, output, audio and the style blocks
 
 
 class Scenario(BaseModel):
@@ -347,34 +349,62 @@ def _reject_unknown(data: dict, allowed, what: str, prefix: str = "") -> None:
         raise ScenarioError(f"{what}: unknown key {prefix + sorted(unknown)[0]!r}")
 
 
-def load_site(path: Path, *, languages: Sequence[str] = (), lang: str | None = None) -> Site:
-    data = _read_yaml(path, "site file")
+def _check_keys(data: dict, what: str) -> None:
+    """Top-level keys of a scenario or base file: ``site:`` gets its migration hint, then
+    unknown keys are refused. ``what`` names the file (``scenario x.yaml``, ``base file y``)."""
+    if "site" in data:
+        name = data["site"] if isinstance(data["site"], str) and data["site"] else "<name>"
+        hint = SITE_HINT.format(name=name)
+        raise ScenarioError(f"{what}: {hint}" if what.startswith("base file") else hint)
+    _reject_unknown(data, SCENARIO_KEYS, what)
+
+
+def _extends_paths(value: Any) -> list[str]:
+    if value is None:
+        return []
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(v, str) and v.strip() for v in items):
+        raise ScenarioError("key 'extends': must be a path or a list of paths")
+    return items
+
+
+def _rel(path: Path, root: Path) -> str:
+    return str(path.relative_to(root))
+
+
+def _bases(data: dict, path: Path, root: Path, stack: tuple[Path, ...], what: str) -> dict:
+    """The bases ``data`` (read from ``path``) extends, merged in order (later wins)."""
+    out: dict = {}
     try:
-        data = resolve_sets(data, languages, lang)
-    except ValueError as exc:
-        raise ScenarioError(f"site file {path}: {exc}") from None
-    base = path.parent
-    _reject_unknown(data, SITE_KEYS, f"site file {path}")
-    sections = {}
-    for key in ("auth", "browser", "style"):
-        sections[key] = data.get(key) or {}
-        if not isinstance(sections[key], dict):
-            raise ScenarioError(f"site file {path}: {key!r} must be a mapping")
-        if key != "style":
-            _reject_unknown(sections[key], SITE_KEYS[key], f"site file {path}", f"{key}.")
-    auth, browser, style = sections["auth"], sections["browser"], sections["style"]
-    settings = _parse_settings(data, style, base, f"site file {path}", f"site file {path}: ")
-    try:
-        return Site(
-            base_url=data.get("base_url"),
-            auth_hook=_resolve(auth.get("hook"), base),
-            browser_executable=_resolve(browser.get("executable"), base),
-            style=_parse_style(style, base, f"site file {path}: style"),
-            blur=data.get("blur") or [],
-            settings=settings,
-        )
-    except ValidationError as exc:
-        raise ScenarioError(f"site file {path}: {_fmt_validation(exc)}") from None
+        entries = _extends_paths(data.get("extends"))
+    except ScenarioError as exc:
+        raise ScenarioError(f"{what}: {exc}" if what else str(exc)) from None
+    for entry in entries:
+        target = (path.parent / Path(entry).expanduser()).resolve()
+        if not target.is_relative_to(root):
+            msg = f"key 'extends': {entry} is outside the project folder {root}"
+            raise ScenarioError(f"{what}: {msg}" if what else msg)
+        if target in stack:
+            chain = [*stack[stack.index(target):], target]
+            raise ScenarioError(
+                f"extends: cycle: {' -> '.join(_rel(p, root) for p in chain)}")
+        out = merge(out, _base(target, root, (*stack, target)))
+    return out
+
+
+def _base(path: Path, root: Path, stack: tuple[Path, ...]) -> dict:
+    """One base file, its own bases merged under it, its strings tagged with its folder."""
+    data = _read_yaml(path, "base file")
+    what = f"base file {path}"
+    _check_keys(data, what)
+    return merge(_bases(data, path, root, stack, what), tag_strings(data, path.parent))
+
+
+def _layers(path: Path) -> tuple[dict, dict]:
+    """The scenario's own raw mapping (untagged) and the merged mapping of all its bases."""
+    own = _read_yaml(path, "scenario")
+    _check_keys(own, f"scenario {path}")
+    return own, _bases(own, path, path.parent, (path,), "")
 
 
 def _existing(value: Any, base: Path, key: str) -> Path:
@@ -436,7 +466,7 @@ def _caption_template(value: Any, base: Path) -> Path | None:
 
 
 def _parse_style(raw: dict, base: Path, where: str) -> Style:
-    """Validate a (site or scenario) ``style:`` mapping; paths resolve against ``base``."""
+    """Validate a scenario ``style:`` mapping; paths resolve against ``base`` (or their base file)."""
     try:
         return Style(
             caption_font=None if raw.get("caption_font") is None
@@ -451,7 +481,7 @@ def _parse_style(raw: dict, base: Path, where: str) -> Style:
 
 
 def _parse_settings(data: dict, style: dict, base: Path, file_where: str, prefix: str) -> dict:
-    """The settings Tree of a site or scenario file: its ``timing``, ``output`` and ``audio``
+    """The settings Tree of a scenario (bases merged in): its ``timing``, ``output`` and ``audio``
     blocks and the nested blocks of its ``style`` mapping. ``file_where`` names the file in
     unknown-key errors (``scenario x.yaml: unknown key 'output.size'``); ``prefix`` goes
     before block-relative errors (``timing: key 'fade': ...``)."""
@@ -546,10 +576,8 @@ def _parse_card(which: str, raw: Any, root: Path) -> Card | None:
 
 
 def effective_style(sc: "Scenario") -> Style:
-    """Per key: the scenario's ``style`` value if set, else the site's."""
-    own, site = sc.style, sc.site.style
-    return Style(**{k: getattr(own, k) if getattr(own, k) is not None else getattr(site, k)
-                    for k in Style.model_fields})
+    """The scenario's flat style (bases are merged into it at load)."""
+    return sc.style
 
 
 def _parse_viewport(value: Any) -> tuple[int, int]:
@@ -635,9 +663,8 @@ def _languages(data: dict, path: Path) -> list[str]:
 def scenario_languages(path: Path) -> list[str]:
     """The canonical language tags a scenario declares ([] without ``languages:``)."""
     path = Path(path).resolve()
-    data = _read_yaml(path, "scenario")
-    _reject_unknown(data, SCENARIO_KEYS, f"scenario {path}")
-    return _languages(data, path)
+    own, inherited = _layers(path)
+    return _languages(merge(inherited, own), path)
 
 
 def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | None:
@@ -662,18 +689,25 @@ def _pick_language(languages: list[str], lang: str | None, path: Path) -> str | 
 def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = None) -> Scenario:
     path = Path(path).resolve()
     root = path.parent
-    data = _read_yaml(path, "scenario")
-    _reject_unknown(data, SCENARIO_KEYS, f"scenario {path}")
-    languages = _languages(data, path)
+    own, inherited = _layers(path)
+    merged = merge(inherited, own)
+    languages = _languages(merged, path)
     lang = _pick_language(languages, lang, path)
     try:
-        data = resolve_sets({k: v for k, v in data.items() if k != "languages"}, languages, lang)
+        data = resolve_sets({k: v for k, v in merged.items() if k != "languages"}, languages, lang)
     except ValueError as exc:
         raise ScenarioError(f"scenario {path.name}: {exc}") from None
-    site_name = data.get("site")
-    if not site_name:
-        raise ScenarioError("missing key 'site'")
-    site = load_site(root / "sites" / f"{site_name}.yaml", languages=languages, lang=lang)
+    raw_scenes = data.get("scenes")
+    if not isinstance(raw_scenes, dict) or not raw_scenes:
+        raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
+    if not data.get("base_url"):
+        raise ScenarioError("missing key 'base_url'")
+    sections = {}
+    for key, allowed in SECTION_KEYS.items():
+        sections[key] = data.get(key) or {}
+        if not isinstance(sections[key], dict):
+            raise ScenarioError(f"scenario {path}: {key!r} must be a mapping")
+        _reject_unknown(sections[key], allowed, f"scenario {path}", f"{key}.")
     raw_style = data.get("style") or {}
     if not isinstance(raw_style, dict):
         raise ScenarioError(f"scenario {path}: 'style' must be a mapping")
@@ -681,9 +715,6 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
     style = _parse_style(raw_style, root, "style")
     intro = _parse_card("intro", data.get("intro"), root)
     outro = _parse_card("outro", data.get("outro"), root)
-    raw_scenes = data.get("scenes")
-    if not isinstance(raw_scenes, dict) or not raw_scenes:
-        raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
     scenes = {}
     for name, raw in raw_scenes.items():
         name = str(name)
@@ -694,7 +725,14 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
         if name in RESERVED_SCENES:
             raise ScenarioError(f"scene {name!r}: name is reserved")
         scenes[name] = _parse_scene(name, raw, root)
+    site_blur, own_blur = _blur(own, inherited, data, languages, lang)
     try:
+        site = Site(
+            base_url=data["base_url"],
+            auth_hook=_resolve(sections["auth"].get("hook"), root),
+            browser_executable=_resolve(sections["browser"].get("executable"), root),
+            blur=site_blur,
+        )
         sc = Scenario(
             name=path.stem,
             path=path,
@@ -705,7 +743,7 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
             intro=intro,
             outro=outro,
             scenes=scenes,
-            blur=data.get("blur") or [],
+            blur=own_blur,
             style=style,
             settings=settings,
             lang=lang,
@@ -714,6 +752,19 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
         raise ScenarioError(f"scenario {path.name}: {_fmt_validation(exc)}") from None
     _check_settings(sc, fetch_voices)
     return sc
+
+
+def _blur(own: dict, inherited: dict, data: dict, languages: list[str],
+          lang: str | None) -> tuple[Any, Any]:
+    """(site part, scenario part) of the effective blur list (``split_blur``): a scenario that
+    repeats its bases' list first keeps that part as the site's, as with a site file."""
+    if own.get("blur") is None:
+        return split_blur(data.get("blur"), None)
+    try:
+        base_blur = resolve_sets(inherited.get("blur"), languages, lang)
+    except ValueError:
+        base_blur = None
+    return split_blur(base_blur, data.get("blur"))
 
 
 def _check_settings(sc: Scenario, fetch_voices: bool = False) -> None:
@@ -756,18 +807,14 @@ def _check_voices(sc: Scenario, video: Any, fetch: bool) -> None:
 
 def _resolve_tts(sc: Scenario, fetch: bool) -> None:
     """A preset ``audio.tts`` that will speak: find its voice and engine now (a load error
-    otherwise), and keep the resolved preset in the layer that set it. A voice that is not
+    otherwise), and keep the resolved preset in the scenario's settings. A voice that is not
     installed is downloaded with ``fetch`` (``annai build``), else marked missing (``status``
     and ``record`` never download; the build refuses a missing voice)."""
     from annai.voices import TtsPreset, resolve_preset  # annai.voices imports this module
 
-    for tree in (sc.settings, sc.site.settings):  # the scenario's tts overrides the site's
-        value = tree.get("audio", {}).get("tts")
-        if value is None:
-            continue
-        if isinstance(value, TtsPreset) and value.model is None:
-            tree["audio"]["tts"] = resolve_preset(value, fetch)
-        return
+    value = sc.settings.get("audio", {}).get("tts")
+    if isinstance(value, TtsPreset) and value.model is None:
+        sc.settings["audio"]["tts"] = resolve_preset(value, fetch)
 
 
 def _check_zooms(name: str, scene: Scene, max_scale: float) -> None:

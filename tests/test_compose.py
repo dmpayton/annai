@@ -558,10 +558,8 @@ def test_scene_override_hides_the_cursor_in_that_scene_only(tmp_path, grey_mp4):
     from annai.models import load_scenario
     from annai.settings import effective_settings
     import yaml
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "demo.yaml").write_text(yaml.safe_dump({"base_url": "http://x"}))
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": {
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "scenes": {
         "a": {"steps": [{"go": "/"}], "style": {"cursor": {"style": "none"}}},
         "b": {"steps": [{"go": "/"}]}}}))
     sc = load_scenario(path)
