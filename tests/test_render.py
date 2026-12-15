@@ -635,7 +635,7 @@ def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
     r = geo.radius  # the bottom corners are rounded: the background shows there
     assert a[y + 1:y + h - r, x + 1:x + w - 1].max() <= 8  # the content rect is black
     assert a[y + h - r:y + h - 1, x + r:x + w - r].max() <= 8
-    assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the default background
+    assert abs(a[10, 10] - (0x64, 0x74, 0x8B)).max() <= 3  # the default background
     below = a[wy + wh + 30, wx + ww // 2]
     assert below.sum() < a[10, 10].sum() - 15  # the shadow darkens the background
     bar = a[wy:wy + geo.bar, wx:wx + ww]
@@ -683,7 +683,7 @@ def test_device_and_mail_frame_pngs(tmp_path, chromium):
     dot = a[by + bezel // 2, bx + bw // 2]
     assert abs(dot - (0x9A, 0x9C, 0xA5)).max() <= 12  # the camera dot
     assert a[by + bezel // 2, bx + bw // 2 + 40].min() > 200  # bezel beside the dot
-    assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the window's default background
+    assert abs(a[10, 10] - (0x64, 0x74, 0x8B)).max() <= 3  # the window's default background
     assert a[by + bh + 8, bx + bw // 2].sum() < a[10, 10].sum() - 10  # the shadow
 
     geo = layout(look, VIEWPORT, 1, screen=(390, 844),
@@ -752,7 +752,7 @@ def test_device_frame_has_no_seam_under_an_odd_px_screen(tmp_path, chromium):
     from annai.stage import device_html, layout
 
     look = resolve({"output": {"size": "720p", "scale": 2}, "style.frame": {"window": "tablet"}})
-    geo = layout(look, (640, 360), 2, screen=(820, 1180))
+    geo = layout(look, (640, 360), 2, screen=(768, 1024))
     x, y, w, h = geo.content
     assert geo.u == 2 and y % 2 == 1  # the screen top is a half CSS px
     job = RenderJob(html=device_html(geo, look.frame), file=None, viewport=(640, 360),

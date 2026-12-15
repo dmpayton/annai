@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from annai.settings import DEFAULT_SETTINGS, OutputLook, resolve
@@ -532,8 +534,8 @@ def bezel_ratio(geo):
 
 
 def test_device_constants():
-    assert BEZEL == {"phone": 0.035, "tablet": 0.05}
-    assert BODY_RADIUS == {"phone": 0.13, "tablet": 0.10}
+    assert BEZEL == {"phone": 0.025, "tablet": 0.035}
+    assert BODY_RADIUS == {"phone": 0.10, "tablet": 0.07}
     assert DEVICE_WINDOWS == ("phone", "tablet") and MAIL_HEADER == 96
     from annai.stage import CAMERA, TOUCH_MAIL_HEADER
     assert CAMERA == 0.4 and TOUCH_MAIL_HEADER == 64
@@ -549,10 +551,26 @@ def test_layout_phone_in_a_1080p_canvas():
     assert w % 2 == h % 2 == 0 and bw == w + 2 * bezel and bh == h + 2 * bezel and y - by == bezel
     assert bh <= 1080 - 2 * 72 and abs(bx - (1920 - bx - bw)) <= 1  # padding 48 * u, centred
     assert abs(w / h - 390 / 844) < 2 / h
-    assert geo.radius == round(0.13 * bw) - bezel
-    # by hand: room 1776x936, f = 936 / (844 + 27.3) -> a 418x906 screen, bezel
-    # round(13.65 * f) = 15, a 448x936 body (the body's height fills the room)
-    assert (bezel, w, h, bw, bh) == (15, 418, 906, 448, 936)
+    assert geo.radius == round(0.10 * bw) - bezel
+    # by hand: room 1776x936, f = 936 / (844 + 19.5) = 1.084 -> a 422x914 screen, bezel
+    # round(9.75 * f) = 11, a 444x936 body (the body's height fills the room), radius
+    # round(0.10 * 444) - 11 = 33
+    assert (bezel, w, h, bw, bh) == (11, 422, 914, 444, 936) and geo.radius == 33
+
+
+def test_status_bar_clears_the_rounded_screen_corners():
+    # the clock's text box (font 0.5 * bar, left pad 0.05 * screen width) and the glyphs' box
+    # (0.42 * bar high, same right pad) must lie inside the screen's corner arc
+    cases = (("phone", (390, 844), 28), ("tablet", (820, 1180), 24), ("tablet", (1180, 820), 24))
+    for device, screen, bar in cases:
+        geo = layout(phone_look(window=device), (1280, 720), 1, screen=screen,
+                     strips=(("status", bar), ("address", 44)))
+        w, r = geo.content[2], geo.radius
+        sbar = geo.strips[0][1]  # the status strip in canvas px
+        pad = 0.05 * w
+        for height in (0.5 * sbar, 0.42 * sbar):
+            top = (sbar - height) / 2
+            assert math.hypot(max(0, r - pad), max(0, r - top)) <= r, (device, screen, r, pad, top)
 
 
 def test_layout_device_proportions_ignore_u():
@@ -562,8 +580,8 @@ def test_layout_device_proportions_ignore_u():
     # padding is 48 * u, so compare the bezel and radius ratios, not the rects
     for ra, rb in zip(bezel_ratio(a), bezel_ratio(b)):
         assert ra == pytest.approx(rb, abs=0.01)
-    assert bezel_ratio(a)[0] == pytest.approx(0.035, abs=0.01)
-    assert bezel_ratio(a)[1] == pytest.approx(0.13, abs=0.01)
+    assert bezel_ratio(a)[0] == pytest.approx(0.025, abs=0.01)
+    assert bezel_ratio(a)[1] == pytest.approx(0.10, abs=0.01)
 
 
 def test_layout_tablet_portrait_and_landscape():
@@ -573,10 +591,10 @@ def test_layout_tablet_portrait_and_landscape():
         x, y, w, h = geo.content
         assert geo.device == "tablet" and geo.page == (sw, sh)
         assert (h > w) == (sh > sw) and abs(w / h - sw / sh) < 2 / min(w, h)
-        assert bezel_of(geo) / min(w, h) == pytest.approx(0.05, abs=0.01)
+        assert bezel_of(geo) / min(w, h) == pytest.approx(0.035, abs=0.01)
         bx, by, bw, bh = geo.window
         assert bx >= 72 and by >= 72 and bx + bw <= 1920 - 72 and by + bh <= 1080 - 72
-        assert geo.radius == round(0.10 * min(bw, bh)) - bezel_of(geo)
+        assert geo.radius == round(0.07 * min(bw, bh)) - bezel_of(geo)
 
 
 def test_layout_device_in_a_portrait_canvas():
@@ -783,7 +801,8 @@ def test_device_html_draws_body_screen_and_camera_and_loads_nothing():
     assert f"top: {_css_px((by + bezel / 2 - dot / 2) / u)}" in page
     assert f"0 {_css_px(0.02 * bh / u)} {_css_px(0.05 * bh / u)} rgba(0,0,0,.45)" in page
     assert 'id="strip"' not in page  # no email header
-    assert "background: #1e293b" in page  # the window's default background
+    assert "box-shadow: 0 0 0 1px rgba(0,0,0,.12)" in page  # the light theme's rim
+    assert "background: #64748b" in page  # the window's default background
 
 
 def test_device_html_dark_theme_no_shadow_and_safe_values():
@@ -793,6 +812,7 @@ def test_device_html_dark_theme_no_shadow_and_safe_values():
     page = device_html(geo, replace(look.frame, theme="dark", shadow=False))
     assert "#1b1b1f" in page and "#3a3a40" in page and "#e4e5ea" not in page
     assert "rgba(0,0,0,.45)" not in page and "box-shadow: none" in page
+    assert "box-shadow: 0 0 0 1px rgba(255,255,255,.18)" in page  # the dark theme's rim, kept
     bad = FrameLook(window="phone", background="red;}</style><script>x()</script>")
     page = device_html(geo, bad)
     assert "<script>" not in page and "x()" not in page and "background: #000" in page

@@ -92,8 +92,8 @@ MAIL_HEADER = 96  # CSS px, the mail window's header (From, To, Subject) under i
 MAIL_PAD_TOP, MAIL_PAD_BOTTOM, MAIL_LINE, MAIL_GAP = 4, 14, 22, 6
 MAIL_LINES = ("from", "to", "date")  # the header block's lines; the subject is the title
 DEVICE_WINDOWS = ("phone", "tablet")  # internal windows: a device body around the screen
-BEZEL = {"phone": 0.035, "tablet": 0.05}  # of the screen's short side
-BODY_RADIUS = {"phone": 0.13, "tablet": 0.10}  # of the body's short side
+BEZEL = {"phone": 0.025, "tablet": 0.035}  # of the screen's short side
+BODY_RADIUS = {"phone": 0.10, "tablet": 0.07}  # of the body's short side
 CAMERA = 0.4  # the camera dot's diameter over the bezel
 
 
@@ -279,6 +279,8 @@ def _frame_background(look: FrameLook) -> str:
 
 # The device body and camera dot colours by theme.
 _DEVICE_THEMES = {"light": ("#e4e5ea", "#9a9ca5"), "dark": ("#1b1b1f", "#3a3a40")}
+# The 1 CSS px ring drawn outside the body by theme: light on a dark body, dark on a light one.
+_RIM_COLORS = {"light": "rgba(0,0,0,.12)", "dark": "rgba(255,255,255,.18)"}
 
 
 def _sender(value: str, bold: bool) -> str:
@@ -374,6 +376,7 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
         "background": _frame_background(look),
         "body_x": px(bx), "body_y": px(by), "body_w": px(bw), "body_h": px(bh),
         "body_radius": px(bezel + geo.radius), "body_color": body_color,
+        "rim_color": _RIM_COLORS.get(look.theme, _RIM_COLORS["light"]),
         "shadow": (f"0 {px(0.02 * bh)} {px(0.05 * bh)} rgba(0,0,0,.45)"
                    if look.shadow and geo.window is not None else "none"),
         "screen_x": px(x), "screen_y": px(y - geo.bar), "screen_w": px(w),
