@@ -328,6 +328,7 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
         "theme_bg": theme_bg, "theme_fg": theme_fg,
         "strip_pad": px(0.05 * w), "strip_gap": px(0.04 * geo.bar),
         "subject_size": px(0.27 * geo.bar), "meta_size": px(0.21 * geo.bar),
+        "divider": _css_px(1 / u),  # one device px, as mail.html's
         "strip": strip,
     })
 
@@ -335,8 +336,8 @@ def device_html(geo: Geometry, look: FrameLook, header: Mapping[str, str] | None
 def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
     """The frame page of the mail window: the window as ``frame_html`` draws it (radius,
     shadow, theme) without traffic lights or URL field, the subject centred in its title bar
-    (``BAR`` CSS px), then the header block (``geo.bar`` less the title bar) of From (name bold, ``<address>`` muted),
-    To and Date lines over a divider. A missing value drops its line. Loads nothing by URL."""
+    (``BAR`` CSS px), then the header block (``geo.bar`` less the title bar) of From (name
+    bold, ``<address>`` muted), To and Date lines over a divider. A missing value drops its line. Loads nothing by URL."""
     from annai.render import _fill  # render imports cache, which imports this module
     u = geo.u
     wx, wy, ww, wh = geo.window or (0, 0, 0, 0)
@@ -363,12 +364,20 @@ def mail_html(geo: Geometry, look: FrameLook, header: Mapping[str, str]) -> str:
     })
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def _origin(parts) -> tuple[str, int | None]:
-    """``(hostname lowercased, port)`` of a split URL; a bad port counts as none."""
+    """``(hostname lowercased, port)`` of a split URL, a missing port being the scheme's
+    default (``http://localhost`` is ``localhost:80``); a bad port counts as none."""
     try:
-        return (parts.hostname or "").lower(), parts.port
+        port = parts.port
     except ValueError:
-        return (parts.hostname or "").lower(), None
+        port = None
+    else:
+        if port is None:
+            port = _DEFAULT_PORTS.get(parts.scheme.lower())
+    return (parts.hostname or "").lower(), port
 
 
 def _shown_url(base_url: str, path: str, host: str | None = None) -> str:

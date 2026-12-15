@@ -226,7 +226,9 @@ class Ctx:
         """The pointer position; the first use puts it at the viewport centre."""
         if self._pos is None:
             size = self.page.viewport_size or {}
-            w, h = size.get("width") or self.scenario.viewport[0], size.get("height") or self.scenario.viewport[1]
+            w, h = size.get("width"), size.get("height")
+            if not (w and h):  # the scene's device's viewport, as its context was opened
+                w, h = device_viewport(self.scenario, self.scene)
             self._pos = (w / 2, h / 2)
             self.page.mouse.move(*self._pos)
         return self._pos

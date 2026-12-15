@@ -9,6 +9,8 @@ PHONE_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like 
 TABLET_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
              "Chrome/131.0.0.0 Safari/537.36")
 _EMAIL_SUFFIXES = (".eml",)
+# Stills Chromium renders (the blur selectors apply to them); anything else is a raster.
+MARKUP_STILLS = (".html", ".htm", ".svg")
 
 
 def scene_device(sc: Scenario, scene: str) -> str:

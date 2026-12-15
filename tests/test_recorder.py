@@ -943,3 +943,18 @@ def test_auth_hook_runs_against_the_touch_context(tmp_path, monkeypatch):
     assert (c.device, c.touch) == ("phone", True)
     tl = c.log.result()
     assert (tl.device, tl.viewport) == ("phone", (390, 844))
+
+
+def test_first_pointer_position_falls_back_to_the_device_viewport(tmp_path):
+    """Without a page viewport size the pointer starts at the centre of the scene's device
+    viewport, not the scenario's desktop one."""
+    from annai.models import Scene, Step
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h"), viewport=(1280, 720),
+                  scenes={"a": Scene(steps=[Step(verb="hold", arg=0.0)], device="phone")})
+    page = _FakePage()
+    page.viewport_size = None
+    log = TimelineLog((390, 844), device="phone")
+    log.begin()
+    c = Ctx(page, sc, "a", log, device="phone")
+    assert c._position() == (195, 422)

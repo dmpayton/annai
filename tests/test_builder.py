@@ -1645,6 +1645,14 @@ def test_scene_geometry_touch_recorded_scene_frames_the_device_viewport(tmp_path
     assert geo.canvas == video.canvas and geo.u == video.u and geo.page == (390, 844)
 
 
+@pytest.mark.parametrize("device", ["phone", "tablet"])
+def test_unreadable_touch_raster_still_names_the_scene(tmp_path, fakes, device):
+    sc = load(tmp_path, {"scenes": {"s": {"still": "still.png", "device": device}}})
+    (sc.path.parent / "still.png").write_bytes(b"not a png")
+    with pytest.raises(BuildError, match=r"^scene s: "):
+        build(sc)
+
+
 def test_scene_geometry_touch_stills(tmp_path):
     root = tmp_path / "imgs"
     root.mkdir()
@@ -1689,6 +1697,24 @@ def test_mixed_wrong_sizes_keep_the_desktop_wording(tmp_path, fakes):
     assert str(e.value) == (
         "scenes recorded at another size than the scenario viewport 640x360: d (320x180), "
         "p (400x800; phone 390x844). Re-record them: annai record t.yaml d p")
+
+
+@pytest.mark.parametrize("filmed, now, extra", [
+    ("desktop", "tablet", {"viewport": "820x1180"}),
+    ("tablet", "desktop", {"viewport": "820x1180"}),
+    ("tablet", "phone", {"devices": {"phone": {"viewport": "820x1180"}}}),
+])
+def test_scene_filmed_on_another_device_at_the_same_size_is_not_reused(tmp_path, fakes,
+                                                                       filmed, now, extra):
+    """A clip filmed on another device at the same viewport passes the size check, but its
+    marker (pointer or taps) is the old device's: the build refuses it, --strict or not."""
+    sc = load(tmp_path, {**extra, "scenes": {"t": {**REC, "device": now}}})
+    record_touch(sc, "t", (820, 1180), device=filmed)
+    with pytest.raises(BuildError) as e:
+        build(sc)
+    assert fakes["render"] == 0
+    assert str(e.value) == (f"scenes recorded on another device: t ({filmed}; now {now}). "
+                            f"Re-record them: annai record t.yaml t")
 
 
 def test_touch_scene_at_its_device_viewport_passes_the_size_check(tmp_path, fakes, device_frames):
@@ -1833,6 +1859,7 @@ def test_touch_geometry_upscale_warned_once(tmp_path, fakes, device_frames):
 # --- email scenes (Task 7) -----------------------------------------------------------------
 
 from annai.stage import BAR, MAIL_HEADER, TOUCH_MAIL_HEADER, mail_header_height, mail_html  # noqa: E402
+from annai.mail import email_view  # noqa: E402
 
 _EML = (b"From: Taskboard <n@t.app>\r\nSubject: Overdue\r\nDate: Mon 8:02 AM\r\n"
         b"Content-Type: text/html; charset=utf-8\r\n\r\n<p style='color:red'>Body</p>\r\n")
@@ -1856,7 +1883,8 @@ def test_desktop_email_still_renders_offline_in_a_mail_window(tmp_path, fakes, s
     geo = layout(look, sc.viewport, 2,
                  mail_header=mail_header_height({"from": "A", "date": "Mon"}))
     assert geo.bar == round((BAR + mail_header_height({"from": "x", "date": "y"})) * geo.u)
-    assert scene_geometry(sc, "m", look, layout(effective_settings(sc), sc.viewport, 2)) == geo
+    assert scene_geometry(sc, "m", look, layout(effective_settings(sc), sc.viewport, 2),
+                          email_view(sc, "m")[0]) == geo
     page = mail_html(geo, look.frame, {"from": "A <a@x.org>", "subject": "Hi <b>",
                                        "date": "Mon"})
     assert [j.html for j in fakes["jobs"] if j.html == page] == [page]

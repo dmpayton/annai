@@ -1002,10 +1002,8 @@ def test_mail_html_is_hashed_for_email_scenes_only(monkeypatch, tmp_path):
     assert {n: after[n] != again[n] for n in names} == {"a": True, "m": False, "s": True}
 
 
-def test_frame_asset_constants():
+def test_compose_assets_unchanged():
     from annai import cache
-    assert (cache.DEVICE_ASSET, cache.MAIL_ASSET, cache.FRAME_ASSET) == (
-        "device.html", "mail.html", "frame.html")
     assert cache.COMPOSE_ASSETS == ("caption.html", "card.html")
 
 

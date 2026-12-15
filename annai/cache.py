@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
-from annai.devices import device_viewport, is_email, is_touch, scene_device
+from annai.devices import MARKUP_STILLS, device_viewport, is_email, is_touch, scene_device
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
@@ -31,11 +31,8 @@ _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
-FRAME_ASSET = "frame.html"  # hashed only when the build draws a frame (stage.draws_frame)
-# The device and mail windows' frame pages, hashed in place of frame.html for touch-device and
-# email scenes only (stage.frame_asset): frame.html stays out of their fingerprints.
-DEVICE_ASSET = "device.html"
-MAIL_ASSET = "mail.html"
+# The frame page a scene's frame is drawn with (frame.html, device.html or mail.html) is
+# hashed only when one is drawn: stage.frame_asset names it.
 HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
@@ -237,7 +234,7 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
         else:
             email = is_email(s)
             # A page Chromium renders (an .eml body too): the blur selectors apply to it.
-            vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
+            vector = s.still is not None and s.still.suffix.lower() in MARKUP_STILLS
             blur = [list(sc.site.blur), list(sc.blur)] if vector or email else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
             if email:  # the scene's header keys (an .eml's own are in its bytes, below)

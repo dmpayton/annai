@@ -179,9 +179,7 @@ def plan_overlay(tl: Timeline, captions: list[tuple[float, float, np.ndarray]], 
                     break
                 c = sprite.shape[0] // 2
                 out.append(_Still(sprite, *_int_xy(x - c, y - c), s, e))
-    if touch:
-        return plan
-    points = _relative_cursor(tl)
+    points = () if touch else _relative_cursor(tl)
     if cursor.style != "none" and points and points[0][0] < length:
         hx, hy = cursor_hotspot(cursor.style, cursor.size, scale)
         plan.cursor = _Moving(cursor_sprite(cursor.style, cursor.size, scale), points,

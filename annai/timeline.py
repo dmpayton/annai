@@ -5,6 +5,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -49,7 +50,7 @@ class Timeline(BaseModel):
     focus: list[tuple[float, float, float, float, float]] = []
     # The device the clip was filmed on (annai/devices.py). Left out of the file for desktop,
     # so desktop timeline files stay as they were.
-    device: str = "desktop"
+    device: Literal["desktop", "phone", "tablet"] = "desktop"
 
 
 def timeline_tail(tl: Timeline) -> float:

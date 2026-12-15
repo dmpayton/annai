@@ -551,8 +551,9 @@ class OutputLook:
 @dataclass(frozen=True)
 class FrameLook:
     """``style.frame``, video-wide. ``url``: True shows the scene's page URL, False hides the
-    field, a string is shown as is. ``host`` replaces ``base_url``'s host:port in the shown URL. ``padding`` (CSS px) and ``background`` (a safe colour or
-    an image path) are resolved: their defaults depend on ``window`` (see ``resolve``).
+    field, a string is shown as is. ``host`` replaces ``base_url``'s host:port in the shown
+    URL. ``padding`` (CSS px) and ``background`` (a safe colour or an image path) are
+    resolved: their defaults depend on ``window`` (see ``resolve``).
     ``window`` is ``none``, ``browser`` or ``plain`` as written, or one of the internal values
     ``phone``, ``tablet`` (a touch scene's device) and ``mail`` (a desktop email scene) that
     ``effective_settings`` sets per scene (``devices.scene_window``); they cannot be written."""

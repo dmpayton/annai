@@ -9,7 +9,7 @@ from email.policy import SMTP
 import pytest
 import yaml
 
-from annai.mail import MailError, email_header, read_eml
+from annai.mail import MailError, email_view, read_eml
 from annai.models import load_scenario
 
 
@@ -142,11 +142,11 @@ def _scenario(tmp_path, scene):
     return load_scenario(path)
 
 
-def test_email_header_scene_keys_win(tmp_path):
+def test_email_view_header_scene_keys_win(tmp_path):
     path = eml(tmp_path, plain="x", subject="A", sender="a@x.org",
                date="Mon, 14 Dec 2026 08:02:00 +0000")
     sc = _scenario(tmp_path, {"still": path.name, "email": {"subject": "B", "to": "t@x.org"}})
-    assert email_header(sc, "m") == {"from": "a@x.org", "subject": "B",
+    assert email_view(sc, "m")[0] == {"from": "a@x.org", "subject": "B",
                                      "date": "Mon, 14 Dec 2026 08:02:00 +0000", "to": "t@x.org"}
 
 
@@ -156,13 +156,13 @@ def test_read_eml_keeps_an_informal_date_and_decodes_names(tmp_path):
     assert read_eml(path)[0] == {"date": "Mon 8:02 AM", "from": "José <j@x.org>"}
 
 
-def test_email_header_of_an_html_still_is_its_email_keys(tmp_path):
+def test_email_view_header_of_an_html_still_is_its_email_keys(tmp_path):
     (tmp_path / "m.html").write_text("<p>x</p>")
     sc = _scenario(tmp_path, {"still": "m.html", "email": {"subject": "B"}})
-    assert email_header(sc, "m") == {"subject": "B"}
+    assert email_view(sc, "m")[0] == {"subject": "B"}
 
 
-def test_email_header_of_an_eml_without_email_keys(tmp_path):
+def test_email_view_header_of_an_eml_without_email_keys(tmp_path):
     path = eml(tmp_path, plain="x", subject="A")
     sc = _scenario(tmp_path, {"still": path.name})
-    assert email_header(sc, "m") == {"subject": "A"}
+    assert email_view(sc, "m")[0] == {"subject": "A"}

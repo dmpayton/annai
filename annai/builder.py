@@ -24,9 +24,9 @@ from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip,
     fill_image, fit_image, image_clip, scene_clip, write_outputs, write_video,
 )
-from annai.devices import device_viewport, is_email, is_touch, scene_device
+from annai.devices import MARKUP_STILLS, device_viewport, is_email, is_touch, scene_device
 from annai.languages import tag_slug
-from annai.mail import MailError, email_header, read_eml
+from annai.mail import MailError, email_view
 from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
@@ -150,20 +150,17 @@ def _voiced_hold(hold: float, fade: float, voice: float) -> float:
     return max(hold, fade + voice + VOICE_PAD + fade)
 
 
-_MARKUP = (".html", ".htm", ".svg")  # stills rendered by Chromium; anything else is a raster
-
-
 def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
                    header: dict[str, str] | None = None) -> Geometry:
     """Where scene ``name`` (``look``: its settings) goes on the canvas. Cards and desktop
     scenes share ``video_geo``; a desktop email scene has its mail window (``look`` says
-    so), its header block as tall as ``header`` (the scene's ``email_header``, read when not
-    given) needs. A touch scene's page is its device's screen: the device viewport for a recorded
-    scene or an HTML/SVG still (rendered at that viewport), less the email header strip for
-    an email scene, the image's own px size for a raster still, whose page is then the screen
-    as shown (the image is filled to it, never resized again). The canvas and ``u`` stay the
-    scenario's. Raises ValueError (no room for the page; MailError, an unreadable .eml) or
-    OSError (an unreadable image)."""
+    so), its header block as tall as ``header`` needs (the scene's header as ``email_view``
+    gives it: required for a desktop email scene). A touch scene's page is its device's
+    screen: the device viewport for a recorded scene or an HTML/SVG still (rendered at that
+    viewport), less the email header strip for an email scene, the image's own px size for a
+    raster still, whose page is then the screen as shown (the image is filled to it, never
+    resized again). The canvas and ``u`` stay the scenario's. Raises ValueError (no room for
+    the page) or OSError (an unreadable image)."""
     if name in ("_intro", "_outro"):
         return video_geo
     scale = look.output.scale
@@ -171,12 +168,11 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
     if not is_touch(scene_device(sc, name)):
         if not is_email(scene):
             return video_geo
-        shown = email_header(sc, name) if header is None else header
-        return layout(look, sc.viewport, scale, mail_header=mail_header_height(shown))
+        return layout(look, sc.viewport, scale, mail_header=mail_header_height(header))
     if is_email(scene):
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
                       header=TOUCH_MAIL_HEADER)
-    if scene.still is None or scene.still.suffix.lower() in _MARKUP:
+    if scene.still is None or scene.still.suffix.lower() in MARKUP_STILLS:
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name))
     with Image.open(scene.still) as img:
         size = img.size
@@ -314,6 +310,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         plans = []  # (name, kind, data)
         resized = []  # recorded scenes whose timeline viewport is not their device viewport
         rescaled = []  # recorded scenes filmed at another device scale than output.scale
+        redevice = []  # recorded scenes filmed on another device (at the same viewport)
         looks = {name: effective_settings(sc, name) for name in states}
         geos: dict[str, Geometry] = {}  # each scene's geometry: the video's, or its device's
         # email scene -> (its header as sorted pairs, the .eml body or None for an HTML still)
@@ -322,19 +319,15 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             try:
                 header = None
                 if name in sc.scenes and is_email(sc.scenes[name]):
-                    scene = sc.scenes[name]
-                    own, body = ({}, None)
-                    if scene.still.suffix.lower() == ".eml":  # read once: header and body
-                        own, body = read_eml(scene.still)
-                    header = {**own, **(scene.email or {})}  # as email_header gives it
+                    header, body = email_view(sc, name)
                     mails[name] = (tuple(sorted(header.items())), body)
                 geos[name] = scene_geometry(sc, name, looks[name], geo, header)
-            except (ValueError, MailError) as e:
+            except (ValueError, MailError, OSError) as e:  # OSError: an unreadable image
                 raise BuildError(f"scene {name}: {e}") from None
             g = geos[name]
-            filmed = name in sc.scenes and (sc.scenes[name].still is None
-                                            or sc.scenes[name].still.suffix.lower() in _MARKUP
-                                            or name in mails)
+            source = sc.scenes[name].still if name in sc.scenes else None
+            filmed = name in sc.scenes and (source is None or name in mails
+                                            or source.suffix.lower() in MARKUP_STILLS)
             if g is not geo and filmed:  # a raster still's page is never upscaled
                 upscaled = upscale_warning(g, scale)
                 if upscaled and upscaled not in warned:
@@ -379,6 +372,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     raise BuildError(f"scene {name}: timeline unreadable (run `annai record{_lang_flag(sc)}`)")
                 if tuple(tl.viewport) != tuple(device_viewport(sc, name)):
                     resized.append((name, tl.viewport))
+                elif tl.device != scene_device(sc, name):
+                    redevice.append((name, tl.device))
                 elif tl.scale != scale:
                     rescaled.append((name, tl.scale))
                 texts = caption_spans(tl, sc.scenes[name])
@@ -440,6 +435,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 f"scenes recorded at another size than {against}: "
                 f"{found}. Re-record them: annai record {sc.path.name} "
                 f"{' '.join(n for n, _ in resized)}{_lang_flag(sc)}")
+        if redevice:
+            # Even when not --strict: the clip's marker (a pointer or taps) and its frame
+            # would be the wrong device's.
+            found = ", ".join(f"{n} ({was}; now {scene_device(sc, n)})" for n, was in redevice)
+            raise BuildError(
+                f"scenes recorded on another device: {found}. Re-record them: annai record "
+                f"{sc.path.name} {' '.join(n for n, _ in redevice)}{_lang_flag(sc)}")
         if rescaled:
             # Before Chromium starts: the overlay would be drawn at the wrong scale.
             found = ", ".join(f"{n} (scale {was})" for n, was in rescaled)

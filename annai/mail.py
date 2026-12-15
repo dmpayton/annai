@@ -80,15 +80,12 @@ def read_eml(path: Path) -> tuple[dict[str, str], str]:
         raise MailError(f"{path.name}: cannot read the message: {exc}") from None
 
 
-def email_header(sc: Scenario, scene: str) -> dict[str, str]:
-    """The header an email scene shows: an ``.eml`` still's own (if any), then the scene's
-    ``email:`` keys over it."""
+def email_view(sc: Scenario, scene: str) -> tuple[dict[str, str], str | None]:
+    """What an email scene shows: its header (an ``.eml`` still's own, if any, then the
+    scene's ``email:`` keys over it) and the ``.eml`` body as an HTML page (None for an HTML
+    still, which renders from its file). The ``.eml`` is read once. Raises MailError."""
     s = sc.scenes[scene]
-    header = {}
+    own, body = ({}, None)
     if s.still is not None and s.still.suffix.lower() == ".eml":
-        msg = _message(s.still)
-        try:
-            header = _headers(msg)
-        except Exception as exc:
-            raise MailError(f"{s.still.name}: cannot read the message: {exc}") from None
-    return {**header, **(s.email or {})}
+        own, body = read_eml(s.still)
+    return {**own, **(s.email or {})}, body

@@ -329,3 +329,16 @@ def test_timeline_log_device():
 def test_shift_keeps_the_device():
     tl = make_tl(device="phone", start=1.0)
     assert shift_timeline(tl, 0.5).device == "phone"
+
+
+def test_timeline_device_is_desktop_phone_or_tablet(tmp_path):
+    """A hand-edited device is refused: the timeline is unreadable (re-record), never a
+    desktop clip drawn as touch."""
+    from pydantic import ValidationError
+    for device in ("desktop", "phone", "tablet"):
+        assert make_tl().model_copy(update={"device": device}).device == device
+    with pytest.raises(ValidationError):
+        type(make_tl())(**{**make_tl().model_dump(), "device": "watch"})
+    data = json.loads(make_tl().model_dump_json())
+    (tmp_path / "w.json").write_text(json.dumps({**data, "device": "watch"}))
+    assert load_timeline(tmp_path / "w.json") is None

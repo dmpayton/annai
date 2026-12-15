@@ -715,7 +715,6 @@ def test_layout_device_header_must_be_shorter_than_the_screen():
 
 # --- device and mail frame pages (Task 5 of devices) -----------------------------------------
 
-from annai.cache import DEVICE_ASSET, MAIL_ASSET  # noqa: E402
 from annai.stage import (  # noqa: E402
     CAMERA, TOUCH_MAIL_HEADER, _css_px, device_html, frame_asset, mail_html,
 )
@@ -818,9 +817,9 @@ def test_mail_html_address_only_escapes_and_drops_missing_lines():
 
 
 def test_frame_asset_by_window():
-    assert frame_asset(phone_look(), VP) == DEVICE_ASSET == "device.html"
-    assert frame_asset(phone_look(window="tablet"), VP) == DEVICE_ASSET
-    assert frame_asset(framed(window="mail"), VP) == MAIL_ASSET == "mail.html"
+    assert frame_asset(phone_look(), VP) == "device.html"
+    assert frame_asset(phone_look(window="tablet"), VP) == "device.html"
+    assert frame_asset(framed(window="mail"), VP) == "mail.html"
     assert frame_asset(framed(window="browser"), VP) == "frame.html"
     assert frame_asset(framed(window="plain"), VP) == "frame.html"
     assert frame_asset(framed(padding=20, background="#334155"), VP) == "frame.html"
@@ -842,6 +841,25 @@ from annai.stage import _shown_url  # noqa: E402
 ])
 def test_shown_url_replaces_the_base_host(path, expected):
     assert _shown_url("http://localhost:8765", path, "taskboard.app") == expected
+
+
+@pytest.mark.parametrize("base, path, expected", [
+    ("http://localhost", "http://localhost:80/a", "taskboard.app/a"),     # default port
+    ("http://localhost:80", "http://localhost/a", "taskboard.app/a"),
+    ("http://localhost:80", "/a", "taskboard.app/a"),
+    ("https://localhost", "https://localhost:443/a", "taskboard.app/a"),
+    ("https://localhost", "http://localhost/a", "localhost/a"),           # 80 is not 443
+    ("http://localhost", "http://localhost:8080/a", "localhost:8080/a"),
+    ("http://[::1]:8765", "/a", "taskboard.app/a"),                        # IPv6
+    ("http://[::1]:8765", "http://[::1]:9999/a", "[::1]:9999/a"),
+    ("http://[::1]", "http://[::1]:80/a", "taskboard.app/a"),
+    ("http://localhost:8765/app", "/tasks.html", "taskboard.app/app/tasks.html"),  # prefix
+    ("http://localhost:8765/app/", "http://localhost:8765/x", "taskboard.app/x"),
+])
+def test_shown_url_host_alias_default_ports_ipv6_and_prefix(base, path, expected):
+    """A missing port is the scheme's default when comparing; only host:port is replaced,
+    a base_url path prefix stays in the shown path."""
+    assert _shown_url(base, path, "taskboard.app") == expected
 
 
 def test_shown_url_without_host_is_unchanged():
