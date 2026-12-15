@@ -323,3 +323,22 @@ def test_per_language_null_survives_the_merge(tmp_path):
                                       "intro": {"en-us": {"card": "Hi"}, "es-us": None}})
     assert load_scenario(path, lang="en-us").intro.card == "Hi"
     assert load_scenario(path, lang="es-us").intro is None
+
+
+def test_bad_blur_in_a_base_set_is_an_error_not_replaced(tmp_path):
+    write(tmp_path, "base.yaml", {"base_url": "http://x", "languages": ["en-us", "es-us"],
+                                  "blur": {"en-us": ".api-key", "es-us": [".api-key"]}})
+    path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "blur": [".secret"],
+                                      "scenes": SCENES})
+    with pytest.raises(ScenarioError,
+                       match=r"^base file .*base\.yaml: key 'blur': must be a list of selectors$"):
+        load_scenario(path, lang="en-us")
+
+
+@pytest.mark.parametrize("blur", [".secret", [".a", 3], {"en-us": [None]}, 5])
+def test_bad_blur_in_the_scenario_names_it(tmp_path, blur):
+    write(tmp_path, "base.yaml", {"base_url": "http://x", "blur": [".api-key"]})
+    path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "blur": blur, "scenes": SCENES})
+    with pytest.raises(ScenarioError,
+                       match=r"^scenario .*t\.yaml: key 'blur': must be a list of selectors$"):
+        load_scenario(path)

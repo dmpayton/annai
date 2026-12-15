@@ -357,6 +357,20 @@ def _check_keys(data: dict, what: str) -> None:
         hint = SITE_HINT.format(name=name)
         raise ScenarioError(f"{what}: {hint}" if what.startswith("base file") else hint)
     _reject_unknown(data, SCENARIO_KEYS, what)
+    if not _is_blur(data.get("blur")):
+        raise ScenarioError(f"{what}: key 'blur': must be a list of selectors")
+
+
+def _is_selectors(value: Any) -> bool:
+    return value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+
+
+def _is_blur(value: Any) -> bool:
+    """A file's ``blur``: unset, a list of selectors, or a per-language set of them. Checked
+    per file before the merge, so a bad value can never be silently replaced (blur adds up)."""
+    if isinstance(value, dict):
+        return all(_is_selectors(v) for v in value.values())
+    return _is_selectors(value)
 
 
 def _extends_paths(value: Any) -> list[str]:
