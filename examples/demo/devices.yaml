@@ -1,4 +1,4 @@
-# annai demo: desktop, phone and tablet scenes in one video (see "Devices" in the main README).
+# annai demo: desktop, phone and tablet scenes in one video (see the Devices guide, docs/guides/devices.md).
 # Serve the app first: python -m http.server 8765 -d examples/demo/site
 title: Taskboard on every screen
 extends: base.yaml                # base_url, accent, blur

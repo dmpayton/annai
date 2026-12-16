@@ -1,7 +1,7 @@
 # Cards only: nothing is recorded, so `annai build` alone makes the video.
 # A styled built-in intro, a still, and an outro that is a hand-written HTML page.
 title: Card styles
-site: demo
+extends: base.yaml
 viewport: 1280x720
 
 intro:
