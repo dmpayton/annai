@@ -1049,3 +1049,139 @@ def test_address_segments_fixed_text_and_no_start(tmp_path):
     assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "Taskboard / home")]
     sc = _scenario(tmp_path / "y", {"a": {"steps": [{"click": "#x"}]}})
     assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]
+
+
+# --- captions and frames: beside a phone, clear of the band for other frames ---------------
+
+from annai.render import CAPTION_SHADOW, caption_position  # noqa: E402
+from annai.stage import SIDE_BUFFER, caption_band, has_caption  # noqa: E402
+
+PHONE_STRIPS = (("status", 28), ("address", 44))
+TABLET_STRIPS = (("status", 24), ("address", 44))
+BANDED = ["browser", "mail", "tablet"]
+
+
+def caption_box(look, geo):
+    """The one-line caption box's (top, bottom) on the canvas at ``look``'s size, placed the
+    way the overlay places the PNG (``caption_position``)."""
+    u = geo.u
+    box = (2 * 12 + look.caption.size * 1.25) * u  # caption.html: 12 px padding, 1.25 lines
+    shadow = round(CAPTION_SHADOW * u)
+    png = (400, round(box) + 2 * shadow)
+    x, y = caption_position(png, geo.canvas, position=look.caption.position,
+                            margin=look.caption.margin, u=u)
+    return y + shadow, y + shadow + round(box)
+
+
+def _replace_window(look, window):
+    from dataclasses import replace
+    return replace(look, frame=replace(look.frame, window=window))
+
+
+def framed_kinds(look, captioned=True):
+    """A layout per frame kind: browser window, mail window, phone, tablet."""
+    return {
+        "browser": layout(look, VP, 1, captioned=captioned),
+        "mail": layout(_replace_window(look, "mail"), VP, 1, captioned=captioned),
+        "phone": layout(_replace_window(look, "phone"), VP, 1, screen=(390, 844),
+                        strips=PHONE_STRIPS, captioned=captioned),
+        "tablet": layout(_replace_window(look, "tablet"), VP, 1, screen=(820, 1180),
+                         strips=TABLET_STRIPS, captioned=captioned),
+    }
+
+
+@pytest.mark.parametrize("size, margin", [(31, 22), (48, 60), (12, 0)])
+@pytest.mark.parametrize("kind", BANDED)
+def test_captioned_frame_bottom_sits_above_the_caption_box(kind, size, margin):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"size": size, "margin": margin}})
+    geo = framed_kinds(look)[kind]
+    top, _ = caption_box(look, geo)
+    x, y, w, h = geo.window
+    assert y + h <= top - round(16 * geo.u) + 1  # the gap, give or take rounding
+    assert y >= round(look.frame.padding * geo.u)  # the far edge keeps its padding
+    assert geo.caption_side == 0  # a centred caption
+
+
+@pytest.mark.parametrize("kind", BANDED)
+def test_captioned_frame_top_sits_below_a_top_caption_box(kind):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"position": "top"}})
+    geo = framed_kinds(look)[kind]
+    _, bottom = caption_box(look, geo)
+    x, y, w, h = geo.window
+    assert y >= bottom + round(16 * geo.u) - 1
+    assert y + h <= geo.canvas[1] - round(look.frame.padding * geo.u)
+
+
+@pytest.mark.parametrize("kind", ["browser", "mail", "phone", "tablet"])
+def test_captioned_frame_in_a_portrait_canvas_stays_clear(kind):
+    """No room beside a phone in a portrait canvas: the phone takes the band as well."""
+    look = resolve({"output": {"size": "1080p", "aspect": "9:16"},
+                    "style.frame": {"window": "browser"}})
+    geo = framed_kinds(look)[kind]
+    top, _ = caption_box(look, geo)
+    assert geo.window[1] + geo.window[3] <= top
+    assert geo.caption_side == 0
+
+
+@pytest.mark.parametrize("position", ["bottom", "top"])
+@pytest.mark.parametrize("size, margin", [(31, 22), (48, 60)])
+def test_captioned_phone_keeps_its_size_and_the_caption_sits_left_of_it(position, size, margin):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"position": position, "size": size, "margin": margin}})
+    plain = framed_kinds(look, captioned=False)["phone"]
+    geo = framed_kinds(look)["phone"]
+    assert geo.window == plain.window and geo.content == plain.content  # full size, in place
+    u = geo.u
+    left = round(margin * u)
+    # the box's widest extent: from the margin, caption_side px wide
+    assert geo.caption_side == geo.window[0] - left - round(SIDE_BUFFER * u)
+    assert left + geo.caption_side < geo.window[0]  # its right edge is left of the phone
+    shadow = round(CAPTION_SHADOW * u)
+    x, _ = caption_position((geo.caption_side + 2 * shadow, 100), geo.canvas, position=position,
+                            margin=margin, u=u, align="left")
+    assert x + shadow == left
+    assert x + shadow + geo.caption_side <= geo.window[0] - round(SIDE_BUFFER * u)
+
+
+def test_captioned_phone_off_centre_uses_the_free_width_to_its_left():
+    look = resolve({"output": {"size": "1920x1080"}, "style.frame": {"window": "browser"}})
+    phone = _replace_window(look, "phone")
+    geo = layout(phone, VP, 1, screen=(390, 844), strips=PHONE_STRIPS, captioned=True)
+    assert geo.caption_side == geo.window[0] - round(22 * geo.u) - round(SIDE_BUFFER * geo.u)
+    # 1080p: u 1.5, phone 444 wide at x 738: 738 - 33 - 48
+    assert geo.window == (738, 72, 444, 936) and geo.caption_side == 657
+
+
+def test_uncaptioned_frame_geometry_is_unchanged():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"}})
+    assert layout(look, VP, 1) == layout(look, VP, 1, captioned=False)
+    assert layout(look, VP, 1).window == (181, 72, 1558, 936)
+    phone = _replace_window(look, "phone")
+    plain = layout(phone, VP, 1, screen=(390, 844), strips=PHONE_STRIPS)
+    assert plain.window == (738, 72, 444, 936) and plain.caption_side == 0
+
+
+def test_unframed_scene_ignores_the_caption():
+    for tree in ({}, {"output": {"size": "1080p"}}, {"style.frame": {"padding": 20}}):
+        look = resolve(tree)
+        assert layout(look, VP, 1, captioned=True) == layout(look, VP, 1)
+
+
+def test_caption_band_formula():
+    look = resolve({})
+    # margin 22 + padding 2 x 12 + one 31 px line at 1.25 + a 16 px gap
+    assert caption_band(look.caption) == 22 + 24 + 38.75 + 16
+    big = resolve({"style.caption": {"size": 60, "margin": 40}})
+    assert caption_band(big.caption) == 40 + 24 + 75 + 16
+
+
+def test_has_caption():
+    from annai.models import Scene, Step
+    assert not has_caption(Scene(steps=[Step(verb="go", arg="/")]))
+    assert has_caption(Scene(caption="Hi", steps=[Step(verb="go", arg="/")]))
+    assert has_caption(Scene(steps=[Step(verb="go", arg="/", caption="Hi")]))
+    assert has_caption(Scene(steps=[Step(verb="caption", arg="Hi")]))
+    assert not has_caption(Scene(steps=[Step(verb="caption", arg="  "),
+                                        Step(verb="go", arg="/", caption="")]))

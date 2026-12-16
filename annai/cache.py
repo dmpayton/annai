@@ -23,12 +23,13 @@ from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
     DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
 )
-from annai.stage import address_segments, canvas_size, frame_asset
+from annai.stage import address_segments, canvas_size, frame_asset, captioned_frame
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
 RECORD_FORMAT = 2
 COMPOSE_FORMAT = 1
+CAPTION_BAND_FORMAT = 1  # the caption band's formula (stage.caption_band)
 _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.
@@ -263,6 +264,10 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     asset = frame_asset(look, sc.viewport)  # the frame template draws every page's background
     if asset is not None:
         files.append(_ASSETS / asset)
+    # A framed scene with a caption is fitted clear of the caption band (stage.layout): only
+    # those scenes hash it, so unframed and uncaptioned scenes hash as before.
+    if scene not in ("_intro", "_outro") and captioned_frame(look, sc.scenes[scene]):
+        parts.append(_json(["caption_band", CAPTION_BAND_FORMAT]))
     if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
         files.append(_ASSETS / HAND_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.

@@ -158,7 +158,7 @@ def _caption_values(look: CaptionLook) -> dict[str, str]:
 
 
 def caption_html(text: str, style: Style, viewport: tuple[int, int],
-                 look: CaptionLook = DEFAULT_SETTINGS.caption) -> str:
+                 look: CaptionLook = DEFAULT_SETTINGS.caption, side: int | None = None) -> str:
     """Transparent page whose ``#wrap`` holds the caption box plus room for its shadow.
 
     With ``look.template`` (a user file) the page is the template filled in one pass: ``{{text}}``
@@ -170,7 +170,10 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
 
     Otherwise ``caption.html`` is filled as always; only if a size, colour or width differs from
     the default is one ``<style>#box{...}</style>`` block with just those properties inserted
-    before ``</head>`` (with defaults the string is byte for byte what it always was)."""
+    before ``</head>`` (with defaults the string is byte for byte what it always was).
+
+    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide and its text
+    left-aligned (a template gets the width as ``{{max_width}}``; its alignment is its own)."""
     values = {
         "width": f"{int(viewport[0])}px",
         "shadow": str(CAPTION_SHADOW),
@@ -178,6 +181,8 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
         "text": html.escape(text),
     }
     mine = _caption_values(look)
+    if side is not None:
+        mine["max_width"] = f"{max(1, int(side))}px"
     if look.template is not None:
         values.update(mine, accent=safe_accent(style))
         try:
@@ -192,21 +197,26 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     props = [f"{css}:{mine[key]}" for css, key in (
         ("font-size", "size"), ("color", "color"), ("background", "background"),
         ("max-width", "max_width")) if mine[key] != default[key]]
+    if side is not None:
+        props.append("text-align:left")
     if not props:
         return page
     return page.replace("</head>", f"<style>#box{{{';'.join(props)}}}</style></head>", 1)
 
 
 def caption_position(size: tuple[int, int], canvas: tuple[int, int], *, position: str = "bottom",
-                     margin: int = CAPTION_BOTTOM, u: float = 1.0) -> tuple[int, int]:
-    """Top-left of a caption PNG of ``size`` on ``canvas``, centred. The box's edge sits
+                     margin: int = CAPTION_BOTTOM, u: float = 1.0,
+                     align: str = "center") -> tuple[int, int]:
+    """Top-left of a caption PNG of ``size`` on ``canvas``, centred (``align="left"``: the
+    box's left edge ``margin * u`` from the left edge, as beside a phone). The box's edge sits
     ``margin * u`` from the bottom (default) or top edge; the PNG carries ``CAPTION_SHADOW * u``
     px of shadow padding around the box."""
     (w, h), (cw, ch) = size, canvas
     shadow = round(CAPTION_SHADOW * u)
+    x = round(margin * u) - shadow if align == "left" else (cw - w) // 2
     if position == "top":
-        return ((cw - w) // 2, round(margin * u) - shadow)
-    return ((cw - w) // 2, ch - h - round(margin * u) + shadow)
+        return (x, round(margin * u) - shadow)
+    return (x, ch - h - round(margin * u) + shadow)
 
 
 def data_uri(path: Path) -> str:

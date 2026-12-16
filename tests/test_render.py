@@ -306,6 +306,29 @@ def test_caption_position_cases(kw, expected):
     assert caption_position((600, 80), (1280, 720), **kw) == expected
 
 
+def test_caption_position_left_aligned():
+    # beside a phone: the box's left edge at the margin, its shadow padding to the left of it
+    assert caption_position((600, 80), (1280, 720), align="left") == (22 - 24, 720 - 80 - 22 + 24)
+    assert caption_position((600, 80), (1920, 1080), align="left", position="top", u=1.5) == (
+        33 - 36, 33 - 36)
+
+
+def test_caption_html_side_width_is_left_aligned_and_narrow():
+    plain = caption_html("Hi", Style(), VIEWPORT)
+    assert caption_html("Hi", Style(), VIEWPORT, side=None) == plain  # default: unchanged
+    side = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "max-width:422px" in side and "text-align:left" in side
+    styled = caption_html("Hi", Style(), VIEWPORT, CaptionLook(size=40), side=300)
+    assert "font-size:40px" in styled and "max-width:300px" in styled
+
+
+def test_caption_template_gets_the_side_width(tmp_path):
+    tpl = tmp_path / "c.html"
+    tpl.write_text("<div id=wrap style='max-width:{{max_width}}'>{{text}}</div>")
+    out = caption_html("Hi", Style(), VIEWPORT, CaptionLook(template=tpl), side=300)
+    assert "max-width:300px" in out
+
+
 # --- RenderJob.key --------------------------------------------------------------
 
 def job(**kw) -> RenderJob:
@@ -507,6 +530,20 @@ def test_caption_png(tmp_path, chromium):
     assert any(p[:3] == (255, 255, 255) and p[3] == 255 for p in pixels)
     allpx = [img.getpixel((x, y)) for y in range(h) for x in range(w)]
     assert any(p[3] not in (0, 255) and sum(p[:3]) < 200 for p in allpx)
+
+
+@pytest.mark.browser
+def test_long_side_caption_wraps_inside_its_width(tmp_path, chromium):
+    text = ("A long caption beside a phone wraps onto several lines and never grows wider "
+            "than the room the phone leaves it on the left of the canvas.")
+    j = RenderJob(html=caption_html(text, Style(), (1280, 720), side=420), file=None,
+                  viewport=(1280, 720), element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([j], tmp_path, chromium)[j])
+    w, h = img.size
+    shadow = round(render.CAPTION_SHADOW * 1.5)
+    assert w - 2 * shadow <= round(420 * 1.5)  # the box fits its width
+    one_line = (24 + 31 * 1.25) * 1.5
+    assert h - 2 * shadow > 3 * one_line * 0.8  # several lines
 
 
 @pytest.mark.browser

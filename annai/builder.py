@@ -39,7 +39,8 @@ from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
 from annai.stage import (
     Geometry, address_segments, device_html, draws_frame, frame_html, full_canvas, layout,
-    mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
+    mail_header_height, mail_html, captioned_frame, scene_plan, upscale_warning,
+    url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -163,23 +164,32 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
     address bar or an email scene's header strip), which leave the page its
     ``page_viewport``; a raster still has no bars and its screen is the image's own px size,
     the page then being the screen as shown (the image is filled to it, never resized
-    again). The canvas and ``u`` stay the scenario's. Raises ValueError (no room for the
+    again). A framed scene with a caption (``stage.captioned_frame``) is fitted clear
+    of the caption band, a desktop one in its own geometry. The canvas and ``u`` stay the
+    scenario's. Raises ValueError (no room for the
     page) or OSError (an unreadable image)."""
     if name in ("_intro", "_outro"):
         return video_geo
     scale = look.output.scale
     scene = sc.scenes[name]
+    captioned = captioned_frame(look, scene)  # framed and captioned: clear of the band
     if not is_touch(scene_device(sc, name)):
         if not is_email(scene):
-            return video_geo
-        return layout(look, sc.viewport, scale, mail_header=mail_header_height(header))
+            return layout(look, sc.viewport, scale, captioned=True) if captioned else video_geo
+        return layout(look, sc.viewport, scale, mail_header=mail_header_height(header),
+                      captioned=captioned)
     if is_email(scene) or scene.still is None or scene.still.suffix.lower() in MARKUP_STILLS:
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
-                      strips=top_strips(sc, name))
+                      strips=top_strips(sc, name), captioned=captioned)
     with Image.open(scene.still) as img:
         size = img.size
-    geo = layout(look, sc.viewport, scale, screen=size)
+    geo = layout(look, sc.viewport, scale, screen=size, captioned=captioned)
     return replace(geo, page=(geo.content[2], geo.content[3]))
+
+
+def side_width(geo: Geometry) -> int | None:
+    """The caption's max width in CSS px beside a phone (``geo.caption_side``), else None."""
+    return int(geo.caption_side / geo.u) if geo.caption_side else None
 
 
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
@@ -387,7 +397,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 elif tl.scale != scale:
                     rescaled.append((name, tl.scale))
                 texts = caption_spans(tl, sc.scenes[name])
-                spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption))
+                spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption,
+                                                   side_width(geos[name])))
                          for start, end, text in texts]
                 texts = [span for span in texts if span[2].strip()]  # whitespace: nothing to say
                 if voice_of[name] == "captions" and texts:
@@ -426,7 +437,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     job = still_job(scene.still, page_viewport(sc, name))
                 if job is not None:
                     jobs[("still", name)] = job
-                page = (caption_html(scene.caption, style, canvas_css, looks[name].caption)
+                page = (caption_html(scene.caption, style, canvas_css, looks[name].caption,
+                                     side_width(geos[name]))
                         if scene.caption else None)
                 if page is not None:
                     caption_job(page)

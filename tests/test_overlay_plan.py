@@ -160,3 +160,20 @@ def test_touch_plan_without_ripple_still_taps():
 def test_desktop_plan_has_no_taps():
     plan = plan_overlay(timeline(), [], DEFAULT_SETTINGS, ACCENT, _geo())
     assert plan.taps == [] and plan.cursor is not None
+
+
+
+def test_caption_beside_a_phone_is_placed_at_the_left_margin():
+    from dataclasses import replace
+    look = resolve({"output": {"size": "1080p"}})
+    phone = replace(look, frame=replace(look.frame, window="phone"))
+    geo = layout(phone, (1280, 720), 1, screen=(390, 844), strips=(("status", 28),),
+                 captioned=True)
+    assert geo.caption_side > 0
+    png = np.zeros((120, 500, 4), np.uint8)
+    tl = Timeline(viewport=(390, 816), start=0.0, end=2.0, steps=[], captions=[], cursor=[],
+                  clicks=[], highlights=[], device="phone")
+    plan = plan_overlay(tl, [(0.0, 2.0, png)], look, (0, 0, 255), geo)
+    (still,) = plan.captions
+    assert (still.x, still.y) == caption_position((500, 120), geo.canvas, u=geo.u, align="left")
+    assert still.x + 500 - round(24 * geo.u) < geo.window[0]

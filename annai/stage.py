@@ -6,13 +6,14 @@ The canvas is ``output.size`` / ``output.aspect`` (spec 5.2), else the recording
 
 import bisect
 import html
+import math
 import os
 import re
 from collections.abc import Mapping
 from email.utils import parseaddr
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,7 +23,9 @@ from PIL import Image
 from annai.camera import camera_rects, rect_at, zoom_moves
 from annai.devices import TOUCH_MAIL_HEADER  # noqa: F401  (the builder and tests read it here)
 from annai.models import is_safe_color
-from annai.settings import SIZE_PRESETS, FrameLook, OutputLook, Settings, effective_settings
+from annai.settings import (
+    SIZE_PRESETS, CaptionLook, FrameLook, OutputLook, Settings, effective_settings,
+)
 
 if TYPE_CHECKING:
     from moviepy import VideoClip, VideoFileClip
@@ -82,6 +85,9 @@ class Geometry:
     passthrough: bool
     device: str | None = None
     strips: tuple[tuple[str, int], ...] = ()
+    # A captioned phone's caption sits beside it, left-aligned: the caption box's widest
+    # extent in px from the left margin (0: the caption is centred, as always).
+    caption_side: int = 0
 
 
 BAR = 40  # CSS px, the browser window's title bar
@@ -97,8 +103,59 @@ BODY_RADIUS = {"phone": 0.10, "tablet": 0.07}  # of the body's short side
 CAMERA = 0.4  # the camera dot's diameter over the bezel
 
 
-def _no_room(frame: FrameLook, width: int, height: int) -> ValueError:
-    return ValueError(f"style.frame.padding {frame.padding} leaves no room for the page on "
+# The caption band (compose-side): a framed scene with a caption is fitted into the canvas
+# less a band at the caption's edge, so the frame never runs under the caption box. The band
+# is the caption's margin, its box for one line (caption.html: 12 px padding above and below,
+# line-height 1.25) and a gap, in CSS px times ``u``. Captions of two or more lines are taller
+# than the band and may still overlap the frame a little.
+CAPTION_PAD_Y = 12
+CAPTION_LINE_HEIGHT = 1.25
+CAPTION_GAP = 16
+_CAPTION_SIZE = CaptionLook().size
+# Beside a phone the caption is as wide as the canvas left of the phone less the left margin
+# and this buffer (CSS px: 48 px at 1080p); with less than SIDE_MIN left (a portrait canvas)
+# the phone takes the caption band like the other frames.
+SIDE_BUFFER = 32
+SIDE_MIN = 160
+
+
+def caption_band(look: CaptionLook) -> float:
+    """The caption band in CSS px: ``margin`` + a one-line box at ``size`` + ``CAPTION_GAP``.
+    A size outside 12-96 counts as the default, as the caption page does."""
+    size = look.size if type(look.size) is int and 12 <= look.size <= 96 else _CAPTION_SIZE
+    return look.margin + 2 * CAPTION_PAD_Y + size * CAPTION_LINE_HEIGHT + CAPTION_GAP
+
+
+def has_caption(scene: "Scene") -> bool:
+    """Whether the scenario gives the scene a caption with some text: its own ``caption``, a
+    step's ``caption:`` or a ``caption`` step. (Captions a hook sets with ``ctx.caption`` are
+    not known before the build and reserve no band.)"""
+    texts = [scene.caption, *(step.arg if step.verb == "caption" else step.caption
+                              for step in scene.steps)]
+    return any(isinstance(text, str) and text.strip() for text in texts)
+
+
+def captioned_frame(settings: Settings, scene: "Scene | None") -> bool:
+    """Whether a scene's caption is laid out around its frame (``layout(captioned=True)``):
+    it draws a frame (any window: browser, plain, mail or a device) and has a caption. Cards
+    (``None``) never do."""
+    return scene is not None and settings.frame.window != "none" and has_caption(scene)
+
+
+def _insets(settings: Settings, u: float, captioned: bool) -> tuple[int, int]:
+    """The (top, bottom) insets in px: the padding, or on the caption's edge of a captioned
+    frame the caption band when it is larger."""
+    pad = round(settings.frame.padding * u)
+    if not captioned or settings.frame.window == "none":
+        return pad, pad
+    band = max(pad, math.ceil(caption_band(settings.caption) * u))
+    return (band, pad) if settings.caption.position == "top" else (pad, band)
+
+
+def _no_room(frame: FrameLook, width: int, height: int, captioned: bool = False) -> ValueError:
+    what = (f"style.frame.padding {frame.padding} and the caption band" if captioned
+            else f"style.frame.padding {frame.padding}")
+    return ValueError(f"{what} leave{'' if captioned else 's'} no room for the page on "
                       f"the {width}x{height} canvas")
 
 
@@ -113,7 +170,7 @@ def mail_header_height(header: Mapping[str, str]) -> int:
 
 def layout(settings: Settings, viewport: tuple[int, int], scale: int,
            screen: tuple[int, int] | None = None, strips: tuple[tuple[str, int], ...] = (),
-           mail_header: int = MAIL_HEADER) -> Geometry:
+           mail_header: int = MAIL_HEADER, captioned: bool = False) -> Geometry:
     """Contain the page in the canvas inside the frame's padding and title bar, centred
     (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
     the padding leaves no room for the page.
@@ -122,25 +179,44 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     (``phone``, ``tablet``) need ``screen``, the device's viewport in CSS px (or an image's
     px size), and give the screen's top to ``strips``, the bars over the page as
     ``(kind, CSS px)`` top down (``devices.top_strips``); the other windows ignore both. The mail window's header block is ``mail_header`` CSS px
-    (``mail_header_height``)."""
+    (``mail_header_height``).
+
+    ``captioned``: the scene has a caption. A phone then keeps its size and place and the
+    caption goes beside it (``caption_side``: the room left of the phone less the margin
+    and ``SIDE_BUFFER``), unless that leaves under ``SIDE_MIN``. Any other frame (and a
+    phone without that room) is fitted clear of the caption band at the caption's edge
+    (``caption_band``): the band takes the place of the padding on that edge when it is
+    larger, and the frame is centred in what is left. Unframed layouts ignore it. Only the
+    frame's place and size change, never the page."""
     width, height = canvas_size(settings.output, viewport, scale)
     u = min(width, height) / min(viewport)
     frame = settings.frame
+    top, bottom = _insets(settings, u, captioned)
+    banded = (top, bottom) != (round(frame.padding * u),) * 2
     if frame.window in DEVICE_WINDOWS:
         if screen is None:
             raise ValueError(f"the {frame.window} window needs the screen size")
-        return _device_layout(frame, (width, height), u, screen, strips, scale)
+        if banded and frame.window == "phone":  # the caption beside the phone, if it fits
+            geo = _device_layout(frame, (width, height), u, screen, strips, scale)
+            side = (geo.window[0] - round(settings.caption.margin * u)
+                    - round(SIDE_BUFFER * u))
+            if side >= round(SIDE_MIN * u):
+                return replace(geo, caption_side=side)
+        return _device_layout(frame, (width, height), u, screen, strips, scale,
+                              (top, bottom) if banded else None)
     page = (viewport[0] * scale, viewport[1] * scale)
     windowed = frame.window != "none"
     bar = (round(BAR * u) if frame.window == "browser"
            else round((BAR + mail_header) * u) if frame.window == "mail" else 0)
     pad = round(frame.padding * u)
-    room = (width - 2 * pad, height - 2 * pad - bar)
+    room = (width - 2 * pad, height - top - bottom - bar)
     if room[0] < 2 or room[1] < 2:
-        raise _no_room(frame, width, height)
+        raise _no_room(frame, width, height, banded)
     k = min(room[0] / page[0], room[1] / page[1])
     cw, ch = _even(page[0] * k), _even(page[1] * k)
     wx, wy = (width - cw) // 2, (height - ch - bar) // 2
+    if banded:  # centred between the insets, not on the canvas
+        wy = top + (height - top - bottom - ch - bar) // 2
     return Geometry(
         canvas=(width, height), page=page, u=u, content=(wx, wy + bar, cw, ch),
         window=(wx, wy, cw, ch + bar) if windowed else None, bar=bar,
@@ -150,8 +226,9 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
 
 def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
                    screen: tuple[int, int], strips: tuple[tuple[str, int], ...],
-                   scale: int) -> Geometry:
-    """A device's body (``window``) contained in the canvas inside the padding, centred, its
+                   scale: int, insets: tuple[int, int] | None = None) -> Geometry:
+    """A device's body (``window``) contained in the canvas inside the padding (``insets``:
+    the top and bottom ones when a caption band replaces the padding there), centred, its
     screen (the ``strips``, ``bar`` high, over ``content``) inside the bezel. Bezel and corner
     radius are fractions of the fitted size, never of ``u``, so a device keeps its
     proportions at any canvas. Each strip's edges are its CSS edges scaled to the screen and
@@ -162,9 +239,10 @@ def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
         raise ValueError(f"the top bars ({header} px) do not fit the "
                          f"{screen[0]}x{screen[1]} screen")
     pad = round(frame.padding * u)
-    room = (width - 2 * pad, height - 2 * pad)
+    top, bottom = insets if insets is not None else (pad, pad)
+    room = (width - 2 * pad, height - top - bottom)
     if room[0] < 2 or room[1] < 2:
-        raise _no_room(frame, width, height)
+        raise _no_room(frame, width, height, insets is not None)
     m, kb = min(screen), BEZEL[device]
     f = min(room[0] / (screen[0] + 2 * kb * m), room[1] / (screen[1] + 2 * kb * m))
     bezel = max(1, round(kb * m * f))
@@ -174,6 +252,8 @@ def _device_layout(frame: FrameLook, canvas: tuple[int, int], u: float,
     sh = min(_even(screen[1] * f), _floor_even(room[1] - 2 * bezel))
     bw, bh = sw + 2 * bezel, sh + 2 * bezel
     bx, by = (width - bw) // 2, (height - bh) // 2
+    if insets is not None:  # centred between the insets, not on the canvas
+        by = top + (height - top - bottom - bh) // 2
     body_radius = round(BODY_RADIUS[device] * min(bw, bh))
     edges, css = [0], 0
     for _, px in strips:

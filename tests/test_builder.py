@@ -2009,3 +2009,59 @@ def test_without_email_scenes_no_job_is_offline(tmp_path, fakes, stills):
     sc = make(tmp_path, {"s": {"still": "page.html"}})
     build(sc)
     assert fakes["jobs"] and not any(j.offline for j in fakes["jobs"])
+
+
+# --- the caption band: captioned framed scenes are fitted clear of the caption -------------
+
+def test_scene_geometry_captioned_framed_scenes_reserve_the_caption_band(tmp_path):
+    sc = load(tmp_path, {"output": {"size": "1080p"}, "style": {"frame": {"window": "browser"}},
+                         "intro": {"card": "Hi"},
+                         "scenes": {"d": {**REC, "caption": "Hello"}, "e": REC,
+                                    "p": {**REC, "device": "phone", "caption": "Hi"},
+                                    "q": {**REC, "device": "phone"},
+                                    "m": {"still": "m.html", "email": {"subject": "S"},
+                                          "caption": "Mail"}}})
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    d = scene_geometry(sc, "d", effective_settings(sc, "d"), video)
+    assert d == layout(effective_settings(sc, "d"), sc.viewport, 1, captioned=True) != video
+    assert d.page == video.page and d.canvas == video.canvas  # the page is not refilmed
+    assert d.window[1] + d.window[3] < video.window[1] + video.window[3]
+    assert scene_geometry(sc, "e", effective_settings(sc, "e"), video) is video
+    assert scene_geometry(sc, "_intro", effective_settings(sc, "_intro"), video) is video
+    p, q = (scene_geometry(sc, n, effective_settings(sc, n), video) for n in "pq")
+    assert p.page == q.page == PHONE_PAGE
+    assert p == layout(effective_settings(sc, "p"), sc.viewport, 1, screen=(390, 844),
+                       strips=PHONE_WEB, captioned=True)
+    assert q == layout(effective_settings(sc, "q"), sc.viewport, 1, screen=(390, 844),
+                       strips=PHONE_WEB)
+    # the captioned phone keeps its size and place; its caption goes beside it
+    assert p.window == q.window and p.caption_side > 0 == q.caption_side
+    m = scene_geometry(sc, "m", effective_settings(sc, "m"), video, {"subject": "S"})
+    assert m == layout(effective_settings(sc, "m"), sc.viewport, 1, mail_header=0,
+                       captioned=True)
+
+
+def test_scene_geometry_unframed_captioned_scene_keeps_the_video_geometry(tmp_path):
+    sc = load(tmp_path, {"output": {"size": "1080p"}, "scenes": {"d": {**REC, "caption": "Hi"}}})
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    assert scene_geometry(sc, "d", effective_settings(sc, "d"), video) is video
+
+
+
+def test_build_renders_a_phone_caption_narrow_and_left_aligned(tmp_path, device_frames):
+    sc = load(tmp_path, {"output": {"size": "1080p"},
+                         "scenes": {"p": {"device": "phone", "still": "s.html", "hold": 1,
+                                          "caption": "Beside the phone"},
+                                    "d": {"still": "s.html", "hold": 1, "caption": "Centred"}}})
+    try:
+        build(sc)
+    except Exception:
+        pass  # only the render jobs matter here
+    pages = {j.html for j in device_frames["jobs"] if j.element == "#wrap"}
+    side = [p for p in pages if "Beside the phone" in p]
+    centred = [p for p in pages if "Centred" in p]
+    geo = scene_geometry(sc, "p", effective_settings(sc, "p"),
+                         layout(effective_settings(sc), sc.viewport, 1))
+    assert len(side) == 1 and "text-align:left" in side[0]
+    assert f"max-width:{int(geo.caption_side / geo.u)}px" in side[0]
+    assert len(centred) == 1 and "text-align:left" not in centred[0]

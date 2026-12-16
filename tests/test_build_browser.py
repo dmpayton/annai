@@ -257,6 +257,49 @@ def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch)
     assert abs(still[4, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12
 
 
+def test_captioned_framed_still_stays_clear_of_the_caption(tmp_path):
+    """A captioned still in a browser window: the window ends above the caption band, with the
+    background showing between the window's bottom edge and the caption box."""
+    from annai.render import CAPTION_SHADOW
+    from annai.settings import effective_settings
+    from annai.stage import layout
+
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360",
+        "style": {"frame": {"window": "browser", "theme": "dark"}},
+        "scenes": {"shot": {"still": "shot.png", "hold": "1s", "caption": "Clear of the frame"}},
+    }, sort_keys=False))
+    Image.new("RGB", (640, 360), (0, 200, 0)).save(tmp_path / "shot.png")
+    sc = load_scenario(path)
+    out = build(sc)
+    look = effective_settings(sc, "shot")
+    geo = layout(look, sc.viewport, 1, captioned=True)
+    assert geo.window != layout(look, sc.viewport, 1).window  # the band moved the window
+    frame = decode_frame(out, 0.5)
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path)) / "caption-band.png"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep)
+    x, y, w, h = geo.content
+    wx, wy, ww, wh = geo.window
+    cx = wx + ww // 2
+    assert abs(frame[y + h - 6, cx].astype(int) - (0, 200, 0)).max() <= 12  # the page's foot
+    # the caption box: dark rows near the bottom, under the window's centre
+    pngs = [p for p in render_dir(sc).glob("*.png")
+            if Image.open(p).mode == "RGBA"]
+    assert len(pngs) == 1
+    cw, ch = Image.open(pngs[0]).size
+    _, top = caption_position((cw, ch), geo.canvas, margin=look.caption.margin, u=geo.u)
+    box_top = top + CAPTION_SHADOW
+    assert frame[box_top + 4, cx].max() < 70  # inside the caption box
+    assert wy + wh < box_top  # the window ends above the box
+    # between them: the slate background (darkened by the window's shadow), neither the
+    # green page nor the near-black caption box
+    gap = frame[wy + wh + 3:box_top - 3, cx].astype(int)
+    assert len(gap) >= 10
+    assert (gap[:, 2] > 80).all() and (gap[:, 2] > gap[:, 1]).all()
+
+
 def decode_at(path, t, size):
     w, h = size
     proc = subprocess.run(

@@ -129,7 +129,8 @@ class OverlayPlan:
 
 def caption_stills(captions: list[tuple[float, float, np.ndarray]], look: Settings,
                    geo: "Geometry", length: float) -> list[_Still]:
-    """Caption spans clipped to ``[0, length]`` and placed on the canvas (UI scale ``geo.u``)."""
+    """Caption spans clipped to ``[0, length]`` and placed on the canvas (UI scale ``geo.u``):
+    centred, or at the left margin beside a phone (``geo.caption_side``)."""
     out = []
     for start, end, png in captions:
         start, end = max(start, 0.0), min(end, length)
@@ -137,7 +138,8 @@ def caption_stills(captions: list[tuple[float, float, np.ndarray]], look: Settin
             continue
         h, w = png.shape[:2]
         x, y = caption_position((w, h), geo.canvas, position=look.caption.position,
-                                margin=look.caption.margin, u=geo.u)
+                                margin=look.caption.margin, u=geo.u,
+                                align="left" if geo.caption_side else "center")
         out.append(_Still(png, x, y, start, end, min(look.timing.caption_fade, (end - start) / 2)))
     return out
 

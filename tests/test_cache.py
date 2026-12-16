@@ -1131,3 +1131,49 @@ def test_frame_host_rebuilds_and_never_restales(tmp_path):
                              "scenes": {"a": REC}})
     assert record_fingerprint(hosted, "a") == record_fingerprint(plain, "a")
     assert compose_fingerprint(hosted, "a") != compose_fingerprint(plain, "a")
+
+
+# --- the caption band: framed captioned scenes rebuild, nothing else moves ------------------
+
+def _sub(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return tmp_path / name
+
+
+def _band_marker_matters(sc, scene, monkeypatch):
+    """Whether the compose fingerprint of ``scene`` depends on the caption band."""
+    import annai.cache as cache
+    with_band = compose_fingerprint(sc, scene)
+    monkeypatch.setattr(cache, "captioned_frame", lambda look, s: False)
+    without = compose_fingerprint(sc, scene)
+    monkeypatch.undo()
+    return with_band != without
+
+
+def test_caption_band_rebuilds_framed_captioned_scenes_only(tmp_path, monkeypatch):
+    scenes = {
+        "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},          # captioned
+        "b": {"steps": [{"go": "/b"}]},                                # no caption
+        "p": {"device": "phone", "steps": [{"go": "/p", "caption": "Hi"}]},
+        "q": {"device": "phone", "steps": [{"go": "/q"}]},
+        "m": {"still": "mail.html", "email": {"subject": "S"}, "caption": "Mail"},
+        "n": {"still": "mail.html", "email": {"subject": "S"}},
+    }
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    assert _band_marker_matters(framed, "a", monkeypatch)
+    assert not _band_marker_matters(framed, "b", monkeypatch)
+    plain = build(_sub(tmp_path, "p"), scenes)  # window: none, but devices and mail still frame
+    assert not _band_marker_matters(plain, "a", monkeypatch)
+    assert not _band_marker_matters(plain, "b", monkeypatch)
+    for sc in (framed, plain):
+        assert _band_marker_matters(sc, "p", monkeypatch)
+        assert _band_marker_matters(sc, "m", monkeypatch)
+        assert not _band_marker_matters(sc, "q", monkeypatch)
+        assert not _band_marker_matters(sc, "n", monkeypatch)
+
+
+def test_caption_band_never_touches_record_fingerprints(tmp_path):
+    scenes = {"a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]}}
+    plain = build(_sub(tmp_path, "p"), scenes)
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    assert record_fingerprint(plain, "a") == record_fingerprint(framed, "a")
