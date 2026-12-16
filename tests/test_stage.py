@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from annai.settings import DEFAULT_SETTINGS, OutputLook, resolve
@@ -507,3 +509,694 @@ def test_scene_plan_rects_are_in_page_px_at_scale_two():
     x, y, w, h = rects[-1]
     assert (w, h) == pytest.approx((2560 / 1.8, 1440 / 1.8))
     assert (x + w, y + h) == pytest.approx((2560, 1440))  # clamped at the bottom-right corner
+
+
+# --- device and mail windows (Task 4 of devices) ---------------------------------------------
+
+from annai.stage import BAR, BEZEL, BODY_RADIUS, DEVICE_WINDOWS, MAIL_HEADER, draws_frame  # noqa: E402
+
+
+def phone_look(size="1080p", aspect=None, window="phone"):
+    output = {"size": size} if aspect is None else {"size": size, "aspect": aspect}
+    return resolve({"output": output, "style.frame": {"window": window}})
+
+
+def bezel_of(geo):
+    return geo.content[0] - geo.window[0]
+
+
+def bezel_ratio(geo):
+    """The bezel over the screen's short side, and the body radius over the body's short side."""
+    x, y, w, h = geo.content
+    bw, bh = geo.window[2:]
+    screen_h = h + geo.bar
+    return bezel_of(geo) / min(w, screen_h), (geo.radius + bezel_of(geo)) / min(bw, bh)
+
+
+def test_device_constants():
+    assert BEZEL == {"phone": 0.025, "tablet": 0.035}
+    assert BODY_RADIUS == {"phone": 0.10, "tablet": 0.07}
+    assert DEVICE_WINDOWS == ("phone", "tablet") and MAIL_HEADER == 96
+    from annai.stage import CAMERA, TOUCH_MAIL_HEADER
+    assert CAMERA == 0.4 and TOUCH_MAIL_HEADER == 64
+
+
+def test_layout_phone_in_a_1080p_canvas():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone"}})
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    (x, y, w, h), (bx, by, bw, bh) = geo.content, geo.window
+    bezel = x - bx
+    assert geo.device == "phone" and geo.bar == 0 and geo.page == (390, 844) and geo.u == 1.5
+    assert geo.canvas == (1920, 1080) and geo.passthrough is False
+    assert w % 2 == h % 2 == 0 and bw == w + 2 * bezel and bh == h + 2 * bezel and y - by == bezel
+    assert bh <= 1080 - 2 * 72 and abs(bx - (1920 - bx - bw)) <= 1  # padding 48 * u, centred
+    assert abs(w / h - 390 / 844) < 2 / h
+    assert geo.radius == round(0.10 * bw) - bezel
+    # by hand: room 1776x936, f = 936 / (844 + 19.5) = 1.084 -> a 422x914 screen, bezel
+    # round(9.75 * f) = 11, a 444x936 body (the body's height fills the room), radius
+    # round(0.10 * 444) - 11 = 33
+    assert (bezel, w, h, bw, bh) == (11, 422, 914, 444, 936) and geo.radius == 33
+
+
+def test_status_bar_clears_the_rounded_screen_corners():
+    # the clock's text box (font 0.5 * bar, left pad 0.05 * screen width) and the glyphs' box
+    # (0.42 * bar high, same right pad) must lie inside the screen's corner arc
+    cases = (("phone", (390, 844), 28), ("tablet", (820, 1180), 24), ("tablet", (1180, 820), 24))
+    for device, screen, bar in cases:
+        geo = layout(phone_look(window=device), (1280, 720), 1, screen=screen,
+                     strips=(("status", bar), ("address", 44)))
+        w, r = geo.content[2], geo.radius
+        sbar = geo.strips[0][1]  # the status strip in canvas px
+        pad = 0.05 * w
+        for height in (0.5 * sbar, 0.42 * sbar):
+            top = (sbar - height) / 2
+            assert math.hypot(max(0, r - pad), max(0, r - top)) <= r, (device, screen, r, pad, top)
+
+
+def test_layout_device_proportions_ignore_u():
+    a = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844))
+    b = layout(phone_look("1080p"), (1920, 1080), 1, screen=(390, 844))
+    assert a.u != b.u
+    # padding is 48 * u, so compare the bezel and radius ratios, not the rects
+    for ra, rb in zip(bezel_ratio(a), bezel_ratio(b)):
+        assert ra == pytest.approx(rb, abs=0.01)
+    assert bezel_ratio(a)[0] == pytest.approx(0.025, abs=0.01)
+    assert bezel_ratio(a)[1] == pytest.approx(0.10, abs=0.01)
+
+
+def test_layout_tablet_portrait_and_landscape():
+    tall = layout(phone_look(window="tablet"), (1280, 720), 1, screen=(820, 1180))
+    wide = layout(phone_look(window="tablet"), (1280, 720), 1, screen=(1180, 820))
+    for geo, (sw, sh) in ((tall, (820, 1180)), (wide, (1180, 820))):
+        x, y, w, h = geo.content
+        assert geo.device == "tablet" and geo.page == (sw, sh)
+        assert (h > w) == (sh > sw) and abs(w / h - sw / sh) < 2 / min(w, h)
+        assert bezel_of(geo) / min(w, h) == pytest.approx(0.035, abs=0.01)
+        bx, by, bw, bh = geo.window
+        assert bx >= 72 and by >= 72 and bx + bw <= 1920 - 72 and by + bh <= 1080 - 72
+        assert geo.radius == round(0.07 * min(bw, bh)) - bezel_of(geo)
+
+
+def test_layout_device_in_a_portrait_canvas():
+    geo = layout(phone_look("1080p", aspect="9:16"), (1280, 720), 1, screen=(390, 844))
+    assert geo.canvas == (1080, 1920)
+    pad = round(48 * geo.u)
+    bx, by, bw, bh = geo.window
+    assert bx >= pad and by >= pad and bx + bw <= 1080 - pad and by + bh <= 1920 - pad
+    assert abs(bx - (1080 - bx - bw)) <= 1 and abs(by - (1920 - by - bh)) <= 1
+    # the phone is tall: the height is what limits it
+    assert bh >= 1920 - 2 * pad - 2
+
+
+@pytest.mark.parametrize("screen", [(3000, 400), (400, 3000), (2, 2)])
+def test_layout_device_extreme_images(screen):
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=screen)
+    x, y, w, h = geo.content
+    assert w >= 2 and h >= 2 and w % 2 == h % 2 == 0
+    bx, by, bw, bh = geo.window
+    assert 0 <= bx and 0 <= by and bx + bw <= 1920 and by + bh <= 1080
+    assert geo.radius >= 0
+
+
+def test_layout_device_scale_two_and_header_strip():
+    geo = layout(phone_look("1080p"), (1280, 720), 2, screen=(390, 844), strips=(("mail", 64),))
+    x, y, w, h = geo.content
+    assert geo.page == (780, 1560) and geo.bar == round(64 * (h + geo.bar) / 844)
+    assert y == geo.window[1] + (x - geo.window[0]) + geo.bar
+    assert geo.bar > 0 and geo.strips == (("mail", geo.bar),)
+
+
+@pytest.mark.parametrize("window, screen, status", [("phone", (390, 844), 28),
+                                                    ("tablet", (820, 1180), 24),
+                                                    ("tablet", (1180, 820), 24)])
+@pytest.mark.parametrize("scale", [1, 2])
+def test_layout_device_stacks_its_top_strips(window, screen, status, scale):
+    look = phone_look("1080p", window=window)
+    for strips in ((("status", status), ("address", 44)), (("status", status), ("mail", 64)),
+                   (("status", status),)):
+        geo = layout(look, (1280, 720), scale, screen=screen, strips=strips)
+        x, y, w, h = geo.content
+        css = sum(px for _, px in strips)
+        assert geo.page == (screen[0] * scale, (screen[1] - css) * scale)
+        assert [k for k, _ in geo.strips] == [k for k, _ in strips]
+        assert sum(px for _, px in geo.strips) == geo.bar
+        screen_h = h + geo.bar
+        assert geo.bar == round(css * screen_h / screen[1])
+        # each strip's edge is the CSS edge scaled to the screen, rounded
+        for (_, c), (_, got) in zip(strips, geo.strips):
+            assert abs(got - c * screen_h / screen[1]) <= 1
+        assert y == geo.window[1] + (x - geo.window[0]) + geo.bar
+        # the screen itself is where it is without strips
+        bare = layout(look, (1280, 720), scale, screen=screen)
+        assert bare.window == geo.window and bare.content[1] == y - geo.bar
+        assert bare.content[3] == screen_h
+
+
+def test_layout_device_needs_a_screen_and_room():
+    with pytest.raises(ValueError):
+        layout(phone_look("1080p"), (1280, 720), 1)
+    look = resolve({"output": {"size": "1080p"},
+                    "style.frame": {"window": "phone", "padding": 400}})
+    with pytest.raises(ValueError, match="leaves no room"):
+        layout(look, (1280, 720), 1, screen=(390, 844))
+
+
+def test_layout_ignores_screen_for_desktop_windows():
+    for window in ("none", "browser", "plain"):
+        look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": window}})
+        geo = layout(look, VP, 1)
+        assert layout(look, VP, 1, screen=(390, 844), strips=(("mail", 64),)) == geo
+        assert geo.device is None
+
+
+def test_layout_mail_window():
+    look = resolve({"style.frame": {"window": "mail"}})
+    geo = layout(look, (1280, 720), 1)
+    assert geo.bar == BAR + MAIL_HEADER and geo.page == (1280, 720) and geo.radius == 12
+    assert geo.device is None and geo.passthrough is False
+    browser = layout(resolve({"style.frame": {"window": "browser"}}), (1280, 720), 1)
+    assert geo.window[2] <= browser.window[2] and geo.content[3] < browser.content[3]
+    x, y, w, h = geo.content
+    assert y == geo.window[1] + geo.bar and h + geo.bar == geo.window[3]
+
+
+def test_mail_header_height_fits_its_lines():
+    from annai.stage import MAIL_GAP, MAIL_LINE, MAIL_PAD_BOTTOM, MAIL_PAD_TOP, mail_header_height
+    pad = MAIL_PAD_TOP + MAIL_PAD_BOTTOM
+    assert mail_header_height({"from": "a", "to": "b", "date": "c", "subject": "s"}) == MAIL_HEADER
+    assert mail_header_height({"from": "a", "date": "c"}) == pad + 2 * MAIL_LINE + MAIL_GAP
+    assert mail_header_height({"to": "b"}) == pad + MAIL_LINE
+    assert mail_header_height({"subject": "s", "from": ""}) == 0
+    look = resolve({"style.frame": {"window": "mail"}})
+    short = layout(look, (1280, 720), 1, mail_header=44)
+    assert short.bar == BAR + 44 and short.content[3] > layout(look, (1280, 720), 1).content[3]
+
+
+def test_draws_frame_for_device_and_mail_windows(monkeypatch):
+    import annai.stage as stage
+
+    def boom(*a, **k):
+        raise AssertionError("layout called")
+
+    for window in ("phone", "tablet", "mail"):
+        look = resolve({"style.frame": {"window": window}})
+        monkeypatch.setattr(stage, "layout", boom)
+        assert draws_frame(look, VP) is True
+        monkeypatch.undo()
+    assert draws_frame(DEFAULT_SETTINGS, VP) is False
+
+
+def test_stage_rounds_all_four_screen_corners():
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844))
+    x, y, w, h = geo.content
+    assert geo.radius > 0
+    bg = black(geo)
+    bg[...] = (255, 0, 0)
+    white = np.full((844, 390, 3), 255, np.uint8)
+    out = Stage(geo, [(0.0, bg)], OverlayPlan()).frame(white, 0.0)
+    for cy, cx in ((y, x), (y, x + w - 1), (y + h - 1, x), (y + h - 1, x + w - 1)):
+        assert tuple(out[cy, cx]) == (255, 0, 0)
+    assert tuple(out[y + h // 2, x + w // 2]) == (255, 255, 255)
+    assert tuple(out[y, x + w // 2]) == (255, 255, 255)
+
+
+def test_layout_device_body_stays_inside_the_canvas_at_padding_0():
+    # the even rounding of the screen plus a rounded bezel used to overshoot by 1 px:
+    # screen 2x156 gave a body at (952, -1, 16, 1082)
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone", "padding": 0}})
+    geo = layout(look, (1280, 720), 1, screen=(2, 156))
+    bx, by, bw, bh = geo.window
+    assert by >= 0 and by + bh <= 1080
+    for window in DEVICE_WINDOWS:
+        for aspect in (None, "9:16"):
+            output = {"size": "1080p"} if aspect is None else {"size": "1080p", "aspect": aspect}
+            for padding in (0, 48):
+                look = resolve({"output": output,
+                                "style.frame": {"window": window, "padding": padding}})
+                pad = round(padding * look_u(look))
+                for sw in range(2, 400, 7):
+                    for sh in range(2, 1200, 13):
+                        geo = layout(look, (1280, 720), 1, screen=(sw, sh))
+                        bx, by, bw, bh = geo.window
+                        cw, ch = geo.canvas
+                        assert pad <= bx and pad <= by, (window, padding, sw, sh, geo.window)
+                        assert bx + bw <= cw - pad and by + bh <= ch - pad, \
+                            (window, padding, sw, sh, geo.window)
+
+
+def look_u(look):
+    return layout(resolve({"output": {"size": look.output.size, "aspect": look.output.aspect}}),
+                  (1280, 720), 1).u
+
+
+def test_layout_device_strips_must_be_shorter_than_the_screen():
+    for strips in ((("mail", 844),), (("status", 800), ("mail", 100)), (("mail", -1),)):
+        with pytest.raises(ValueError, match="top bars"):
+            layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844), strips=strips)
+    geo = layout(phone_look("1080p"), (1280, 720), 1, screen=(390, 844),
+                 strips=(("status", 28), ("mail", 815)))
+    assert geo.page == (390, 1) and geo.content[3] >= 1
+
+
+# --- device and mail frame pages (Task 5 of devices) -----------------------------------------
+
+from annai.stage import (  # noqa: E402
+    CAMERA, TOUCH_MAIL_HEADER, _css_px, device_html, frame_asset, mail_html,
+)
+
+
+def header_geo(window="phone"):
+    return layout(phone_look("1080p", window=window), (1280, 720), 1, screen=(390, 844),
+                  strips=(("mail", TOUCH_MAIL_HEADER),))
+
+
+def mail_geo():
+    return layout(framed(window="mail"), VP, 1)
+
+
+def _loads_nothing(page):
+    assert "{{" not in page and "http" not in page and "src=" not in page
+    for bad in ("url(//", "@import", "<script"):
+        assert bad not in page
+
+
+def test_device_html_draws_body_screen_and_camera_and_loads_nothing():
+    look = phone_look("1080p")
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    page = device_html(geo, look.frame)
+    _loads_nothing(page)
+    u = geo.u
+    bx, by, bw, bh = geo.window
+    x, y, w, h = geo.content
+    bezel = x - bx
+    assert f"left: {_css_px(bx / u)}" in page and "#e4e5ea" in page and "#9a9ca5" in page
+    assert f"width: {_css_px(bw / u)}; height: {_css_px(bh / u)}" in page
+    assert f"border-radius: {_css_px((bezel + geo.radius) / u)}" in page  # the body
+    assert f"left: {_css_px(x / u)}; top: {_css_px((y - geo.bar) / u)}" in page  # the screen
+    assert f"border-radius: {_css_px(geo.radius / u)}" in page
+    dot = max(2, round(CAMERA * bezel))
+    assert f"width: {_css_px(dot / u)}; height: {_css_px(dot / u)}" in page
+    # centred on the top bezel
+    assert f"left: {_css_px((bx + bw / 2 - dot / 2) / u)}" in page
+    assert f"top: {_css_px((by + bezel / 2 - dot / 2) / u)}" in page
+    assert f"0 {_css_px(0.02 * bh / u)} {_css_px(0.05 * bh / u)} rgba(0,0,0,.45)" in page
+    assert 'id="strip"' not in page  # no email header
+    assert "box-shadow: 0 0 0 1px rgba(0,0,0,.12)" in page  # the light theme's rim
+    assert "background: #64748b" in page  # the window's default background
+
+
+def test_device_html_status_bar_is_inset_past_the_screens_rounded_corners():
+    import re
+    for device, screen in (("phone", (390, 844)), ("tablet", (820, 1180))):
+        look = phone_look("1080p")
+        geo = layout(look, (1280, 720), 1, screen=screen)
+        page = device_html(geo, look.frame, {"subject": "s"})
+        css = lambda sel: float(re.search(sel + r" \{[^}]*?padding: 0 ([\d.]+)px", page).group(1))
+        radius, old = geo.radius / geo.u, 0.05 * geo.content[2] / geo.u
+        assert css("#status") >= radius - 0.01, device  # clock and glyphs clear the corner curve
+        assert css("#status") >= old - 0.01, device
+        assert css("#strip") == pytest.approx(old, abs=0.01), device  # unchanged
+
+
+def test_device_html_dark_theme_no_shadow_and_safe_values():
+    from dataclasses import replace
+    look = phone_look("1080p")
+    geo = layout(look, (1280, 720), 1, screen=(390, 844))
+    page = device_html(geo, replace(look.frame, theme="dark", shadow=False))
+    assert "#1b1b1f" in page and "#3a3a40" in page and "#e4e5ea" not in page
+    assert "rgba(0,0,0,.45)" not in page and "box-shadow: none" in page
+    assert "box-shadow: 0 0 0 1px rgba(255,255,255,.18)" in page  # the dark theme's rim, kept
+    bad = FrameLook(window="phone", background="red;}</style><script>x()</script>")
+    page = device_html(geo, bad)
+    assert "<script>" not in page and "x()" not in page and "background: #000" in page
+
+
+def test_device_html_email_strip_escapes_and_joins_sender_and_date():
+    look = phone_look("1080p").frame
+    geo = header_geo()
+    page = device_html(geo, look, {"subject": "<b>3 due</b>",
+                                   "from": "Taskboard <noreply@t.app>", "date": "Mon 8:02 AM"})
+    _loads_nothing(page)
+    assert "&lt;b&gt;3 due&lt;/b&gt;" in page and "Taskboard · Mon 8:02 AM" in page
+    assert "noreply@t.app" not in page and "<b>3 due" not in page
+    assert 'id="strip"' in page and f"height: {_css_px(geo.bar / geo.u)}" in page
+    # no display name: the address; a missing key is not shown
+    page = device_html(geo, look, {"from": "noreply@t.app"})
+    assert "noreply@t.app" in page and " · " not in page and 'id="subject"' not in page
+    page = device_html(geo, look, {"date": "Mon & Tue"})
+    assert "Mon &amp; Tue" in page and " · " not in page
+
+
+def test_mail_html_title_and_header_lines():
+    look = framed(window="mail").frame
+    geo = mail_geo()
+    page = mail_html(geo, look, {"subject": "Overdue", "from": "Taskboard <n@t.app>",
+                                 "date": "Mon"})
+    _loads_nothing(page)
+    assert "Overdue" in page and "<b>Taskboard</b>" in page and "&lt;n@t.app&gt;" in page
+    assert "Date:" in page and "To:" not in page and "#ff5f57" not in page  # no traffic lights
+    assert 'id="url"' not in page
+    u = geo.u
+    assert f"height: {_css_px(round(40 * u) / u)}" in page  # the title bar
+    assert f"height: {_css_px((geo.bar - round(40 * u)) / u)}" in page  # the header block
+    assert f"border-radius: {_css_px(geo.radius / u)}" in page
+    assert "0 24px 64px rgba(0,0,0,.45)" in page
+
+
+def test_mail_html_address_only_escapes_and_drops_missing_lines():
+    look = framed(window="mail", theme="dark").frame
+    page = mail_html(mail_geo(), look, {"from": "n@t.app", "to": "<sam@x.io>",
+                                        "subject": "<i>x</i>"})
+    assert "<b>n@t.app</b>" in page and "To:" in page and "&lt;sam@x.io&gt;" in page
+    assert "&lt;i&gt;x&lt;/i&gt;" in page and "<i>x" not in page
+    assert "Date:" not in page and "#24242b" in page
+    page = mail_html(mail_geo(), look, {})
+    assert "From:" not in page and "To:" not in page and "Date:" not in page
+    page = mail_html(mail_geo(), look, {"from": 'Sam "<b>" <s@x.io>'})
+    assert '"<b>"' not in page and "&lt;b&gt;" in page and "&lt;s@x.io&gt;" in page
+
+
+def test_frame_asset_by_window():
+    assert frame_asset(phone_look(), VP) == "device.html"
+    assert frame_asset(phone_look(window="tablet"), VP) == "device.html"
+    assert frame_asset(framed(window="mail"), VP) == "mail.html"
+    assert frame_asset(framed(window="browser"), VP) == "frame.html"
+    assert frame_asset(framed(window="plain"), VP) == "frame.html"
+    assert frame_asset(framed(padding=20, background="#334155"), VP) == "frame.html"
+    assert frame_asset(DEFAULT_SETTINGS, VP) is None
+    assert frame_asset(resolve({"style.frame": {"padding": 20}}), VP) is None
+
+
+# --- frame.host ------------------------------------------------------------------------------
+
+from annai.stage import _shown_url  # noqa: E402
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("/tasks.html?x=1#top", "taskboard.app/tasks.html?x=1#top"),
+    ("http://LOCALHOST:8765/a", "taskboard.app/a"),
+    ("http://localhost:9999/a", "localhost:9999/a"),          # another port: unchanged
+    ("https://example.com/b", "example.com/b"),               # another host: unchanged
+    ("http://u:p@localhost:8765/c", "taskboard.app/c"),       # credentials still dropped
+])
+def test_shown_url_replaces_the_base_host(path, expected):
+    assert _shown_url("http://localhost:8765", path, "taskboard.app") == expected
+
+
+@pytest.mark.parametrize("base, path, expected", [
+    ("http://localhost", "http://localhost:80/a", "taskboard.app/a"),     # default port
+    ("http://localhost:80", "http://localhost/a", "taskboard.app/a"),
+    ("http://localhost:80", "/a", "taskboard.app/a"),
+    ("https://localhost", "https://localhost:443/a", "taskboard.app/a"),
+    ("https://localhost", "http://localhost/a", "localhost/a"),           # 80 is not 443
+    ("http://localhost", "http://localhost:8080/a", "localhost:8080/a"),
+    ("http://[::1]:8765", "/a", "taskboard.app/a"),                        # IPv6
+    ("http://[::1]:8765", "http://[::1]:9999/a", "[::1]:9999/a"),
+    ("http://[::1]", "http://[::1]:80/a", "taskboard.app/a"),
+    ("http://localhost:8765/app", "/tasks.html", "taskboard.app/app/tasks.html"),  # prefix
+    ("http://localhost:8765/app/", "http://localhost:8765/x", "taskboard.app/x"),
+])
+def test_shown_url_host_alias_default_ports_ipv6_and_prefix(base, path, expected):
+    """A missing port is the scheme's default when comparing; only host:port is replaced,
+    a base_url path prefix stays in the shown path."""
+    assert _shown_url(base, path, "taskboard.app") == expected
+
+
+def test_shown_url_without_host_is_unchanged():
+    assert _shown_url("http://localhost:8765", "/tasks.html") == "localhost:8765/tasks.html"
+
+
+def test_url_segments_use_frame_host_and_fixed_text_wins(tmp_path):
+    scenes = {"a": {"start": "/tasks.html", "steps": [{"go": "/b"}]}}
+    kw = dict(base_url="http://localhost:8765", window="browser")
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "taskboard.app/tasks.html"),
+                                                      (1.0, "taskboard.app/b")]
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", url="Taskboard", **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "Taskboard")]
+    sc = _scenario(tmp_path, scenes, host="taskboard.app", url=False, **kw)
+    assert url_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]
+
+
+def test_frame_host_from_a_base_and_per_language(tmp_path):
+    import yaml
+
+    from annai.models import load_scenario
+    (tmp_path / "base.yaml").write_text(yaml.safe_dump({
+        "base_url": "http://localhost:8765",
+        "style": {"frame": {"window": "browser", "host": "taskboard.app"}}}))
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump({
+        "extends": "base.yaml", "scenes": {"a": {"start": "/t.html", "steps": [{"go": "/x"}]}}}))
+    sc = load_scenario(tmp_path / "s.yaml")
+    assert url_segments(sc, "a", _tl([]))[0] == (0.0, "taskboard.app/t.html")
+    (tmp_path / "l.yaml").write_text(yaml.safe_dump({
+        "base_url": "http://localhost:8765", "languages": ["en-us", "es-us"],
+        "style": {"frame": {"window": "browser",
+                            "host": {"en-us": "taskboard.app", "es-us": "taskboard.es"}}},
+        "scenes": {"a": {"start": "/t.html", "steps": [{"go": "/x"}]}}}))
+    for lang, host in (("en-us", "taskboard.app"), ("es-us", "taskboard.es")):
+        sc = load_scenario(tmp_path / "l.yaml", lang=lang)
+        assert url_segments(sc, "a", _tl([]))[0] == (0.0, f"{host}/t.html")
+
+
+# --- device status and address bars (Task 10) ------------------------------------------------
+
+from annai.stage import address_segments  # noqa: E402
+
+WEB_STRIPS = (("status", 28), ("address", 44))
+
+
+def bars_geo(strips=WEB_STRIPS, window="phone", screen=(390, 844)):
+    return layout(phone_look("1080p", window=window), (1280, 720), 1, screen=screen,
+                  strips=strips)
+
+
+def test_device_html_draws_the_status_bar_and_an_escaped_host():
+    look = phone_look("1080p").frame
+    geo = bars_geo()
+    page = device_html(geo, look, host='<b>"x"&</b>.app')
+    _loads_nothing(page)
+    assert 'id="status"' in page and ">9:41<" in page and page.count("<svg") == 4  # + lock
+    assert 'id="address"' in page and _html.escape('<b>"x"&</b>.app') in page
+    assert "<b>" not in page
+    status, address = geo.strips
+    u = geo.u
+    assert f"top: 0px; height: {_css_px(status[1] / u)}" in page
+    assert f"top: {_css_px(status[1] / u)}; height: {_css_px(address[1] / u)}" in page
+    assert "rgba(127, 127, 127, .2)" in page  # the pill: the desktop URL field's colour
+    assert 'id="strip"' not in page
+
+
+def test_device_html_status_bar_colours_follow_the_theme():
+    from dataclasses import replace
+    look = phone_look("1080p").frame
+    geo = bars_geo()
+    light = device_html(geo, look, host="a.app")
+    dark = device_html(geo, replace(look, theme="dark"), host="a.app")
+    assert "--status-bg: #e9e9ee; --status-fg: #1c1c22" in light  # dark glyphs, bar colour
+    assert "--status-bg: #0b0b0e; --status-fg: #fff" in dark  # white glyphs, near-black
+
+
+def test_device_html_status_colours_can_be_given():
+    from dataclasses import replace
+    look = phone_look("1080p").frame
+    geo = bars_geo(strips=(("status", 28),))
+    given = "--status-bg: #0d8564; --status-fg: #fff"
+    assert given in device_html(geo, look, status=("#0d8564", "#fff"))
+    assert given in device_html(geo, replace(look, theme="dark"), status=("#0d8564", "#fff"))
+    unsafe = device_html(geo, look, status=("red;}</style><b>", "#fff"))
+    assert "--status-bg: #e9e9ee; --status-fg: #1c1c22" in unsafe and "<b>" not in unsafe
+    assert device_html(geo, look, status=None) == device_html(geo, look)
+
+
+def test_device_html_status_only_and_mail_strip_under_the_status_bar():
+    look = phone_look("1080p").frame
+    page = device_html(bars_geo((("status", 28),)), look)
+    assert 'id="status"' in page and 'id="address"' not in page and 'id="strip"' not in page
+    geo = bars_geo((("status", 28), ("mail", 64)))
+    page = device_html(geo, look, {"subject": "Hi"})
+    status, mail = geo.strips
+    assert 'id="status"' in page and 'id="address"' not in page
+    assert (f'id="strip" style="top: {_css_px(status[1] / geo.u)}; '
+            f'height: {_css_px(mail[1] / geo.u)}"') in page
+    # sizes follow the mail strip, not the whole bar
+    assert f"font-size: {_css_px(0.27 * mail[1] / geo.u)}" in page
+
+
+def test_device_html_without_strips_draws_no_bars():
+    look = phone_look("1080p").frame
+    page = device_html(bars_geo(()), look)
+    assert 'id="status"' not in page and 'id="address"' not in page and "9:41" not in page
+
+
+def test_address_segments_show_the_host_only(tmp_path):
+    scenes = {"a": {"start": "/tasks.html?x=1", "steps": [{"go": "/b#c"}, {"go": "http://o.test/p"},
+                                                        {"go": "http://o.test/q"}]}}
+    sc = _scenario(tmp_path, scenes, base_url="http://localhost:8765", host="taskboard.app")
+    tl = _tl([(1, 2.0), (2, 3.0), (3, 4.0)])
+    assert address_segments(sc, "a", tl) == [(0.0, "taskboard.app"), (2.0, "o.test")]
+    assert address_segments(sc, "a", None) == [(0.0, "taskboard.app")]
+    (tmp_path / "p").mkdir()
+    plain = _scenario(tmp_path / "p", scenes, base_url="http://localhost:8765")
+    assert address_segments(plain, "a", None) == [(0.0, "localhost:8765")]
+
+
+def test_address_segments_fixed_text_and_no_start(tmp_path):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    sc = _scenario(tmp_path / "x", {"a": {"start": "/t", "steps": [{"go": "/b"}]}},
+                   url="Taskboard / home")
+    assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, "Taskboard / home")]
+    sc = _scenario(tmp_path / "y", {"a": {"steps": [{"click": "#x"}]}})
+    assert address_segments(sc, "a", _tl([(1, 2.0)])) == [(0.0, None)]
+
+
+# --- captions and frames: beside a phone, clear of the band for other frames ---------------
+
+from annai.render import CAPTION_SHADOW, caption_position  # noqa: E402
+from annai.stage import SIDE_BUFFER, caption_band, has_caption  # noqa: E402
+
+PHONE_STRIPS = (("status", 28), ("address", 44))
+TABLET_STRIPS = (("status", 24), ("address", 44))
+BANDED = ["browser", "mail", "tablet"]
+
+
+def caption_box(look, geo):
+    """The one-line caption box's (top, bottom) on the canvas at ``look``'s size, placed the
+    way the overlay places the PNG (``caption_position``)."""
+    u = geo.u
+    box = (2 * 12 + look.caption.size * 1.25) * u  # caption.html: 12 px padding, 1.25 lines
+    shadow = round(CAPTION_SHADOW * u)
+    png = (400, round(box) + 2 * shadow)
+    x, y = caption_position(png, geo.canvas, position=look.caption.position,
+                            margin=look.caption.margin, u=u)
+    return y + shadow, y + shadow + round(box)
+
+
+def _replace_window(look, window):
+    from dataclasses import replace
+    return replace(look, frame=replace(look.frame, window=window))
+
+
+def framed_kinds(look, captioned=True):
+    """A layout per frame kind: browser window, mail window, phone, tablet."""
+    return {
+        "browser": layout(look, VP, 1, captioned=captioned),
+        "mail": layout(_replace_window(look, "mail"), VP, 1, captioned=captioned),
+        "phone": layout(_replace_window(look, "phone"), VP, 1, screen=(390, 844),
+                        strips=PHONE_STRIPS, captioned=captioned),
+        "tablet": layout(_replace_window(look, "tablet"), VP, 1, screen=(820, 1180),
+                         strips=TABLET_STRIPS, captioned=captioned),
+    }
+
+
+@pytest.mark.parametrize("size, margin", [(31, 22), (48, 60), (12, 0)])
+@pytest.mark.parametrize("kind", BANDED)
+def test_captioned_frame_bottom_sits_above_the_caption_box(kind, size, margin):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"size": size, "margin": margin}})
+    geo = framed_kinds(look)[kind]
+    top, _ = caption_box(look, geo)
+    x, y, w, h = geo.window
+    assert y + h <= top - round(16 * geo.u) + 1  # the gap, give or take rounding
+    assert y >= round(look.frame.padding * geo.u)  # the far edge keeps its padding
+    assert geo.caption_side == 0  # a centred caption
+
+
+@pytest.mark.parametrize("kind", BANDED)
+def test_captioned_frame_top_sits_below_a_top_caption_box(kind):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"position": "top"}})
+    geo = framed_kinds(look)[kind]
+    _, bottom = caption_box(look, geo)
+    x, y, w, h = geo.window
+    assert y >= bottom + round(16 * geo.u) - 1
+    assert y + h <= geo.canvas[1] - round(look.frame.padding * geo.u)
+
+
+@pytest.mark.parametrize("kind", ["browser", "mail", "phone", "tablet"])
+def test_captioned_frame_in_a_portrait_canvas_stays_clear(kind):
+    """No room beside a phone in a portrait canvas: the phone takes the band as well."""
+    look = resolve({"output": {"size": "1080p", "aspect": "9:16"},
+                    "style.frame": {"window": "browser"}})
+    geo = framed_kinds(look)[kind]
+    top, _ = caption_box(look, geo)
+    assert geo.window[1] + geo.window[3] <= top
+    assert geo.caption_side == 0
+
+
+@pytest.mark.parametrize("position", ["bottom", "top"])
+@pytest.mark.parametrize("size, margin", [(31, 22), (48, 60)])
+def test_captioned_phone_keeps_its_size_and_the_caption_sits_left_of_it(position, size, margin):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"},
+                    "style.caption": {"position": position, "size": size, "margin": margin}})
+    plain = framed_kinds(look, captioned=False)["phone"]
+    geo = framed_kinds(look)["phone"]
+    assert geo.window == plain.window and geo.content == plain.content  # full size, in place
+    u = geo.u
+    left = round(margin * u)
+    # the box's widest extent: from the margin, caption_side px wide
+    assert geo.caption_side == geo.window[0] - left - round(SIDE_BUFFER * u)
+    assert left + geo.caption_side < geo.window[0]  # its right edge is left of the phone
+    shadow = round(CAPTION_SHADOW * u)
+    x, _ = caption_position((geo.caption_side + 2 * shadow, 100), geo.canvas, position=position,
+                            margin=margin, u=u, align="left")
+    assert x + shadow == left
+    assert x + shadow + geo.caption_side <= geo.window[0] - round(SIDE_BUFFER * u)
+
+
+def test_captioned_phone_off_centre_uses_the_free_width_to_its_left():
+    look = resolve({"output": {"size": "1920x1080"}, "style.frame": {"window": "browser"}})
+    phone = _replace_window(look, "phone")
+    geo = layout(phone, VP, 1, screen=(390, 844), strips=PHONE_STRIPS, captioned=True)
+    assert geo.caption_side == geo.window[0] - round(22 * geo.u) - round(SIDE_BUFFER * geo.u)
+    # 1080p: u 1.5, phone 444 wide at x 738: 738 - 33 - 48
+    assert geo.window == (738, 72, 444, 936) and geo.caption_side == 657
+
+
+def test_uncaptioned_frame_geometry_is_unchanged():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "browser"}})
+    assert layout(look, VP, 1) == layout(look, VP, 1, captioned=False)
+    assert layout(look, VP, 1).window == (181, 72, 1558, 936)
+    phone = _replace_window(look, "phone")
+    plain = layout(phone, VP, 1, screen=(390, 844), strips=PHONE_STRIPS)
+    assert plain.window == (738, 72, 444, 936) and plain.caption_side == 0
+
+
+def test_unframed_scene_ignores_the_caption():
+    for tree in ({}, {"output": {"size": "1080p"}}, {"style.frame": {"padding": 20}}):
+        look = resolve(tree)
+        assert layout(look, VP, 1, captioned=True) == layout(look, VP, 1)
+
+
+def test_caption_band_formula():
+    look = resolve({})
+    # margin 22 + padding 2 x 12 + one 31 px line at 1.25 + a 16 px gap
+    assert caption_band(look.caption) == 22 + 24 + 38.75 + 16
+    big = resolve({"style.caption": {"size": 60, "margin": 40}})
+    assert caption_band(big.caption) == 40 + 24 + 75 + 16
+
+
+def test_has_caption():
+    from annai.models import Scene, Step
+    assert not has_caption(Scene(steps=[Step(verb="go", arg="/")]))
+    assert has_caption(Scene(caption="Hi", steps=[Step(verb="go", arg="/")]))
+    assert has_caption(Scene(steps=[Step(verb="go", arg="/", caption="Hi")]))
+    assert has_caption(Scene(steps=[Step(verb="caption", arg="Hi")]))
+    assert not has_caption(Scene(steps=[Step(verb="caption", arg="  "),
+                                        Step(verb="go", arg="/", caption="")]))
+
+
+@pytest.mark.parametrize("padding", [0, 48, 120, 200])
+def test_captioned_phone_goes_beside_whatever_the_padding(padding):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"padding": padding}})
+    plain = framed_kinds(look, captioned=False)["phone"]
+    geo = framed_kinds(look)["phone"]
+    assert geo.window == plain.window  # full size, in place
+    assert geo.caption_side == geo.window[0] - round(22 * geo.u) - round(SIDE_BUFFER * geo.u)
+    assert geo.caption_side > 0
+
+
+def test_captioned_tablet_with_padding_over_the_band_keeps_its_layout():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"padding": 120}})
+    assert framed_kinds(look)["tablet"] == framed_kinds(look, captioned=False)["tablet"]

@@ -7,9 +7,12 @@ import mimetypes
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
@@ -28,6 +31,7 @@ CAPTION_SHADOW = 24
 CAPTION_BOTTOM = 22
 BLUR_PX = 9
 ELEMENT_TIMEOUT_MS = 5000
+OFFLINE_TIMEOUT_MS = 15000  # an offline render's waits (load, screenshot)
 DEFAULT_TEXT_COLOR = "#fff"
 # The built-in card's sheen over a flat accent, and the scrim that keeps text readable on an image.
 _SHEEN = "linear-gradient(160deg, rgba(255,255,255,.12), rgba(0,0,0,.28))"
@@ -153,8 +157,18 @@ def _caption_values(look: CaptionLook) -> dict[str, str]:
     }
 
 
+def _side_width(max_width: str, side: int) -> str:
+    """The caption's max width beside a phone: ``side`` px, or the user's ``max_width`` when
+    that is narrower (a px value is compared here, a vw share in CSS with ``min()``)."""
+    if max_width == _DEFAULT_MAX_WIDTH:
+        return f"{side}px"
+    if max_width.endswith("px"):
+        return f"{min(int(max_width[:-2]), side)}px"
+    return f"min({max_width}, {side}px)"
+
+
 def caption_html(text: str, style: Style, viewport: tuple[int, int],
-                 look: CaptionLook = DEFAULT_SETTINGS.caption) -> str:
+                 look: CaptionLook = DEFAULT_SETTINGS.caption, side: int | None = None) -> str:
     """Transparent page whose ``#wrap`` holds the caption box plus room for its shadow.
 
     With ``look.template`` (a user file) the page is the template filled in one pass: ``{{text}}``
@@ -166,7 +180,12 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
 
     Otherwise ``caption.html`` is filled as always; only if a size, colour or width differs from
     the default is one ``<style>#box{...}</style>`` block with just those properties inserted
-    before ``</head>`` (with defaults the string is byte for byte what it always was)."""
+    before ``</head>`` (with defaults the string is byte for byte what it always was).
+
+    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide (or the look's
+    ``max_width`` when narrower), its text aligned to the start of its direction
+    (``dir="auto"``, ``text-align: start``) and long words broken (``overflow-wrap``). A template gets
+    the width as ``{{max_width}}``; its direction and alignment are its own."""
     values = {
         "width": f"{int(viewport[0])}px",
         "shadow": str(CAPTION_SHADOW),
@@ -174,6 +193,8 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
         "text": html.escape(text),
     }
     mine = _caption_values(look)
+    if side is not None:
+        mine["max_width"] = _side_width(mine["max_width"], max(1, int(side)))
     if look.template is not None:
         values.update(mine, accent=safe_accent(style))
         try:
@@ -188,21 +209,27 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     props = [f"{css}:{mine[key]}" for css, key in (
         ("font-size", "size"), ("color", "color"), ("background", "background"),
         ("max-width", "max_width")) if mine[key] != default[key]]
+    if side is not None:  # the text follows its own direction (dir="auto"); long words wrap
+        props += ["text-align:start", "overflow-wrap:anywhere"]
+        page = page.replace('<div id="box">', '<div id="box" dir="auto">', 1)
     if not props:
         return page
     return page.replace("</head>", f"<style>#box{{{';'.join(props)}}}</style></head>", 1)
 
 
 def caption_position(size: tuple[int, int], canvas: tuple[int, int], *, position: str = "bottom",
-                     margin: int = CAPTION_BOTTOM, u: float = 1.0) -> tuple[int, int]:
-    """Top-left of a caption PNG of ``size`` on ``canvas``, centred. The box's edge sits
+                     margin: int = CAPTION_BOTTOM, u: float = 1.0,
+                     align: str = "center") -> tuple[int, int]:
+    """Top-left of a caption PNG of ``size`` on ``canvas``, centred (``align="left"``: the
+    box's left edge ``margin * u`` from the left edge, as beside a phone). The box's edge sits
     ``margin * u`` from the bottom (default) or top edge; the PNG carries ``CAPTION_SHADOW * u``
     px of shadow padding around the box."""
     (w, h), (cw, ch) = size, canvas
     shadow = round(CAPTION_SHADOW * u)
+    x = round(margin * u) - shadow if align == "left" else (cw - w) // 2
     if position == "top":
-        return ((cw - w) // 2, round(margin * u) - shadow)
-    return ((cw - w) // 2, ch - h - round(margin * u) + shadow)
+        return (x, round(margin * u) - shadow)
+    return (x, ch - h - round(margin * u) + shadow)
 
 
 def data_uri(path: Path) -> str:
@@ -237,6 +264,12 @@ class RenderJob:
     transparent: bool
     blur: tuple[str, ...] = ()
     scale: float = 1.0
+    # Untrusted HTML (an email body): rendered with JavaScript off and nothing fetched but
+    # ``data:`` URIs and, for a file job, files in the file's own folder (``render_all``).
+    offline: bool = False
+    # Who the PNG is for (``scene m``), named in an offline render's errors. Not in the key,
+    # and not compared: equal jobs stay one render.
+    label: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if (self.html is None) == (self.file is None):
@@ -267,10 +300,16 @@ class RenderJob:
             part(sel.encode())
         if self.scale != 1:  # hashed only when not 1: keys made before scale existed stay put
             part(f"scale:{float(self.scale)!r}".encode())
+        if self.offline:  # hashed only when set: every other key stays put
+            part(b"offline")
         for name in RENDER_ASSETS:
             part(name.encode())
             part((ASSETS / name).read_bytes())
         return h.hexdigest()
+
+
+def _blur_css(blur: tuple[str, ...]) -> str:
+    return "".join(f"{sel}{{filter:blur({BLUR_PX}px) !important}}\n" for sel in blur if sel.strip())
 
 
 def _shoot(page, job: RenderJob, target: Path) -> None:
@@ -279,11 +318,14 @@ def _shoot(page, job: RenderJob, target: Path) -> None:
     else:
         page.goto(job.file.as_uri())  # type: ignore[union-attr]
     if job.blur:
-        css = "".join(f"{sel}{{filter:blur({BLUR_PX}px) !important}}\n" for sel in job.blur if sel.strip())
         try:
-            page.add_style_tag(content=css)
+            page.add_style_tag(content=_blur_css(job.blur))
         except Exception as exc:
             raise RenderError(f"bad blur selector in {list(job.blur)!r}: {exc}") from exc
+    _capture(page, job, target)
+
+
+def _capture(page, job: RenderJob, target: Path) -> None:
     part = target.with_name(target.name + ".part")
     try:
         if job.element:
@@ -299,8 +341,121 @@ def _shoot(page, job: RenderJob, target: Path) -> None:
         part.unlink(missing_ok=True)
 
 
+# An offline context's proxy: nothing listens there, so a connection the route never sees
+# (``<link rel=preconnect>``, a DNS prefetch) goes nowhere either. Loopback included.
+_DEAD_PROXY = {"server": "http://127.0.0.1:9", "bypass": "<-loopback>"}
+
+
+def _file_path(url: str) -> Path | None:
+    """The resolved path a local ``file:`` URL names, else None."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost"):
+        return None
+    try:
+        return Path(url2pathname(parts.path)).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+# The ``file:`` requests an offline ``.html`` still may make in its own folder: what a page
+# shows by itself. A frame, object or document load could show a sibling file as text.
+_FILE_TYPES = ("image", "stylesheet", "font")
+
+
+def _offline_route(document: Path | None):
+    """The route handler of an offline render, navigations first: the top frame's first load
+    of ``document`` (a file job's page) goes through, once; every other navigation, a later
+    load of ``document`` (a self refresh, which would drop the blur sheet) and a subframe's
+    too, gets an empty 204 (the browser stays on the page, a frame stays blank). Then ``data:``
+    URLs load, and images, stylesheets and fonts that are files in the document's folder
+    (symlinks resolved; never a directory); every other request is aborted. Every request is
+    answered, so nothing waits on the handler."""
+    folder = document.parent if document is not None else None
+    served = False
+
+    def handle(route) -> None:
+        nonlocal served
+        try:
+            request = route.request
+            url = request.url
+            path = _file_path(url)
+            if request.is_navigation_request():
+                if (not served and document is not None and path == document
+                        and request.frame.parent_frame is None):
+                    served = True
+                    route.continue_()
+                else:
+                    route.fulfill(status=204, body="")
+            elif url[:5].lower() == "data:" or (
+                    folder is not None and path is not None and path.is_relative_to(folder)
+                    and request.resource_type in _FILE_TYPES and path.is_file()):
+                route.continue_()
+            else:
+                route.abort()
+        except Exception:  # never leave a request hanging: refuse it
+            try:
+                route.abort()
+            except Exception:
+                pass
+    return handle
+
+
+def _add_style(context, page, css: str) -> None:
+    """Add ``css`` to the page's top frame as a stylesheet of its own, through the DevTools
+    protocol: no script runs in the page (JavaScript is off), and nothing the document holds
+    (an unclosed comment, ``<textarea>``, ``<template>``, ``<plaintext>``) can swallow it."""
+    cdp = context.new_cdp_session(page)
+    try:
+        frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        cdp.send("DOM.enable")
+        cdp.send("CSS.enable")
+        sheet = cdp.send("CSS.createStyleSheet", {"frameId": frame})["styleSheetId"]
+        cdp.send("CSS.setStyleSheetText", {"styleSheetId": sheet, "text": css})
+    finally:
+        cdp.detach()
+
+
+def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
+    """Render an offline job in a context of its own: JavaScript off, every request through
+    ``_offline_route``, a fresh page (``set_content`` keeps the page's URL, so a page used
+    before would lend its folder to the body's relative URLs).
+
+    No script runs in the page, Playwright's included (with JavaScript off a main-world
+    evaluation never returns, so ``add_style_tag`` would block): the blur is added through
+    the DevTools protocol, and every wait has a deadline (``OFFLINE_TIMEOUT_MS``); running
+    out of it, or any other Playwright or protocol error, is a RenderError naming
+    ``job.label`` (or the file). Nothing is written then (``_capture`` writes the PNG last)."""
+    w, h = job.viewport
+    extra = {"device_scale_factor": job.scale} if job.scale != 1 else {}
+    what = job.label or (job.file.name if job.file is not None else "an email body")
+    context = browser.new_context(viewport={"width": w, "height": h}, java_script_enabled=False,
+                                  bypass_csp=True, proxy=_DEAD_PROXY, **extra)
+    try:
+        context.set_default_timeout(OFFLINE_TIMEOUT_MS)
+        document = job.file.resolve() if job.file is not None else None
+        context.route("**/*", _offline_route(document))
+        page = context.new_page()
+        try:
+            if job.html is not None:
+                page.set_content(job.html)
+            else:
+                page.goto(job.file.as_uri())  # type: ignore[union-attr]
+            css = _blur_css(job.blur)
+            if css:
+                _add_style(context, page, css)
+            _capture(page, job, target)
+        except PlaywrightTimeoutError:
+            raise RenderError(f"{what}: the offline render did not finish within "
+                              f"{OFFLINE_TIMEOUT_MS / 1000:g} s") from None
+        except PlaywrightError as exc:  # a DevTools protocol error too: fail closed, named
+            raise RenderError(f"{what}: the offline render failed: {exc}") from exc
+    finally:
+        context.close()
+
+
 def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -> dict[RenderJob, Path]:
-    """Render each job to ``cache/<key>.png``; Chromium starts only if a PNG is missing."""
+    """Render each job to ``cache/<key>.png``; Chromium starts only if a PNG is missing.
+    Offline jobs render in their own context each (``_shoot_offline``)."""
     paths = {job: cache / f"{job.key}.png" for job in jobs}
     todo = [job for job, path in paths.items() if not path.exists()]
     if not todo:
@@ -312,6 +467,9 @@ def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -
             try:
                 pages: dict[tuple[tuple[int, int], float], object] = {}
                 for job in todo:
+                    if job.offline:
+                        _shoot_offline(browser, job, paths[job])
+                        continue
                     page = pages.get((job.viewport, job.scale))
                     if page is None:
                         w, h = job.viewport

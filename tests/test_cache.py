@@ -1,6 +1,7 @@
 import shutil
 
 import yaml
+from PIL import Image
 
 import json
 
@@ -866,3 +867,347 @@ def test_spanish_locator_edit_stales_spanish_only(tmp_path):
     en_after, es_after = (load_scenario(path, lang=t) for t in ("en-us", "es-us"))
     assert status(en_after) == {"overview": "ok"}
     assert status(es_after) == {"overview": "stale"}
+
+
+# --- devices: the record fingerprint of touch scenes ---------------------------------------
+
+REC = {"steps": [{"go": "/a"}, {"click": "#b"}]}
+_loads = iter(range(10_000))
+
+
+def load(tmp_path, data):
+    """Load ``data`` (base_url added) from a fresh folder under ``tmp_path``."""
+    root = tmp_path / f"d{next(_loads)}"
+    root.mkdir()
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", **data}))
+    return load_scenario(path)
+
+
+def test_device_switch_restales_only_that_scene(tmp_path):
+    before = load(tmp_path, {"scenes": {"a": REC, "b": REC}})
+    after = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+    assert record_fingerprint(after, "b") != record_fingerprint(before, "b")
+
+
+def test_phone_and_tablet_scenes_hash_apart(tmp_path):
+    phone = load(tmp_path, {"device": "phone", "scenes": {"a": REC}})
+    tablet = load(tmp_path, {"device": "tablet", "scenes": {"a": REC}})
+    assert record_fingerprint(phone, "a") != record_fingerprint(tablet, "a")
+
+
+def test_explicit_desktop_and_an_unused_devices_block_change_nothing(tmp_path):
+    plain = load(tmp_path, {"scenes": {"a": REC}})
+    other = load(tmp_path, {"device": "desktop", "devices": {"phone": {"viewport": "400x860"}},
+                            "scenes": {"a": {**REC, "device": "desktop"}}})
+    assert record_fingerprint(other, "a") == record_fingerprint(plain, "a")
+
+
+def test_phone_tuning_restales_phone_scenes_only(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}, "t": {**REC, "device": "tablet"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "400x860"}}, "scenes": scenes})
+    assert record_fingerprint(after, "p") != record_fingerprint(before, "p")
+    assert record_fingerprint(after, "t") == record_fingerprint(before, "t")
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+
+
+def test_default_phone_viewport_written_out_changes_nothing(tmp_path):
+    scenes = {"p": {**REC, "device": "phone"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "390x844"}}, "scenes": scenes})
+    assert record_fingerprint(after, "p") == record_fingerprint(before, "p")
+
+
+def test_desktop_viewport_does_not_restale_a_phone_scene(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}}
+    small = load(tmp_path, {"viewport": "1280x720", "scenes": scenes})
+    large = load(tmp_path, {"viewport": "1920x1080", "scenes": scenes})
+    assert record_fingerprint(large, "p") == record_fingerprint(small, "p")
+    assert record_fingerprint(large, "a") != record_fingerprint(small, "a")
+
+
+# --- devices: the compose fingerprint of touch and email scenes ----------------------------
+
+def test_compose_device_switch_rebuilds_only_that_scene(tmp_path):
+    before = load(tmp_path, {"scenes": {"a": REC, "b": REC}})
+    after = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    assert compose_fingerprint(after, "a") == compose_fingerprint(before, "a")
+    assert compose_fingerprint(after, "b") != compose_fingerprint(before, "b")
+    tablet = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "tablet"}}})
+    assert compose_fingerprint(tablet, "b") != compose_fingerprint(after, "b")
+
+
+def test_compose_unused_devices_block_changes_nothing(tmp_path):
+    plain = load(tmp_path, {"scenes": {"a": REC}})
+    other = load(tmp_path, {"device": "desktop", "devices": {"phone": {"viewport": "400x860"}},
+                            "scenes": {"a": {**REC, "device": "desktop"}}})
+    assert compose_fingerprint(other, "a") == compose_fingerprint(plain, "a")
+
+
+def test_compose_phone_viewport_rebuilds_phone_scenes_only(tmp_path):
+    scenes = {"a": REC, "p": {**REC, "device": "phone"}, "t": {**REC, "device": "tablet"}}
+    before = load(tmp_path, {"scenes": scenes})
+    after = load(tmp_path, {"devices": {"phone": {"viewport": "400x860"}}, "scenes": scenes})
+    assert compose_fingerprint(after, "p") != compose_fingerprint(before, "p")
+    assert compose_fingerprint(after, "t") == compose_fingerprint(before, "t")
+    assert compose_fingerprint(after, "a") == compose_fingerprint(before, "a")
+
+
+def _bar_scenes(tmp_path, frame=None):
+    """A phone web scene, a phone HTML still, a phone raster still and a desktop scene."""
+    root = tmp_path / f"b{len(list(tmp_path.iterdir()))}"
+    root.mkdir()
+    (root / "s.html").write_text("<p>hi</p>")
+    Image.new("RGB", (30, 60)).save(root / "s.png")
+    data = {"base_url": "http://localhost:8765",
+            "scenes": {"p": {**REC, "start": "/", "device": "phone"},
+                       "h": {"still": "s.html", "device": "phone"},
+                       "r": {"still": "s.png", "device": "phone"}, "a": REC}}
+    if frame:
+        data["style"] = {"frame": frame}
+    (root / "t.yaml").write_text(yaml.safe_dump(data))
+    return load_scenario(root / "t.yaml")
+
+
+def test_url_false_restales_touch_web_scenes_only(tmp_path):
+    before, after = _bar_scenes(tmp_path), _bar_scenes(tmp_path, {"url": False})
+    assert record_fingerprint(after, "p") != record_fingerprint(before, "p")  # a taller page
+    assert record_fingerprint(after, "a") == record_fingerprint(before, "a")
+    text = _bar_scenes(tmp_path, {"url": "taskboard.app"})  # the bar stays: same page
+    assert record_fingerprint(text, "p") == record_fingerprint(before, "p")
+    assert compose_fingerprint(text, "p") != compose_fingerprint(before, "p")
+
+
+def test_touch_compose_covers_the_shown_host_and_the_theme(tmp_path):
+    names = ("p", "h", "r", "a")
+    before = _bar_scenes(tmp_path)
+    for frame in ({"host": "taskboard.app"}, {"theme": "dark"}):
+        after = _bar_scenes(tmp_path, frame)
+        for n in names:
+            assert compose_fingerprint(after, n) != compose_fingerprint(before, n), (frame, n)
+            assert record_fingerprint(after, n) == record_fingerprint(before, n), (frame, n)
+
+
+def test_touch_compose_hashes_its_bars(tmp_path, monkeypatch):
+    """The bars and the shown host are hashed for touch scenes, never for desktop ones."""
+    from annai import cache
+    sc = _bar_scenes(tmp_path)
+    seen = []
+    real = cache._json
+    monkeypatch.setattr(cache, "_json", lambda v: seen.append(json.loads(real(v))) or real(v))
+    compose_fingerprint(sc, "p")
+    assert ["bars", [["status", 28], ["address", 44]], [[0.0, "localhost:8765"]]] in seen
+    seen.clear()
+    compose_fingerprint(sc, "r")
+    assert ["bars", [], None] in seen
+    seen.clear()
+    compose_fingerprint(sc, "a")
+    assert not any(isinstance(v, list) and v and v[0] == "bars" for v in seen)
+
+
+def _asset_copy(tmp_path, monkeypatch):
+    from annai import cache
+    assets = tmp_path / "assets"
+    shutil.copytree(cache._ASSETS, assets)
+    monkeypatch.setattr(cache, "_ASSETS", assets)
+    return assets
+
+
+def _touch(assets, name):
+    path = assets / name
+    path.write_text(path.read_text() + "<!-- changed -->")
+
+
+def test_device_html_is_hashed_for_touch_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    sc = load(tmp_path, {"style": {"frame": {"window": "browser"}},
+                         "scenes": {"a": REC, "p": {**REC, "device": "phone"},
+                                    "t": {**REC, "device": "tablet"}}})
+    before = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    _touch(assets, "device.html")
+    after = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    assert {n: before[n] != after[n] for n in before} == {"a": False, "p": True, "t": True}
+    _touch(assets, "frame.html")  # touch scenes never hash frame.html (pre-flight F2)
+    again = {n: compose_fingerprint(sc, n) for n in ("a", "p", "t")}
+    assert {n: after[n] != again[n] for n in after} == {"a": True, "p": False, "t": False}
+
+
+def test_mail_html_is_hashed_for_email_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    root = tmp_path / "m"
+    root.mkdir()
+    (root / "m.html").write_text("<p>hi</p>")
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "style": {"frame": {"window": "browser"}},
+                                    "scenes": {"a": REC, "m": {"still": "m.html",
+                                                               "email": {"subject": "x"}},
+                                               "s": {"still": "m.html"}}}))
+    sc = load_scenario(path)
+    names = ("a", "m", "s")
+    before = {n: compose_fingerprint(sc, n) for n in names}
+    _touch(assets, "mail.html")
+    after = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: before[n] != after[n] for n in names} == {"a": False, "m": True, "s": False}
+    _touch(assets, "frame.html")
+    again = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: after[n] != again[n] for n in names} == {"a": True, "m": False, "s": True}
+
+
+def test_sms_template_is_hashed_for_sms_scenes_only(monkeypatch, tmp_path):
+    assets = _asset_copy(tmp_path, monkeypatch)
+    root = tmp_path / "m"
+    root.mkdir()
+    (root / "m.html").write_text("<p>hi</p>")
+    path = root / "t.yaml"
+    sms = {"device": "phone", "sms": {"name": "Taskboard", "messages": [{"them": "Hi"}]}}
+    path.write_text(yaml.safe_dump({"base_url": "http://x",
+                                    "scenes": {"a": REC, "t": sms, "s": {"still": "m.html"}}}))
+    sc = load_scenario(path)
+    names = ("a", "t", "s")
+    before = {n: compose_fingerprint(sc, n) for n in names}
+    _touch(assets, "sms.html")
+    after = {n: compose_fingerprint(sc, n) for n in names}
+    assert {n: before[n] != after[n] for n in names} == {"a": False, "t": True, "s": False}
+
+
+def test_compose_assets_unchanged():
+    from annai import cache
+    assert cache.COMPOSE_ASSETS == ("caption.html", "card.html")
+
+
+# --- email scenes: the compose fingerprint (Task 7) ----------------------------------------
+
+def _mail_scenario(root, scenes, **extra):
+    path = root / "t.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", "scenes": scenes, **extra}))
+    return load_scenario(path)
+
+
+def test_email_header_change_rebuilds_only_that_scene(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    scenes = {"a": REC, "m": {"still": "m.html", "email": {"subject": "A"}},
+              "n": {"still": "m.html", "email": {"subject": "A"}}}
+    before = _mail_scenario(tmp_path, scenes)
+    after = _mail_scenario(tmp_path, {**scenes, "m": {"still": "m.html",
+                                                      "email": {"subject": "B"}}})
+    changed = {n: compose_fingerprint(after, n) != compose_fingerprint(before, n)
+               for n in ("a", "m", "n")}
+    assert changed == {"a": False, "m": True, "n": False}
+    added = _mail_scenario(tmp_path, {**scenes, "m": {"still": "m.html",
+                                                      "email": {"subject": "A", "to": "t"}}})
+    assert compose_fingerprint(added, "m") != compose_fingerprint(before, "m")
+
+
+def test_eml_bytes_change_rebuilds_that_scene(tmp_path):
+    (tmp_path / "m.eml").write_text("Subject: A\n\nhello\n")
+    scenes = {"a": REC, "m": {"still": "m.eml"}}
+    before = _mail_scenario(tmp_path, scenes)
+    fps = {n: compose_fingerprint(before, n) for n in ("a", "m")}
+    (tmp_path / "m.eml").write_text("Subject: B\n\nhello\n")
+    after = _mail_scenario(tmp_path, scenes)
+    assert compose_fingerprint(after, "a") == fps["a"]
+    assert compose_fingerprint(after, "m") != fps["m"]
+
+
+def test_eml_still_hashes_blur_like_an_html_still(tmp_path):
+    (tmp_path / "m.eml").write_text("Subject: A\n\nhello\n")
+    plain = _mail_scenario(tmp_path, {"m": {"still": "m.eml"}})
+    blurred = _mail_scenario(tmp_path, {"m": {"still": "m.eml"}}, blur=[".k"])
+    assert compose_fingerprint(blurred, "m") != compose_fingerprint(plain, "m")
+
+
+def test_email_key_on_a_still_is_in_the_fingerprint_without_an_eml(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    still = _mail_scenario(tmp_path, {"m": {"still": "m.html"}})
+    mail = _mail_scenario(tmp_path, {"m": {"still": "m.html", "email": {}}})
+    assert compose_fingerprint(mail, "m") != compose_fingerprint(still, "m")
+
+
+def test_frame_host_rebuilds_and_never_restales(tmp_path):
+    plain = load(tmp_path, {"style": {"frame": {"window": "browser"}}, "scenes": {"a": REC}})
+    hosted = load(tmp_path, {"style": {"frame": {"window": "browser", "host": "taskboard.app"}},
+                             "scenes": {"a": REC}})
+    assert record_fingerprint(hosted, "a") == record_fingerprint(plain, "a")
+    assert compose_fingerprint(hosted, "a") != compose_fingerprint(plain, "a")
+
+
+# --- the caption band: framed captioned scenes rebuild, nothing else moves ------------------
+
+def _sub(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return tmp_path / name
+
+
+def _band_marker_matters(sc, scene, monkeypatch):
+    """Whether the compose fingerprint of ``scene`` depends on the caption band."""
+    import annai.cache as cache
+    with_band = compose_fingerprint(sc, scene)
+    monkeypatch.setattr(cache, "scene_captioned", lambda sc, name, look: False)
+    without = compose_fingerprint(sc, scene)
+    monkeypatch.undo()
+    return with_band != without
+
+
+def test_caption_band_rebuilds_framed_captioned_scenes_only(tmp_path, monkeypatch):
+    scenes = {
+        "a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]},          # captioned
+        "b": {"steps": [{"go": "/b"}]},                                # no caption
+        "p": {"device": "phone", "steps": [{"go": "/p", "caption": "Hi"}]},
+        "q": {"device": "phone", "steps": [{"go": "/q"}]},
+        "m": {"still": "mail.html", "email": {"subject": "S"}, "caption": "Mail"},
+        "n": {"still": "mail.html", "email": {"subject": "S"}},
+    }
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    assert _band_marker_matters(framed, "a", monkeypatch)
+    assert not _band_marker_matters(framed, "b", monkeypatch)
+    plain = build(_sub(tmp_path, "p"), scenes)  # window: none, but devices and mail still frame
+    assert not _band_marker_matters(plain, "a", monkeypatch)
+    assert not _band_marker_matters(plain, "b", monkeypatch)
+    for sc in (framed, plain):
+        assert _band_marker_matters(sc, "p", monkeypatch)
+        assert _band_marker_matters(sc, "m", monkeypatch)
+        assert not _band_marker_matters(sc, "q", monkeypatch)
+        assert not _band_marker_matters(sc, "n", monkeypatch)
+
+
+def test_caption_band_never_touches_record_fingerprints(tmp_path):
+    scenes = {"a": {"steps": [{"go": "/a"}, {"caption": "Hello"}]}}
+    plain = build(_sub(tmp_path, "p"), scenes)
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    assert record_fingerprint(plain, "a") == record_fingerprint(framed, "a")
+
+
+def _hook_timeline(sc, scene, captions):
+    """A timeline whose only captions came from a hook (``ctx.caption``)."""
+    path = timeline_path(sc, scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_timeline(Timeline(viewport=(390, 772), start=0.0, end=2.0, steps=[],
+                           captions=list(captions), cursor=[], clicks=[], highlights=[],
+                           device="phone"), path)
+
+
+def test_hook_captions_count_for_the_caption_layout(tmp_path, monkeypatch):
+    from annai.cache import scene_captioned
+    from annai.settings import effective_settings
+    scenes = {"p": {"device": "phone", "steps": [{"go": "/p"}]},
+              "t": {"device": "tablet", "steps": [{"go": "/t"}]},
+              "d": {"steps": [{"go": "/d"}]}}
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    plain = build(_sub(tmp_path, "p"), scenes)
+    for sc in (framed, plain):
+        for name in "ptd":
+            assert not scene_captioned(sc, name, effective_settings(sc, name))
+            _hook_timeline(sc, name, [(0.5, "  "), (1.0, "")])  # blank: still none
+            assert not scene_captioned(sc, name, effective_settings(sc, name))
+            assert not _band_marker_matters(sc, name, monkeypatch)
+            _hook_timeline(sc, name, [(0.5, "From a hook")])
+    for name in "ptd":
+        assert scene_captioned(framed, name, effective_settings(framed, name))
+        assert _band_marker_matters(framed, name, monkeypatch)
+    for name in "pt":  # devices frame even without a window
+        assert scene_captioned(plain, name, effective_settings(plain, name))
+        assert _band_marker_matters(plain, name, monkeypatch)
+    assert not scene_captioned(plain, "d", effective_settings(plain, "d"))  # unframed
+    assert not _band_marker_matters(plain, "d", monkeypatch)

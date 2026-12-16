@@ -26,6 +26,9 @@ RIPPLE_FRAMES = 4
 RIPPLE_R0, RIPPLE_R1 = 8, 28
 RIPPLE_A0, RIPPLE_A1 = 0.9, 0.2
 RIPPLE_WIDTH = 3
+TAP_RADIUS = 16  # the touch marker's disc, px at size 1 and scale 1
+_TAP_RADIUS_K = (1.0, 0.85, 0.85, 0.85)  # pressed on frame 2
+_TAP_ALPHA = (0.85, 0.85, 0.55, 0.25)  # then faded
 
 _SS = 4  # supersampling factor for the cursor
 DEFAULT_ACCENT = "#2563eb"  # also annai.render's default (it imports it from here)
@@ -301,5 +304,26 @@ def ripple_sprites(accent: tuple[int, int, int], scale: float = 1.0) -> tuple[np
             outline=(*accent, int(255 * alpha)), width=width,
         )
         img = img.resize((side, side), Image.LANCZOS)
+        frames.append(_ro(np.asarray(img, dtype=np.uint8).copy()))
+    return tuple(frames)
+
+
+@cache
+def tap_sprites(size: float = 1.0, scale: float = 1.0) -> tuple[np.ndarray, ...]:
+    """The touch marker's frames: a white disc with an ink outline that presses (frame 2) and
+    fades (frames 3 and 4). Every frame has the same odd side, the disc centred in it."""
+    r_max = TAP_RADIUS * size * scale
+    side = 2 * math.ceil(r_max) + 1
+    c = side // 2
+    width = max(1, round(2 * scale * _SS))
+    frames = []
+    for k, a in zip(_TAP_RADIUS_K, _TAP_ALPHA):
+        img = Image.new("RGBA", (side * _SS, side * _SS), (0, 0, 0, 0))
+        rr, cc = r_max * k * _SS, (c + 0.5) * _SS
+        alpha = int(255 * a)
+        ImageDraw.Draw(img).ellipse((cc - rr, cc - rr, cc + rr, cc + rr),
+                                    fill=(255, 255, 255, alpha), outline=(*_INK[:3], alpha),
+                                    width=width)
+        img = img.resize((side, side), Image.BOX)
         frames.append(_ro(np.asarray(img, dtype=np.uint8).copy()))
     return tuple(frames)

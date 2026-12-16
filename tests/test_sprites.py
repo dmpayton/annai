@@ -9,6 +9,8 @@ from annai.sprites import (
     RING_MARGIN,
     RING_PAD,
     ripple_sprites,
+    tap_sprites,
+    RIPPLE_FRAMES,
     parse_color,
     ring_margin,
     ring_sprite,
@@ -259,3 +261,23 @@ def test_ring_scale_multiplies_every_length():
     cy = arr.shape[0] // 2
     border = [x for x in range(m) if arr[cy, x, 3] > 200 and arr[cy, x, 0] > 200 and arr[cy, x, 1] < 80]
     assert len(border) >= 2 * sprites.RING_BORDER - 1  # twice as thick
+
+
+def _opaque_width(frame):
+    cols = np.where((frame[..., 3] > 0).any(axis=0))[0]
+    return int(cols.max() - cols.min() + 1)
+
+
+def test_tap_sprites_press_then_fade():
+    frames = tap_sprites()
+    assert len(frames) == RIPPLE_FRAMES and len({f.shape for f in frames}) == 1
+    assert frames[0].shape[0] % 2 == 1 and frames[0].shape[0] == frames[0].shape[1]
+    alpha = [int(f[..., 3].max()) for f in frames]
+    assert alpha[0] == alpha[1] > alpha[2] > alpha[3] > 0
+    assert _opaque_width(frames[1]) < _opaque_width(frames[0])  # pressed: smaller disc
+    assert not frames[0].flags.writeable and tap_sprites() is frames
+
+
+def test_tap_sprites_scale_with_size_and_scale():
+    assert abs(tap_sprites(2.0)[0].shape[0] - 2 * tap_sprites()[0].shape[0]) <= 2
+    assert tap_sprites(1.0, 2.0)[0].shape == tap_sprites(2.0, 1.0)[0].shape

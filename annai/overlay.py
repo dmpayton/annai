@@ -4,7 +4,7 @@ The staged path (``annai.stage.Stage``) draws from it. Placement uses the same f
 rounding as the pass-through MoviePy layers in ``annai.compose`` (``cursor_at``, ``ring_runs``,
 the ripple timing, ``caption_position`` and ``_int_xy``), so the two paths cannot drift apart.
 
-Page blits are in page px (the recorded frame) and drawn ring, ripple, cursor; caption blits
+Page blits are in page px (the recorded frame) and drawn ring, ripple, tap, cursor; caption blits
 are in canvas px, drawn last (above the cursor: decision D10)."""
 
 from dataclasses import dataclass, field
@@ -17,7 +17,7 @@ from annai.render import caption_position
 from annai.settings import Settings
 from annai.sprites import (
     RIPPLE_FRAMES, cursor_hotspot, cursor_sprite, parse_color, ring_margin, ring_sprite,
-    ripple_sprites,
+    ripple_sprites, tap_sprites,
 )
 from annai.timeline import Timeline
 
@@ -95,6 +95,7 @@ class OverlayPlan:
     """What the stage draws over a scene, by time (relative to the cut). Empty by default."""
     rings: list[_Moving] = field(default_factory=list)
     ripples: list[_Still] = field(default_factory=list)
+    taps: list[_Still] = field(default_factory=list)
     cursor: _Moving | None = None
     captions: list[_Still] = field(default_factory=list)
     spot_runs: list[RingRun] = field(default_factory=list)
@@ -104,9 +105,10 @@ class OverlayPlan:
     length: float = 0.0
 
     def page_blits(self, t: float) -> list[Blit]:
-        """Ring, then ripple, then cursor, in page px."""
+        """Ring, then ripple, then tap, then cursor, in page px."""
         out = [r.blit(t) for r in self.rings if r.start <= t < r.end]
         out += [Blit(r.sprite, r.x, r.y) for r in self.ripples if r.start <= t < r.end]
+        out += [Blit(r.sprite, r.x, r.y) for r in self.taps if r.start <= t < r.end]
         c = self.cursor
         if c is not None and c.start <= t < c.end:
             out.append(c.blit(t))
@@ -127,7 +129,8 @@ class OverlayPlan:
 
 def caption_stills(captions: list[tuple[float, float, np.ndarray]], look: Settings,
                    geo: "Geometry", length: float) -> list[_Still]:
-    """Caption spans clipped to ``[0, length]`` and placed on the canvas (UI scale ``geo.u``)."""
+    """Caption spans clipped to ``[0, length]`` and placed on the canvas (UI scale ``geo.u``):
+    centred, or at the left margin beside a phone (``geo.caption_side``)."""
     out = []
     for start, end, png in captions:
         start, end = max(start, 0.0), min(end, length)
@@ -135,7 +138,8 @@ def caption_stills(captions: list[tuple[float, float, np.ndarray]], look: Settin
             continue
         h, w = png.shape[:2]
         x, y = caption_position((w, h), geo.canvas, position=look.caption.position,
-                                margin=look.caption.margin, u=geo.u)
+                                margin=look.caption.margin, u=geo.u,
+                                align="left" if geo.caption_side else "center")
         out.append(_Still(png, x, y, start, end, min(look.timing.caption_fade, (end - start) / 2)))
     return out
 
@@ -163,18 +167,21 @@ def plan_overlay(tl: Timeline, captions: list[tuple[float, float, np.ndarray]], 
                               run.start, run.end, margin, margin) for run in runs]
     ripple_rgb = parse_color(cursor.ripple_color) if cursor.ripple_color else accent
     frames = ripple_sprites(ripple_rgb, scale) if cursor.ripple else ()
+    touch = tl.device != "desktop"  # the tap dot is the cursor: no pointer is drawn
+    taps = tap_sprites(cursor.size, scale) if touch else ()
     step = timing.ripple / RIPPLE_FRAMES
-    for t, x, y in tl.clicks if frames else ():
+    for t, x, y in tl.clicks if frames or taps else ():
         t -= tl.start
         if t < 0:
             continue  # clicks during setup are not filmed
-        for i, sprite in enumerate(frames):
-            s, e = t + i * step, min(t + (i + 1) * step, length)
-            if e <= s:
-                break
-            c = sprite.shape[0] // 2
-            plan.ripples.append(_Still(sprite, *_int_xy(x - c, y - c), s, e))
-    points = _relative_cursor(tl)
+        for sprites, out in ((frames, plan.ripples), (taps, plan.taps)):
+            for i, sprite in enumerate(sprites):
+                s, e = t + i * step, min(t + (i + 1) * step, length)
+                if e <= s:
+                    break
+                c = sprite.shape[0] // 2
+                out.append(_Still(sprite, *_int_xy(x - c, y - c), s, e))
+    points = () if touch else _relative_cursor(tl)
     if cursor.style != "none" and points and points[0][0] < length:
         hx, hy = cursor_hotspot(cursor.style, cursor.size, scale)
         plan.cursor = _Moving(cursor_sprite(cursor.style, cursor.size, scale), points,

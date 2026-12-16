@@ -404,6 +404,17 @@ def fit_image(path: Path, viewport: tuple[int, int]) -> np.ndarray:
     return np.asarray(canvas, dtype=np.uint8).copy()
 
 
+def fill_image(path: Path, size: tuple[int, int]) -> np.ndarray:
+    """The image resized to exactly ``size`` (aspect not kept: a touch still's screen already
+    has the image's aspect), over black, as RGB."""
+    with Image.open(path) as img:
+        img = img.convert("RGBA")
+    img = img.resize(size, Image.LANCZOS)
+    canvas = Image.new("RGB", size, (0, 0, 0))
+    canvas.paste(img, (0, 0), img)
+    return np.asarray(canvas, dtype=np.uint8).copy()
+
+
 def image_clip(image: Path | np.ndarray, duration: float, captions: list[Span],
                frame: tuple[int, int], look: Settings = DEFAULT_SETTINGS,
                stage: StageInputs | None = None, scale: float = 1.0,

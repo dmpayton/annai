@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence
 
+from annai.devices import scene_window
 from annai.durations import parse_duration
 from annai.extends import origin
 from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
@@ -175,6 +176,22 @@ def text() -> Parser:
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise _fail(dotted, "must be a string")
         return str(value)
+    return parse
+
+
+_HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*"
+                   r"(:[0-9]{1,5})?$")
+
+
+def host_name() -> Parser:
+    """A host name with an optional ``:port`` (1-65535); no scheme, path or spaces."""
+    def parse(value: Any, dotted: str, base: Path) -> str:
+        text = value.strip() if isinstance(value, str) else None
+        if text and _HOST.match(text):
+            port = text.partition(":")[2]
+            if not port or 1 <= int(port) <= 65535:
+                return text
+        raise _fail(dotted, f"must be a host name with an optional :port, got {value!r}")
     return parse
 
 
@@ -380,11 +397,12 @@ SCHEMA: dict[str, dict[str, Key]] = {
         "on": Key(choice_set(*ZOOM_VERBS), ("click", "fill", "select", "highlight"), "compose"),
     },
     # Site and scenario only (not a scene block). padding and background default by window
-    # (resolve): 48 and #1e293b with a window, 0 and #000 without.
+    # (resolve): 48 and #64748b with a window, 0 and #000 without.
     "style.frame": {
         "window": Key(choice("none", "browser", "plain"), "none", "compose"),
         "title": Key(text(), None, "compose"),
         "url": Key(bool_or_text(), True, "compose"),
+        "host": Key(host_name(), None, "compose"),
         "theme": Key(choice("light", "dark"), "light", "compose"),
         "padding": Key(number(0, 400, integer=True), None, "compose"),
         "radius": Key(number(0, 40, integer=True), 12, "compose"),
@@ -533,11 +551,16 @@ class OutputLook:
 @dataclass(frozen=True)
 class FrameLook:
     """``style.frame``, video-wide. ``url``: True shows the scene's page URL, False hides the
-    field, a string is shown as is. ``padding`` (CSS px) and ``background`` (a safe colour or
-    an image path) are resolved: their defaults depend on ``window`` (see ``resolve``)."""
+    field, a string is shown as is. ``host`` replaces ``base_url``'s host:port in the shown
+    URL. ``padding`` (CSS px) and ``background`` (a safe colour or an image path) are
+    resolved: their defaults depend on ``window`` (see ``resolve``).
+    ``window`` is ``none``, ``browser`` or ``plain`` as written, or one of the internal values
+    ``phone``, ``tablet`` (a touch scene's device) and ``mail`` (a desktop email scene) that
+    ``effective_settings`` sets per scene (``devices.scene_window``); they cannot be written."""
     window: str = "none"
     title: str | None = None
     url: bool | str = True
+    host: str | None = None
     theme: str = "light"
     padding: int = 0
     radius: int = 12
@@ -575,7 +598,7 @@ class AudioLook:
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set
-WINDOW_BACKGROUND = "#1e293b"  # behind a window when background is not set
+WINDOW_BACKGROUND = "#64748b"  # behind a window when background is not set
 
 
 @dataclass(frozen=True)
@@ -662,7 +685,11 @@ def effective_settings(sc: "Scenario", scene: str | None = None) -> Settings:
     from annai.render import safe_accent  # render imports this module
     from annai.sprites import parse_color
 
-    settings = resolve(effective_tree(sc, scene))
+    tree = effective_tree(sc, scene)
+    window = scene_window(sc, scene)
+    if window is not None:  # internal: padding and background then take the window defaults
+        tree = {**tree, "style.frame": {**tree.get("style.frame", {}), "window": window}}
+    settings = resolve(tree)
     style = effective_style(sc)
     accent = parse_color(safe_accent(style))
     # The accent written out is the default: it must not move the fingerprint.

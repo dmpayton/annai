@@ -7,7 +7,7 @@ from annai.compose import scaled
 from annai.overlay import Blit, OverlayPlan, blend, plan_overlay
 from annai.render import caption_position
 from annai.settings import DEFAULT_SETTINGS, CaptionLook, HighlightLook, Settings, resolve
-from annai.sprites import cursor_hotspot, cursor_sprite, ring_margin
+from annai.sprites import RIPPLE_FRAMES, cursor_hotspot, cursor_sprite, ring_margin, tap_sprites
 from annai.stage import layout
 from annai.timeline import Highlight, Timeline
 
@@ -126,3 +126,54 @@ def test_plan_uses_the_timeline_scale_for_sprites():
 def test_empty_plan_draws_nothing():
     plan = OverlayPlan()
     assert plan.page_blits(0.5) == [] and plan.caption_blits(0.5) == [] and plan.spot(0.5) is None
+
+
+def _geo():
+    return layout(DEFAULT_SETTINGS, VP, 1)
+
+
+def test_touch_plan_draws_taps_and_no_cursor():
+    tl = timeline().model_copy(update={"device": "phone"})
+    plan = plan_overlay(tl, [], DEFAULT_SETTINGS, ACCENT, _geo())
+    assert plan.cursor is None and len(plan.taps) == RIPPLE_FRAMES and plan.ripples
+    t = plan.taps[0].start
+    assert [b.sprite for b in plan.page_blits(t)][-1] is plan.taps[0].sprite  # tap above the ripple
+    c = plan.taps[0].sprite.shape[0] // 2
+    assert (plan.taps[0].x, plan.taps[0].y) == (60 - c, 20 - c)
+
+
+def test_touch_plan_ignores_cursor_style_and_uses_size():
+    look = resolve({"style.cursor": {"style": "none", "size": 2.0}})
+    tl = timeline().model_copy(update={"device": "tablet"})
+    plan = plan_overlay(tl, [], look, ACCENT, _geo())
+    assert plan.cursor is None
+    assert plan.taps and plan.taps[0].sprite is tap_sprites(2.0, 1.0)[0]
+
+
+def test_touch_plan_without_ripple_still_taps():
+    look = resolve({"style.cursor": {"ripple": False}})
+    tl = timeline().model_copy(update={"device": "phone"})
+    plan = plan_overlay(tl, [], look, ACCENT, _geo())
+    assert plan.ripples == [] and len(plan.taps) == RIPPLE_FRAMES
+
+
+def test_desktop_plan_has_no_taps():
+    plan = plan_overlay(timeline(), [], DEFAULT_SETTINGS, ACCENT, _geo())
+    assert plan.taps == [] and plan.cursor is not None
+
+
+
+def test_caption_beside_a_phone_is_placed_at_the_left_margin():
+    from dataclasses import replace
+    look = resolve({"output": {"size": "1080p"}})
+    phone = replace(look, frame=replace(look.frame, window="phone"))
+    geo = layout(phone, (1280, 720), 1, screen=(390, 844), strips=(("status", 28),),
+                 captioned=True)
+    assert geo.caption_side > 0
+    png = np.zeros((120, 500, 4), np.uint8)
+    tl = Timeline(viewport=(390, 816), start=0.0, end=2.0, steps=[], captions=[], cursor=[],
+                  clicks=[], highlights=[], device="phone")
+    plan = plan_overlay(tl, [(0.0, 2.0, png)], look, (0, 0, 255), geo)
+    (still,) = plan.captions
+    assert (still.x, still.y) == caption_position((500, 120), geo.canvas, u=geo.u, align="left")
+    assert still.x + 500 - round(24 * geo.u) < geo.window[0]

@@ -306,6 +306,49 @@ def test_caption_position_cases(kw, expected):
     assert caption_position((600, 80), (1280, 720), **kw) == expected
 
 
+def test_caption_position_left_aligned():
+    # beside a phone: the box's left edge at the margin, its shadow padding to the left of it
+    assert caption_position((600, 80), (1280, 720), align="left") == (22 - 24, 720 - 80 - 22 + 24)
+    assert caption_position((600, 80), (1920, 1080), align="left", position="top", u=1.5) == (
+        33 - 36, 33 - 36)
+
+
+def test_caption_html_side_width_is_left_aligned_and_narrow():
+    plain = caption_html("Hi", Style(), VIEWPORT)
+    assert caption_html("Hi", Style(), VIEWPORT, side=None) == plain  # default: unchanged
+    side = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "max-width:422px" in side and "text-align:start" in side
+    assert 'id="box" dir="auto"' in side and "text-align:left" not in side
+    assert 'dir="auto"' not in plain
+    styled = caption_html("Hi", Style(), VIEWPORT, CaptionLook(size=40), side=300)
+    assert "font-size:40px" in styled and "max-width:300px" in styled
+
+
+def test_caption_template_gets_the_side_width(tmp_path):
+    tpl = tmp_path / "c.html"
+    tpl.write_text("<div id=wrap style='max-width:{{max_width}}'>{{text}}</div>")
+    out = caption_html("Hi", Style(), VIEWPORT, CaptionLook(template=tpl), side=300)
+    assert "max-width:300px" in out
+
+
+def test_side_caption_honours_a_narrower_max_width():
+    narrow = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width=300), side=422)
+    assert "max-width:300px" in narrow and "422px" not in narrow
+    wide = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width=900), side=422)
+    assert "max-width:422px" in wide and "900px" not in wide
+    share = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width="20%"), side=422)
+    assert "max-width:min(20vw, 422px)" in share
+    default = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "max-width:422px" in default
+
+
+def test_side_caption_wraps_long_words_and_default_captions_do_not_change():
+    side = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "overflow-wrap:anywhere" in side
+    plain = caption_html("Hi", Style(), VIEWPORT)
+    assert "overflow-wrap" not in plain
+
+
 # --- RenderJob.key --------------------------------------------------------------
 
 def job(**kw) -> RenderJob:
@@ -335,6 +378,13 @@ def test_key_unchanged_at_scale_one_and_different_at_two():
     assert job(scale=1.0).key == job().key == job(scale=1).key
     assert job(scale=2.0).key != job().key
     assert job().scale == 1.0
+
+
+def test_offline_flag_leaves_existing_keys_alone():
+    plain = RenderJob(html="<p>x</p>", file=None, viewport=(64, 48), element=None, transparent=False)
+    assert plain.offline is False
+    assert RenderJob(**{**vars(plain), "offline": False}).key == plain.key
+    assert RenderJob(**{**vars(plain), "offline": True}).key != plain.key
 
 
 def test_key_changes_with_blur_radius(monkeypatch):
@@ -386,6 +436,43 @@ def test_job_requires_exactly_one_source():
         RenderJob(html=None, file=None, viewport=VIEWPORT, element=None, transparent=False)
     with pytest.raises(ValueError):
         RenderJob(html="x", file=Path("a"), viewport=VIEWPORT, element=None, transparent=False)
+
+
+def test_offline_route_serves_the_still_once():
+    """The top frame's first load of the still goes through; every later navigation, to the
+    still too, is answered 204; a subframe's load of the still too."""
+    from annai.render import _offline_route
+
+    class Frame:
+        def __init__(self, parent=None):
+            self.parent_frame = parent
+
+    class Route:
+        def __init__(self, url, frame, navigation=True):
+            self.request = type("R", (), {
+                "url": url, "frame": frame, "resource_type": "document",
+                "is_navigation_request": lambda self: navigation})()
+            self.answer = None
+
+        def continue_(self):
+            self.answer = "continue"
+
+        def fulfill(self, status, body):
+            self.answer = status
+
+        def abort(self):
+            self.answer = "abort"
+
+    doc = Path("/tmp/x/p.html")
+    handle = _offline_route(doc)
+    top = Frame()
+    answers = []
+    for url, frame in ((doc.as_uri(), Frame(top)), (doc.as_uri(), top), (doc.as_uri(), top),
+                       (doc.as_uri() + "?x", top)):
+        route = Route(url, frame)
+        handle(route)
+        answers.append(route.answer)
+    assert answers == [204, "continue", 204, 204]
 
 
 def test_render_dir(tmp_path):
@@ -463,6 +550,42 @@ def test_caption_png(tmp_path, chromium):
     assert any(p[:3] == (255, 255, 255) and p[3] == 255 for p in pixels)
     allpx = [img.getpixel((x, y)) for y in range(h) for x in range(w)]
     assert any(p[3] not in (0, 255) and sum(p[:3]) < 200 for p in allpx)
+
+
+@pytest.mark.browser
+def test_long_side_caption_wraps_inside_its_width(tmp_path, chromium):
+    text = ("A long caption beside a phone wraps onto several lines and never grows wider "
+            "than the room the phone leaves it on the left of the canvas.")
+    j = RenderJob(html=caption_html(text, Style(), (1280, 720), side=420), file=None,
+                  viewport=(1280, 720), element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([j], tmp_path, chromium)[j])
+    w, h = img.size
+    shadow = round(render.CAPTION_SHADOW * 1.5)
+    assert w - 2 * shadow <= round(420 * 1.5)  # the box fits its width
+    one_line = (24 + 31 * 1.25) * 1.5
+    assert h - 2 * shadow > 3 * one_line * 0.8  # several lines
+
+
+@pytest.mark.browser
+def test_side_caption_wraps_a_long_url_and_honours_max_width(tmp_path, chromium):
+    shadow = round(render.CAPTION_SHADOW * 1.5)
+    url = "Open https://taskboard.example/reminders/settings/notifications/daily-digest-preferences"
+    j = RenderJob(html=caption_html(url, Style(), (1280, 720), side=300), file=None,
+                  viewport=(1280, 720), element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([j], tmp_path, chromium)[j])
+    w, h = img.size
+    assert w - 2 * shadow <= round(300 * 1.5)  # nothing sticks out of the box
+    # the text stays inside the box: the column right of its padding has no white text
+    box = img.crop((shadow, shadow, w - shadow, h - shadow))
+    right_pad = box.crop((box.width - round(26 * 1.5), 0, box.width, box.height))
+    assert not any(p[:3] == (255, 255, 255) and p[3] == 255 for p in right_pad.getdata())
+    assert h - 2 * shadow > 2 * (24 + 31 * 1.25) * 1.5 * 0.8  # wrapped onto lines
+    text = "A caption beside the phone, narrower than the room because max_width says so."
+    k = RenderJob(html=caption_html(text, Style(), (1280, 720), CaptionLook(max_width=250),
+                                    side=420), file=None, viewport=(1280, 720),
+                  element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([k], tmp_path, chromium)[k])
+    assert img.size[0] - 2 * shadow <= round(250 * 1.5)
 
 
 @pytest.mark.browser
@@ -591,7 +714,7 @@ def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
     r = geo.radius  # the bottom corners are rounded: the background shows there
     assert a[y + 1:y + h - r, x + 1:x + w - 1].max() <= 8  # the content rect is black
     assert a[y + h - r:y + h - 1, x + r:x + w - r].max() <= 8
-    assert abs(a[10, 10] - (0x1E, 0x29, 0x3B)).max() <= 3  # the default background
+    assert abs(a[10, 10] - (0x64, 0x74, 0x8B)).max() <= 3  # the default background
     below = a[wy + wh + 30, wx + ww // 2]
     assert below.sum() < a[10, 10].sum() - 15  # the shadow darkens the background
     bar = a[wy:wy + geo.bar, wx:wx + ww]
@@ -604,3 +727,119 @@ def test_frame_png_dark_light_and_image_background(tmp_path, chromium):
     assert (b[wy:wy + geo.bar, wx:wx + ww].max(axis=2) < 110).sum() > 60  # dark text on it
     g = out["gradient"]
     assert g[5, 1900, 0] > g[5, 20, 0] + 100 and g[5, 20, 2] > g[1075, 20, 2] + 60  # the image
+
+
+@pytest.mark.browser
+def test_device_and_mail_frame_pngs(tmp_path, chromium):
+    """The phone frame at 1080p (u = 1.5): the body in its colour, the screen in it too
+    (the page is pasted there), the camera dot on the top bezel, an email strip at the screen's top;
+    the mail window with its subject bar and header block over a black content rect."""
+    import numpy as np
+
+    from annai.settings import resolve
+    from annai.stage import TOUCH_MAIL_HEADER, device_html, layout, mail_html
+
+    keep = Path(os.environ.get("ANNAI_FRAME_SAMPLES", tmp_path))
+    keep.mkdir(parents=True, exist_ok=True)
+
+    def shot(name, page, geo):
+        job = RenderJob(html=page, file=None, viewport=(1280, 720), element=None,
+                        transparent=False, scale=geo.u)
+        png = render_all([job], tmp_path / "cache", chromium)[job]
+        (keep / f"frame-{name}.png").write_bytes(png.read_bytes())
+        return np.asarray(read_png(png))[..., :3].astype(int)
+
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone"}})
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844))
+    a = shot("phone", device_html(geo, look.frame), geo)
+    assert a.shape == (1080, 1920, 3)
+    x, y, w, h = geo.content
+    bx, by, bw, bh = geo.window
+    bezel = x - bx
+    screen = a[y + 40:y + h - 40, x + 2:x + w - 2]
+    assert abs(screen - (0xE4, 0xE5, 0xEA)).max() <= 3  # the screen: body colour, no seam
+    assert abs(a[y + h // 2, bx + bezel // 2] - (0xE4, 0xE5, 0xEA)).max() <= 3  # the body
+    dot = a[by + bezel // 2, bx + bw // 2]
+    assert abs(dot - (0x9A, 0x9C, 0xA5)).max() <= 12  # the camera dot
+    assert a[by + bezel // 2, bx + bw // 2 + 40].min() > 200  # bezel beside the dot
+    assert abs(a[10, 10] - (0x64, 0x74, 0x8B)).max() <= 3  # the window's default background
+    assert a[by + bh + 8, bx + bw // 2].sum() < a[10, 10].sum() - 10  # the shadow
+
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844),
+                 strips=(("status", 28), ("mail", TOUCH_MAIL_HEADER)))
+    a = shot("phone-email", device_html(geo, look.frame, {
+        "subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>", "date": "Mon"}), geo)
+    x, y, w, h = geo.content
+    status = geo.strips[0][1]
+    strip = a[y - geo.bar + status + 4:y - 2, x + 4:x + w - 4]
+    bar = a[y - geo.bar + 2:y - geo.bar + status - 2, x + 4:x + w - 4]
+    assert (bar.max(axis=2) < 90)[:, :w // 4].sum() > 20, "no clock at the left"
+    assert (bar.max(axis=2) < 90)[:, -w // 4:].sum() > 20, "no glyphs at the right"
+    assert strip.mean() > 150, "no light strip"
+    assert (strip.max(axis=2) < 110).sum() > 60, "no text in the strip"
+    under = a[y + 20:y + h - 40, x + 2:x + w - 2]
+    assert abs(under - (0xE4, 0xE5, 0xEA)).max() <= 3  # the screen under it: body colour
+
+    geo = layout(look, VIEWPORT, 1, screen=(390, 844), strips=(("status", 28), ("address", 44)))
+    dark = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "phone",
+                                                                  "theme": "dark"}})
+    for name, theme in (("phone-web", look), ("phone-web-dark", dark)):
+        a = shot(name, device_html(geo, theme.frame, host="taskboard.app"), geo)
+        x, y, w, h = geo.content
+        status, address = geo.strips[0][1], geo.strips[1][1]
+        top = y - geo.bar
+        bar = a[top + 2:top + status - 2, x + 4:x + w - 4]
+        if theme is dark:
+            assert bar.mean() < 60 and (bar.min(axis=2) > 200).sum() > 40  # white on black
+        else:
+            assert bar.mean() > 150 and (bar.max(axis=2) < 90).sum() > 40  # dark on light
+        pill = a[top + status:y, x:x + w]
+        mid = pill[address // 2]
+        inset = round(8 * w / 390)
+        # the pill's grey differs from the bar's colour inside its inset, not outside it
+        assert abs(mid[inset + 6] - mid[2]).max() >= 8, name
+        text = pill[address // 4:3 * address // 4, w // 3:2 * w // 3]
+        ink = text.max(axis=2) < 110 if theme is look else text.min(axis=2) > 180
+        assert ink.sum() > 30, f"{name}: no host text"
+
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"window": "mail"}})
+    geo = layout(look, VIEWPORT, 1)
+    m = shot("mail", mail_html(geo, look.frame, {
+        "subject": "3 tasks are overdue", "from": "Taskboard <n@t.app>", "to": "sam@x.io",
+        "date": "Mon 8:02 AM"}), geo)
+    x, y, w, h = geo.content
+    wx, wy, ww, wh = geo.window
+    assert m[y + 1:y + h - geo.radius, x + 1:x + w - 1].max() <= 8  # the content rect
+    head = m[wy:y, wx:wx + ww]
+    assert head.mean() > 180  # light theme
+    bar = round(40 * geo.u)
+    title = head[:bar].max(axis=2) < 110
+    assert title[:, ww // 2 - 150:ww // 2 + 150].sum() > 30, "no centred subject"
+    assert title[4:-4, 24:150].sum() == 0, "a traffic light or text at the left of the bar"
+    assert (head[bar:].max(axis=2) < 110).sum() > 200, "no header lines"
+
+
+@pytest.mark.browser
+def test_device_frame_has_no_seam_under_an_odd_px_screen(tmp_path, chromium):
+    """A tablet at u = 2 whose screen starts at an odd canvas px (a half CSS px): Chromium
+    snaps the screen box a device row off the content rect, so the frame must not paint the
+    screen in a colour that shows there. The rows just outside the content are body, not
+    black."""
+    import numpy as np
+
+    from annai.settings import resolve
+    from annai.stage import device_html, layout
+
+    look = resolve({"output": {"size": "720p", "scale": 2}, "style.frame": {"window": "tablet"}})
+    geo = layout(look, (640, 360), 2, screen=(768, 1024))
+    x, y, w, h = geo.content
+    assert geo.u == 2 and y % 2 == 1  # the screen top is a half CSS px
+    job = RenderJob(html=device_html(geo, look.frame), file=None, viewport=(640, 360),
+                    element=None, transparent=False, scale=geo.u)
+    a = np.asarray(read_png(render_all([job], tmp_path / "cache", chromium)[job]))[..., :3]
+    a = a.astype(int)
+    body = (0xE4, 0xE5, 0xEA)
+    for row in (y - 1, y + h):  # just above and just under the screen
+        assert abs(a[row, x + w // 2] - body).max() <= 12, (row, a[row, x + w // 2])
+    for col in (x - 1, x + w):
+        assert abs(a[y + h // 2, col] - body).max() <= 12, (col, a[y + h // 2, col])

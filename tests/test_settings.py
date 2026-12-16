@@ -312,7 +312,7 @@ DEFAULTS_YAML: dict = {
               "highlight": {"color": "#e8590c", "padding": 6, "ring": True, "spotlight": False,
                             "dim": 0.55},
               # the contextual defaults without a window
-              "frame": {"window": "none", "title": None, "url": True, "theme": "light",
+              "frame": {"window": "none", "title": None, "url": True, "host": None, "theme": "light",
                         "padding": 0, "radius": 12, "shadow": True, "background": "#000"},
               # `on` in another order is the same set
               "zoom": {"auto": False, "scale": 1.8, "max_scale": 2.5, "ease": "0.6s",
@@ -346,7 +346,7 @@ SAMPLES: dict = {
     "style.highlight.ring": False, "style.highlight.spotlight": True, "style.highlight.dim": 0.6,
     "output.scale": 2, "output.size": "1440p", "output.aspect": "9:16",
     "output.formats": ["gif", "mp4"], "output.gif_width": 640, "output.gif_fps": 20,
-    "style.frame.window": "browser", "style.frame.title": "Taskboard",
+    "style.frame.window": "browser", "style.frame.title": "Taskboard", "style.frame.host": "taskboard.app",
     "style.frame.url": False, "style.frame.theme": "dark", "style.frame.padding": 64,
     "style.frame.radius": 20, "style.frame.shadow": False, "style.frame.background": "#334155",
     "style.zoom.auto": True, "style.zoom.scale": 2, "style.zoom.max_scale": 3,
@@ -784,7 +784,7 @@ def test_frame_defaults_depend_on_the_window():
     assert FrameLook() == FrameLook(window="none", title=None, url=True, theme="light", padding=0,
                                     radius=12, shadow=True, background="#000")
     framed = resolve({"style.frame": {"window": "browser"}}).frame
-    assert (framed.padding, framed.background) == (48, "#1e293b")
+    assert (framed.padding, framed.background) == (48, "#64748b")
     plain = resolve({"style.frame": {"window": "plain", "padding": 10, "background": "red"}}).frame
     assert (plain.padding, plain.background) == (10, "red")
 
@@ -794,7 +794,7 @@ def test_frame_explicit_contextual_defaults_hash_as_implicit(tmp_path):
     (tmp_path / "b").mkdir()
     implicit = load_scenario(write(tmp_path / "a", style={"frame": {"window": "browser"}}))
     explicit = load_scenario(write(tmp_path / "b", style={"frame": {
-        "window": "browser", "padding": 48, "background": "#1e293b", "radius": 12,
+        "window": "browser", "padding": 48, "background": "#64748b", "radius": 12,
         "url": True, "theme": "light", "shadow": True}}))
     for name in ("a",):
         assert compose_fingerprint(implicit, name) == compose_fingerprint(explicit, name)
@@ -1035,3 +1035,78 @@ def test_zoom_off_key_names_on(tmp_path):
     with pytest.raises(ScenarioError) as info:
         parse_blocks(raw, tmp_path, "style", ["style.zoom"])
     assert str(info.value) == "style: unknown key 'zoom.off' (did you mean on?)"
+
+
+# --- device and mail windows (internal, set per scene) ----------------------------------------
+
+REC = {"start": "/", "steps": [{"go": "/"}]}
+
+
+def load(tmp_path, data):
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump({"base_url": "http://x", **data}, sort_keys=False))
+    return load_scenario(path)
+
+
+def test_frame_window_device_values_are_not_user_keys():
+    for value in ("phone", "tablet", "mail"):
+        with pytest.raises(ScenarioError, match="must be one of none, browser, plain"):
+            parse_blocks({"frame": {"window": value}}, Path("."), "style", ["style.frame"])
+
+
+def test_touch_scene_gets_its_device_window(tmp_path):
+    sc = load(tmp_path, {"scenes": {"a": REC, "b": {**REC, "device": "phone"}}})
+    frame = effective_settings(sc, "b").frame
+    assert (frame.window, frame.padding, frame.background) == ("phone", 48, "#64748b")
+    assert effective_settings(sc, "a") == effective_settings(sc, None)
+    assert effective_settings(sc, None).frame.window == "none"
+    sc = load(tmp_path, {"style": {"frame": {"padding": 20, "window": "browser"}},
+                         "scenes": {"b": {**REC, "device": "tablet"}}})
+    frame = effective_settings(sc, "b").frame
+    assert (frame.window, frame.padding) == ("tablet", 20)
+    assert effective_settings(sc, None).frame.window == "browser"
+
+
+def test_desktop_email_scene_gets_the_mail_window(tmp_path):
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    (tmp_path / "n.eml").write_text("Subject: x\n\nhi\n")
+    sc = load(tmp_path, {"scenes": {
+        "m": {"still": "m.html", "email": {"subject": "x"}},
+        "n": {"still": "n.eml"},
+        "p": {"still": "m.html", "email": {"subject": "x"}, "device": "phone"},
+        "s": {"still": "m.html"}}})
+    assert effective_settings(sc, "m").frame.window == "mail"
+    assert effective_settings(sc, "n").frame.window == "mail"
+    assert effective_settings(sc, "p").frame.window == "phone"
+    assert effective_settings(sc, "s") == effective_settings(sc, None)
+    frame = effective_settings(sc, "m").frame
+    assert (frame.padding, frame.background) == (48, "#64748b")
+
+
+def test_scene_window(tmp_path):
+    from annai.devices import scene_window
+    (tmp_path / "m.html").write_text("<p>hi</p>")
+    sc = load(tmp_path, {"device": "tablet", "scenes": {
+        "a": REC, "b": {**REC, "device": "desktop"}, "c": {**REC, "device": "phone"},
+        "m": {"still": "m.html", "email": {"subject": "x"}, "device": "desktop"}},
+        "intro": {"card": "Hi"}})
+    assert [scene_window(sc, s) for s in ("a", "b", "c", "m")] == ["tablet", None, "phone", "mail"]
+    assert scene_window(sc, None) is None and scene_window(sc, "_intro") is None
+    assert effective_settings(sc, "_intro") == effective_settings(sc, None)
+
+
+# --- frame.host -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value, expected", [
+    ("taskboard.app", "taskboard.app"), (" app.example.com:8443 ", "app.example.com:8443"),
+    ("localhost", "localhost")])
+def test_frame_host_accepts_a_host_and_port(value, expected):
+    tree = parse_blocks({"frame": {"host": value}}, Path("."), "style", ["style.frame"])
+    assert tree["style.frame"]["host"] == expected
+
+
+@pytest.mark.parametrize("value", ["https://taskboard.app", "taskboard.app/tasks", "task board.app",
+                                   "", "host:99999", "host:0", "-bad.app", 8765, True])
+def test_frame_host_rejects_anything_else(value):
+    with pytest.raises(ScenarioError, match=re.escape("key 'frame.host': must be a host name")):
+        parse_blocks({"frame": {"host": value}}, Path("."), "style", ["style.frame"])

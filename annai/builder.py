@@ -4,6 +4,7 @@ import math
 import re
 import time
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -16,23 +17,29 @@ from annai.audio import (
 )
 from annai.browser import executable
 from annai.cache import (
-    clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
-    voice_dir, write_manifest,
+    clip_path, manifest_entry, output_path, output_paths, recorded, scene_captioned, status,
+    timeline_path, voice_dir, write_manifest,
 )
 from annai.compose import (
-    FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip, fit_image,
-    image_clip, scene_clip, write_outputs, write_video,
+    FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip,
+    fill_image, fit_image, image_clip, scene_clip, write_outputs, write_video,
+)
+from annai.devices import (
+    MARKUP_STILLS, device_viewport, is_email, is_touch, page_viewport, scene_device, top_strips,
 )
 from annai.languages import tag_slug
+from annai.mail import MailError, email_view
 from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
     RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
     safe_accent, still_html,
 )
-from annai.settings import effective_settings, gif_size_for, scene_voice
+from annai.settings import FrameLook, Settings, effective_settings, gif_size_for, scene_voice
+from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
 from annai.stage import (
-    draws_frame, frame_html, full_canvas, layout, scene_plan, upscale_warning, url_segments,
+    Geometry, address_segments, device_html, draws_frame, frame_html, full_canvas, layout,
+    mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -146,6 +153,44 @@ def _voiced_hold(hold: float, fade: float, voice: float) -> float:
     return max(hold, fade + voice + VOICE_PAD + fade)
 
 
+def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
+                   header: dict[str, str] | None = None) -> Geometry:
+    """Where scene ``name`` (``look``: its settings) goes on the canvas. Cards and desktop
+    scenes share ``video_geo``; a desktop email scene has its mail window (``look`` says
+    so), its header block as tall as ``header`` needs (the scene's header as ``email_view``
+    gives it: required for a desktop email scene). A touch scene's screen is its device
+    viewport less its bars (``devices.top_strips``: the status bar, then a web scene's
+    address bar or an email scene's header strip), which leave the page its
+    ``page_viewport``; a raster still has no bars and its screen is the image's own px size,
+    the page then being the screen as shown (the image is filled to it, never resized
+    again). A framed scene with a caption (``cache.scene_captioned``: hook captions count) is fitted clear
+    of the caption band, a desktop one in its own geometry. The canvas and ``u`` stay the
+    scenario's. Raises ValueError (no room for the
+    page) or OSError (an unreadable image)."""
+    if name in ("_intro", "_outro"):
+        return video_geo
+    scale = look.output.scale
+    scene = sc.scenes[name]
+    captioned = scene_captioned(sc, name, look)  # framed and captioned (hooks too)
+    if not is_touch(scene_device(sc, name)):
+        if not is_email(scene):
+            return layout(look, sc.viewport, scale, captioned=True) if captioned else video_geo
+        return layout(look, sc.viewport, scale, mail_header=mail_header_height(header),
+                      captioned=captioned)
+    if is_email(scene) or scene.still is None or scene.still.suffix.lower() in MARKUP_STILLS:
+        return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
+                      strips=top_strips(sc, name), captioned=captioned)
+    with Image.open(scene.still) as img:
+        size = img.size
+    geo = layout(look, sc.viewport, scale, screen=size, captioned=captioned)
+    return replace(geo, page=(geo.content[2], geo.content[3]))
+
+
+def side_width(geo: Geometry) -> int | None:
+    """The caption's max width in CSS px beside a phone (``geo.caption_side``), else None."""
+    return int(geo.caption_side / geo.u) if geo.caption_side else None
+
+
 def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) -> Path:
     tts = effective_settings(sc).audio.tts
     if isinstance(tts, TtsPreset) and tts.missing:  # loaded without fetch_voices
@@ -185,38 +230,62 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     upscaled = upscale_warning(geo, scale)
     if upscaled:
         warnings.warn(upscaled, stacklevel=2)
+    warned = {upscaled}  # each distinct upscale message once (touch geometries add theirs)
     jobs: dict[tuple, RenderJob] = {}
     frame_look = video_look.frame
     # The frame PNG (background, window, title bar, URL text): only when something shows
     # around the page. Without it a staged page sits on black, as before.
     framed = draws_frame(video_look, viewport)
 
-    def frame_job(text: str | None) -> RenderJob:
-        """One job per distinct URL text: opaque, full canvas, device scale u."""
-        key = ("frame", text)
+    def frame_job(g: Geometry, look: FrameLook, text: str | None,
+                  header: tuple[tuple[str, str], ...] | None = None,
+                  status: tuple[str, str] | None = None) -> tuple:
+        """The key of the frame job for geometry ``g``, frame look ``look``, URL text,
+        email header (sorted ``(key, value)`` pairs, None: not an email) and status bar
+        colours (an SMS scene's, None: the theme's): one job (one PNG) per distinct set.
+        Opaque, full canvas, device scale u. A device geometry draws its body and bars
+        (``device_html``: ``text`` is the address bar's host, ``header`` the email header
+        strip's), a desktop email the mail window (``mail_html``), any other the desktop
+        frame."""
+        key = ("frame", g, look, text, header, status)
         if key not in jobs:  # the HTML inlines the background image: build it once
-            jobs[key] = RenderJob(html=frame_html(geo, frame_look, text), file=None,
-                                  viewport=canvas_css, element=None, transparent=False, scale=u)
-        return jobs[key]
+            shown = dict(header) if header is not None else None
+            if g.device is not None:
+                page = device_html(g, look, shown, host=text, status=status)
+            elif shown is not None:
+                page = mail_html(g, look, shown)
+            else:
+                page = frame_html(g, look, text)
+            jobs[key] = RenderJob(html=page, file=None, viewport=canvas_css, element=None,
+                                  transparent=False, scale=u)
+        return key
 
-    def segments(name: str, tl) -> list[tuple[float, str | None]]:
+    def segments(name: str, tl, g: Geometry, look: Settings,
+                 header: tuple[tuple[str, str], ...] | None = None,
+                 status: tuple[str, str] | None = None) -> list[tuple[float, tuple]]:
+        """The scene's frame backgrounds: ``(start time, frame job key)``. A touch web
+        scene has one per address bar host; another touch scene or an email scene
+        (``header``) one, its device (its status bar in ``status`` colours when given) or
+        mail window; a desktop scene one per URL text when framed."""
+        if g.device is not None and any(kind == "address" for kind, _ in g.strips):
+            return [(t, frame_job(g, look.frame, text))
+                    for t, text in address_segments(sc, name, tl)]
+        if g.device is not None or header is not None:
+            return [(0.0, frame_job(g, look.frame, None, header, status))]
         if not framed:
             return []
-        out = url_segments(sc, name, tl)
-        for _, text in out:
-            frame_job(text)
-        return out
+        return [(t, frame_job(g, frame_look, text)) for t, text in url_segments(sc, name, tl)]
 
     # Whether every clip goes through the stage, decided once per build after planning: the
     # canvas is shared, so one zoomed scene stages them all (one layer order, decision D10).
     forced = False
     scene_plans: dict[str, tuple] = {}  # recorded scene -> (overlay plan, camera rects)
 
-    def stage_for(segs: list[tuple[float, str | None]], pngs,
+    def stage_for(segs: list[tuple[float, tuple]], pngs, g: Geometry,
                   name: str | None = None) -> StageInputs:
         plan, rects = scene_plans.get(name, (None, None))
-        return StageInputs(geo=geo, backgrounds=tuple((t, frames[pngs[frame_job(text)]])
-                                                      for t, text in segs),
+        return StageInputs(geo=g, backgrounds=tuple((t, frames[pngs[jobs[key]]])
+                                                    for t, key in segs),
                            force_staged=forced, plan=plan, rects=rects)
 
     frames: dict[Path, np.ndarray] = {}
@@ -238,15 +307,17 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         return RenderJob(html=render_card(card, card_look(sc, card), canvas_css), file=None,
                          viewport=canvas_css, element=None, transparent=False, scale=u)
 
-    def still_job(still: Path) -> RenderJob | None:
+    def still_job(still: Path, at: tuple[int, int]) -> RenderJob | None:
+        """An HTML or SVG still's job, rendered at the CSS viewport ``at`` (the scenario's,
+        or a touch scene's device viewport)."""
         suffix = still.suffix.lower()
         if suffix in (".html", ".htm"):
-            return RenderJob(html=None, file=still, viewport=viewport, element=None,
+            return RenderJob(html=None, file=still, viewport=at, element=None,
                              transparent=False, blur=blur, scale=scale)
         if suffix == ".svg":
-            return RenderJob(html=still_html(still), file=None, viewport=viewport, element=None,
+            return RenderJob(html=still_html(still), file=None, viewport=at, element=None,
                              transparent=False, blur=blur, scale=scale)
-        return None  # a raster image: fitted at composite time
+        return None  # a raster image: fitted (filled on a touch device) at composite time
 
     out = output_path(sc)
     clips = []
@@ -256,9 +327,31 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         # Planning reads files (timelines, stills, card templates, logos) that may have
         # changed since load, so it sits inside the try: any failure is a BuildError.
         plans = []  # (name, kind, data)
-        resized = []  # recorded scenes whose timeline viewport is not the scenario's
+        resized = []  # recorded scenes whose timeline viewport is not their page viewport
         rescaled = []  # recorded scenes filmed at another device scale than output.scale
+        redevice = []  # recorded scenes filmed on another device (at the same viewport)
         looks = {name: effective_settings(sc, name) for name in states}
+        geos: dict[str, Geometry] = {}  # each scene's geometry: the video's, or its device's
+        # email scene -> (its header as sorted pairs, the .eml body or None for an HTML still)
+        mails: dict[str, tuple[tuple[tuple[str, str], ...], str | None]] = {}
+        for name in states:
+            try:
+                header = None
+                if name in sc.scenes and is_email(sc.scenes[name]):
+                    header, body = email_view(sc, name)
+                    mails[name] = (tuple(sorted(header.items())), body)
+                geos[name] = scene_geometry(sc, name, looks[name], geo, header)
+            except (ValueError, MailError, OSError) as e:  # OSError: an unreadable image
+                raise BuildError(f"scene {name}: {e}") from None
+            g = geos[name]
+            source = sc.scenes[name].still if name in sc.scenes else None
+            filmed = name in sc.scenes and (source is None or name in mails
+                                            or source.suffix.lower() in MARKUP_STILLS)
+            if g is not geo and filmed:  # a raster still's page is never upscaled
+                upscaled = upscale_warning(g, scale)
+                if upscaled and upscaled not in warned:
+                    warned.add(upscaled)
+                    warnings.warn(upscaled, stacklevel=2)
         # Each scene's and card's voice (its own, else audio.voice) and the file lengths,
         # read with the file closed at once.
         voice_of = {name: scene_voice(sc, name) for name in states}
@@ -296,12 +389,15 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 tl = load_timeline(timeline_path(sc, name))
                 if tl is None:  # status() checked this; the file changed since
                     raise BuildError(f"scene {name}: timeline unreadable (run `annai record{_lang_flag(sc)}`)")
-                if tuple(tl.viewport) != tuple(viewport):
+                if tuple(tl.viewport) != tuple(page_viewport(sc, name)):
                     resized.append((name, tl.viewport))
+                elif tl.device != scene_device(sc, name):
+                    redevice.append((name, tl.device))
                 elif tl.scale != scale:
                     rescaled.append((name, tl.scale))
                 texts = caption_spans(tl, sc.scenes[name])
-                spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption))
+                spans = [(start, end, caption_html(text, style, canvas_css, looks[name].caption,
+                                                   side_width(geos[name])))
                          for start, end, text in texts]
                 texts = [span for span in texts if span[2].strip()]  # whitespace: nothing to say
                 if voice_of[name] == "captions" and texts:
@@ -310,7 +406,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                         say(text)
                 for _, _, page in spans:
                     caption_job(page)
-                plans.append((name, "video", (tl, spans, segments(name, tl))))
+                plans.append((name, "video",
+                              (tl, spans, segments(name, tl, geos[name], looks[name]))))
             else:
                 scene = sc.scenes[name]
                 hold = scene.hold if scene.hold is not None else timing.still_hold
@@ -321,23 +418,57 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     wav, length = say(scene.caption)
                     hold = _voiced_hold(hold, timing.fade, length)
                     parts[name] = [(wav, timing.fade, length)]
-                job = still_job(scene.still)
+                header, status_colors = None, None
+                if scene.sms is not None:  # annai's own page: offline, no blur
+                    job = RenderJob(html=sms_html(sc, name), file=None,
+                                    viewport=page_viewport(sc, name), element=None,
+                                    transparent=False, scale=scale, offline=True,
+                                    label=f"scene {name}")
+                    status_colors = sms_status(sc, name)
+                elif name in mails:  # untrusted HTML: rendered offline, under its header
+                    header, body = mails[name]
+                    job = RenderJob(
+                        html=body, file=None if body is not None else scene.still,
+                        viewport=page_viewport(sc, name),
+                        element=None, transparent=False, blur=blur, scale=scale, offline=True,
+                        label=f"scene {name}")
+                else:
+                    job = still_job(scene.still, page_viewport(sc, name))
                 if job is not None:
                     jobs[("still", name)] = job
-                page = (caption_html(scene.caption, style, canvas_css, looks[name].caption)
+                page = (caption_html(scene.caption, style, canvas_css, looks[name].caption,
+                                     side_width(geos[name]))
                         if scene.caption else None)
                 if page is not None:
                     caption_job(page)
-                plans.append((name, "still", (scene, hold, job, page, segments(name, None))))
+                plans.append((name, "still", (scene, hold, job, page,
+                                              segments(name, None, geos[name], looks[name],
+                                                       header, status_colors))))
         if resized:
             # Even when not --strict: frames of another size cannot be concatenated (the
             # writer would produce a short, garbled mp4), and resizing would misplace the
             # overlay drawn from timeline coordinates.
-            found = ", ".join(f"{n} ({_size(vp)})" for n, vp in resized)
+            # A touch scene's entry names its device and page viewport (the screen less
+            # its bars); the wording names the scenario viewport whenever a desktop scene is
+            # listed (as it always did).
+            touch = {n: scene_device(sc, n) for n, _ in resized
+                     if is_touch(scene_device(sc, n))}
+            found = ", ".join(
+                f"{n} ({_size(vp)}; {touch[n]} page {_size(page_viewport(sc, n))})"
+                if n in touch else f"{n} ({_size(vp)})" for n, vp in resized)
+            against = ("their device page viewport" if len(touch) == len(resized)
+                       else f"the scenario viewport {_size(viewport)}")
             raise BuildError(
-                f"scenes recorded at another size than the scenario viewport {_size(viewport)}: "
+                f"scenes recorded at another size than {against}: "
                 f"{found}. Re-record them: annai record {sc.path.name} "
                 f"{' '.join(n for n, _ in resized)}{_lang_flag(sc)}")
+        if redevice:
+            # Even when not --strict: the clip's marker (a pointer or taps) and its frame
+            # would be the wrong device's.
+            found = ", ".join(f"{n} ({was}; now {scene_device(sc, n)})" for n, was in redevice)
+            raise BuildError(
+                f"scenes recorded on another device: {found}. Re-record them: annai record "
+                f"{sc.path.name} {' '.join(n for n, _ in redevice)}{_lang_flag(sc)}")
         if rescaled:
             # Before Chromium starts: the overlay would be drawn at the wrong scale.
             found = ", ".join(f"{n} (scale {was})" for n, was in rescaled)
@@ -368,7 +499,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             arrays = [(s, e, caption_array(pngs[caption_job(page)])) for s, e, page in spans]
             plan, rects = scene_plans[name] = scene_plan(
                 tl.model_copy(update={"end": end}), sc.scenes[name], arrays, looks[name], accent,
-                geo)
+                geos[name])
             if not voiced:
                 continue
             length = end - tl.start
@@ -399,7 +530,9 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 for step, more in sorted(by_step.items()):
                     warnings.warn(overrun_warning(name, step, more, _step_hold(scene, step)),
                                   UserWarning, stacklevel=2)
-        forced = not geo.passthrough or any(r is not None for _, r in scene_plans.values())
+        # A touch scene is never pass-through (no pointer is drawn on it) and stages them all.
+        forced = (not geo.passthrough or any(r is not None for _, r in scene_plans.values())
+                  or any(g.device is not None for g in geos.values()))
         card_stage = StageInputs(geo=full_canvas(geo), force_staged=forced)
         voice_spans = []  # (start, end) in the video, for ducking
         for name, kind, data in plans:
@@ -417,8 +550,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 captions = [(s, e, pngs[caption_job(page)]) for s, e, page in spans]
 
                 def wrong_size(got) -> BuildError:
-                    expected = (f"scenario viewport is {_size(viewport)}" if scale == 1 else
-                                f"expected {_size(frame)} (viewport {_size(viewport)} at scale {scale})")
+                    device = scene_device(sc, name)
+                    vp = page_viewport(sc, name)
+                    what = f"{device} page " if is_touch(device) else ""
+                    page = (vp[0] * scale, vp[1] * scale)
+                    expected = (f"{what or 'scenario '}viewport is {_size(vp)}" if scale == 1 else
+                                f"expected {_size(page)} ({what or 'viewport '}{_size(vp)} "
+                                f"at scale {scale})")
                     return BuildError(
                         f"scene {name}: clip frames are {_size(got)}, {expected}. "
                         f"Re-record it: annai record {sc.path.name} {name}{_lang_flag(sc)}")
@@ -427,18 +565,24 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 frozen = {"freezes": freezes[name]} if freezes.get(name) else {}
                 try:
                     clip = scene_clip(clip_path(sc, name), tl, captions, style, looks[name],
-                                      stage_for(segs, pngs, name), **frozen)
+                                      stage_for(segs, pngs, geos[name], name), **frozen)
                 except FrameSizeError as e:  # staged: checked against the page before drawing
                     raise wrong_size(e.size) from None
                 clips.append(clip)
-                if tuple(clip.size) != geo.canvas:  # pass-through: the canvas is the page
+                if tuple(clip.size) != geos[name].canvas:  # pass-through: the canvas is the page
                     raise wrong_size(clip.size)
             else:
                 scene, hold, job, page, segs = data
                 captions = [(0.0, hold, pngs[caption_job(page)])] if page is not None else []
-                image = pngs[job] if job is not None else fit_image(scene.still, frame)
-                clips.append(image_clip(image, hold, captions, frame, looks[name],
-                                        stage_for(segs, pngs), scale=u))
+                g = geos[name]
+                if job is not None:
+                    image = pngs[job]
+                elif g.device is not None:  # the screen has the image's aspect: fill it
+                    image = fill_image(scene.still, g.page)
+                else:
+                    image = fit_image(scene.still, frame)
+                clips.append(image_clip(image, hold, captions, g.page, looks[name],
+                                        stage_for(segs, pngs, g), scale=u))
         total = sum(c.duration for c in clips)
         if max_size and total <= 0:
             raise BuildError("cannot apply --max-size: total clip duration is not positive")

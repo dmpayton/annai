@@ -15,28 +15,35 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
+from annai.devices import (
+    MARKUP_STILLS, device_viewport, is_email, is_touch, page_viewport, scene_device, top_strips,
+)
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
-    DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
+    DEFAULT_SETTINGS, Settings, Side, effective_settings, fingerprint_inputs, gif_size_for,
+    scene_voice,
 )
-from annai.stage import canvas_size, draws_frame
+from annai.stage import address_segments, canvas_size, captioned_frame, frame_asset
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
 RECORD_FORMAT = 2
 COMPOSE_FORMAT = 1
+CAPTION_BAND_FORMAT = 1  # the caption band's formula (stage.caption_band)
 _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.
 COMPOSE_ASSETS = ("caption.html", "card.html")
-FRAME_ASSET = "frame.html"  # hashed only when the build draws a frame (stage.draws_frame)
+# The frame page a scene's frame is drawn with (frame.html, device.html or mail.html) is
+# hashed only when one is drawn: stage.frame_asset names it.
 HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
+SMS_ASSET = "sms.html"  # hashed only in SMS scenes: their screen is drawn from it
 _MISSING = b"<annai:missing-file>"
 # Model fields added by the customization work, left out of the existing dumps so that old
 # fingerprints stay byte-identical. Their values reach the fingerprints through
 # settings.fingerprint_inputs, and only when they differ from the defaults.
-NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice")
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice", "device", "email", "sms")
 NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
 NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
 # The Style keys the card dump has always hashed; new flat style keys are settings inputs.
@@ -154,10 +161,14 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     Captions are drawn at build, so they are removed (scene caption, step captions and
     the ``caption`` verb's text); a caption step's ``hold`` still counts. Zoom is drawn at build
     too: a step's ``zoom:`` key and the ``zoom`` verb's value are removed (a ``zoom`` step
-    itself still counts, like a caption step). Style is not included."""
+    itself still counts, like a caption step). Style is not included. A touch-device scene
+    hashes its page viewport (the device screen less its bars: ``url: false`` gives a web
+    scene a taller page) in place of the scenario's, and its device after the language; a
+    desktop scene hashes as it always has."""
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
+    device = scene_device(sc, scene)
     dump = s.model_dump(exclude=set(NEW_SCENE_FIELDS))
     dump["steps"] = [step.model_dump(exclude=set(NEW_STEP_FIELDS)) for step in s.steps]
     dump["caption"] = None
@@ -168,16 +179,34 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     parts = [
         _json(RECORD_FORMAT),
         _json(_portable(dump, sc.root)),
-        _json(list(sc.viewport)),
+        _json(list(page_viewport(sc, scene))),
         _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
     if sc.lang is not None:
         parts.append(_json(["lang", sc.lang]))
+    if is_touch(device):
+        parts.append(_json(["device", device]))
     runs = [step.arg for step in s.steps if step.verb == "run"]
     files: list[Path | None] = [s.setup, *runs, sc.site.auth_hook]
     _settings_inputs(sc, scene, "record", parts, files)
     return _digest(parts, files)
+
+
+def scene_captioned(sc: Scenario, scene: str, look: Settings) -> bool:
+    """Whether scene ``scene`` (``look``: its settings) lays its caption out around its
+    frame (``stage.captioned_frame``): framed, with a caption from the scenario or, for a
+    recorded scene, one a hook logged in its timeline (``ctx.caption``). The builder and the
+    compose fingerprint both decide with this. An unframed scene reads no file."""
+    if scene in ("_intro", "_outro") or look.frame.window == "none":
+        return False
+    s = sc.scenes[scene]
+    if captioned_frame(look, s):
+        return True
+    if not recorded(sc, scene):
+        return False
+    tl = load_timeline(timeline_path(sc, scene))
+    return tl is not None and captioned_frame(look, s, (text for _, text in tl.captions))
 
 
 def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | None]]:
@@ -197,8 +226,12 @@ def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | Non
 def compose_fingerprint(sc: Scenario, scene: str) -> str:
     """sha256 over everything the build draws for a scene: caption texts, caption font and
     accent, the viewport, a card's body, style and files, a still's file, hold and caption
-    (and blur, for HTML/SVG stills), and the built-in page templates. A change here means
-    rebuild; it never needs a re-record."""
+    (and blur, for HTML/SVG/.eml stills; an email scene's ``email:`` keys), and the built-in
+    page templates (the frame's: ``frame.html``, or ``device.html`` / ``mail.html`` for
+    touch-device and email scenes). A touch-device scene
+    adds its device and device viewport, and its bars with the address bar's start text (the
+    shown host); the theme and ``frame.host`` are settings. A change here means rebuild; it
+    never needs a re-record."""
     from annai.render import safe_accent, safe_font  # annai.render imports this module
 
     style = effective_style(sc)
@@ -222,10 +255,17 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             if zooms:  # only scenes that zoom: the others hash as before
                 parts.append(_json(["zoom", zooms]))
         else:
-            vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
-            blur = [list(sc.site.blur), list(sc.blur)] if vector else None
+            email = is_email(s)
+            # A page Chromium renders (an .eml body too): the blur selectors apply to it.
+            vector = s.still is not None and s.still.suffix.lower() in MARKUP_STILLS
+            blur = [list(sc.site.blur), list(sc.blur)] if vector or email else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
+            if email:  # the scene's header keys (an .eml's own are in its bytes, below)
+                parts.append(_json(["email", s.email or {}]))
             files = [s.still]
+            if s.sms is not None:
+                parts.append(_json(["sms", s.sms.model_dump()]))
+                files.append(_ASSETS / SMS_ASSET)
     if style.caption_template is not None:  # a template changes every caption's PNG
         files.append(style.caption_template)
     assets = [_ASSETS / name for name in COMPOSE_ASSETS]
@@ -238,8 +278,13 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
         if isinstance(voice, Path):
             files.append(voice)
     look = effective_settings(sc, scene)
-    if draws_frame(look, sc.viewport):  # the frame template draws every page's background
-        files.append(_ASSETS / FRAME_ASSET)
+    asset = frame_asset(look, sc.viewport)  # the frame template draws every page's background
+    if asset is not None:
+        files.append(_ASSETS / asset)
+    # A framed scene with a caption (a hook's too) is laid out around it (stage.layout):
+    # only those scenes hash it, so unframed and uncaptioned scenes hash as before.
+    if scene_captioned(sc, scene, look):
+        parts.append(_json(["caption_band", CAPTION_BAND_FORMAT]))
     if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
         files.append(_ASSETS / HAND_ASSET)
     # The canvas is video-wide: it goes into every scene, only when it is not the recording.
@@ -251,6 +296,13 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
         gif = gif_size_for(out, canvas[0])
         if gif != gif_size_for(DEFAULT_SETTINGS.output, canvas[0]):
             parts.append(_json(["gif", *gif]))
+    device = scene_device(sc, scene)
+    if is_touch(device):  # the device and its screen size set the frame (desktop: nothing)
+        parts.append(_json(["device", device, list(device_viewport(sc, scene))]))
+        strips = top_strips(sc, scene)
+        address = (address_segments(sc, scene, None)
+                   if any(kind == "address" for kind, _ in strips) else None)
+        parts.append(_json(["bars", strips, address]))
     if not recorded(sc, scene):
         # Cards and stills are rendered at build at output.scale: a change rebuilds them
         # (for recorded scenes it is a record input). Scale 1 adds nothing.

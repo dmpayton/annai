@@ -46,22 +46,69 @@ def test_screenshot_name_keeps_single_extension(tmp_path):
 class _FakeMouse:
     def __init__(self):
         self.moves = []
+        self.events = []  # ("move" | "down" | "up" | "click", ...) in order
 
     def move(self, x, y, **kw):
         self.moves.append((x, y))
+        self.events.append(("move", x, y))
 
     def down(self, **kw):
-        pass
+        self.events.append(("down",))
 
     def up(self, **kw):
+        self.events.append(("up",))
+
+    def click(self, x, y, **kw):
+        self.events.append(("click", x, y))
+
+
+BOX = {"x": 100, "y": 200, "width": 80, "height": 40}
+BOX_CENTRE = (140.0, 220.0)
+
+
+class _FakeElement:
+    """What ``page.locator(css).first`` resolves to: every element is ``BOX``."""
+
+    def __init__(self, box=BOX):
+        self.box = dict(box)
+        self.tapped = self.clicked = self.hovered = False
+        self.filled = self.selected = None
+
+    @property
+    def first(self):
+        return self
+
+    def scroll_into_view_if_needed(self):
         pass
+
+    def bounding_box(self):
+        return dict(self.box)
+
+    def tap(self):
+        self.tapped = True
+
+    def click(self):
+        self.clicked = True
+
+    def hover(self):
+        self.hovered = True
+
+    def fill(self, value):
+        self.filled = value
+
+    def select_option(self, value):
+        self.selected = value
 
 
 class _FakePage:
-    def __init__(self):
+    def __init__(self, viewport=(1280, 720)):
         self.url = "about:blank"
-        self.viewport_size = {"width": 1280, "height": 720}
+        self.viewport_size = {"width": viewport[0], "height": viewport[1]}
         self.mouse = _FakeMouse()
+        self.locators = {}
+
+    def locator(self, css):
+        return self.locators.setdefault(css, _FakeElement())
 
     def set_content(self, html):
         pass
@@ -88,12 +135,19 @@ def test_record_scene_skips_cards_and_stills(tmp_path, monkeypatch):
     assert not (tmp_path / "clips").exists()
 
 
-def _live(tmp_path, lang=None):
+def _live(tmp_path, lang=None, device="desktop"):
+    from annai.devices import DEFAULT_VIEWPORTS
     sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, lang=lang,
                   site=Site(base_url="http://h"), scenes={}, viewport=(1280, 720))
-    log = TimelineLog(sc.viewport)
+    vp = DEFAULT_VIEWPORTS.get(device, sc.viewport)
+    log = TimelineLog(vp, device=device)
     log.begin()
-    return Ctx(_FakePage(), sc, "a", log)
+    return Ctx(_FakePage(vp), sc, "a", log, device=device)
+
+
+def fake_locator(c, css):
+    """The fake element ``c.click(css)`` etc. resolved to."""
+    return c.page.locator(css)
 
 
 def test_setup_go_does_not_mark_start(tmp_path):
@@ -587,11 +641,18 @@ def test_focus_not_logged_in_setup(tmp_path):
 
 # --- languages: browser locale, ctx.lang, ANNAI_LANG ---------------------------------------
 
-def recorded_scenario(tmp_path, lang=None):
+def recorded_scenario(tmp_path, lang=None, device=None):
+    """Scene ``a`` (one hold). With ``device``: viewport 640x360, ``output.scale`` 2, and the
+    scene filmed on ``device``."""
     from annai.models import Scene, Step
+    if device is None:
+        return Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, lang=lang,
+                        site=Site(base_url="http://h"), viewport=(1280, 720),
+                        scenes={"a": Scene(steps=[Step(verb="hold", arg=1.0)])})
     return Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path, lang=lang,
-                    site=Site(base_url="http://h"), viewport=(1280, 720),
-                    scenes={"a": Scene(steps=[Step(verb="hold", arg=1.0)])})
+                    site=Site(base_url="http://h"), viewport=(640, 360),
+                    settings={"output": {"scale": 2}},
+                    scenes={"a": Scene(steps=[Step(verb="hold", arg=1.0)], device=device)})
 
 
 def fake_playwright(monkeypatch):
@@ -683,3 +744,221 @@ def test_no_language_leaves_annai_lang_alone(tmp_path, monkeypatch):
                         lambda sc, *a: seen.append(os.environ.get("ANNAI_LANG")) or tmp_path / "x.webm")
     recorder.record_scene(recorded_scenario(tmp_path), "a")
     assert seen == ["mine"] and os.environ["ANNAI_LANG"] == "mine"
+
+
+# --- devices: touch emulation, taps and dots -----------------------------------------------
+
+from annai.devices import PHONE_UA, TABLET_UA  # noqa: E402
+
+
+@pytest.mark.parametrize("device, size, extra", [
+    ("desktop", (640, 360), {}),
+    # a web scene's page: the screen less the status and address bars
+    ("phone", (390, 772), {"is_mobile": True, "has_touch": True, "user_agent": PHONE_UA,
+                           "screen": {"width": 390, "height": 844}}),
+    ("tablet", (820, 1112), {"is_mobile": True, "has_touch": True, "user_agent": TABLET_UA,
+                             "screen": {"width": 820, "height": 1180}}),
+])
+def test_context_options_per_device(tmp_path, device, size, extra):
+    from annai import recorder
+    sc = recorded_scenario(tmp_path, device=device)  # viewport 640x360, output.scale 2
+    browser = _StopBrowser()
+    with pytest.raises(recorder.RecordError):
+        recorder._record(sc, "a", browser, tmp_path, "fp", _phase)
+    k = browser.kwargs
+    assert k["viewport"] == {"width": size[0], "height": size[1]} and k["device_scale_factor"] == 2
+    assert k["record_video_size"] == {"width": size[0] * 2, "height": size[1] * 2}
+    assert {key: k[key] for key in ("is_mobile", "has_touch", "user_agent", "screen")
+            if key in k} == extra
+    assert k["record_video_dir"] == str(tmp_path) and "locale" not in k
+
+
+def test_desktop_context_options_are_exactly_todays():
+    from annai.devices import context_options
+    assert context_options("desktop", (1280, 720), 1) == {
+        "viewport": {"width": 1280, "height": 720}, "device_scale_factor": 1,
+        "record_video_size": {"width": 1280, "height": 720}}
+
+
+def test_user_agents():
+    assert "Mobile" in PHONE_UA and "Mobile" not in TABLET_UA
+    assert "Android" in PHONE_UA and "Android" in TABLET_UA
+
+
+@pytest.mark.parametrize("device, touch", [("desktop", False), ("phone", True), ("tablet", True)])
+def test_ctx_device_and_touch(tmp_path, device, touch):
+    c = _live(tmp_path, device=device)
+    assert (c.device, c.touch) == (device, touch)
+
+
+def test_ctx_defaults_to_desktop(tmp_path):
+    c = ctx()
+    assert (c.device, c.touch) == ("desktop", False)
+
+
+def test_touch_click_taps_with_a_dot_and_no_pointer(tmp_path):
+    c = _live(tmp_path, device="phone")
+    c.click("#b")
+    tl = c.log.result()
+    assert c.touch and fake_locator(c, "#b").tapped and not fake_locator(c, "#b").clicked
+    assert tl.cursor == [] and [tuple(k[1:]) for k in tl.clicks] == [BOX_CENTRE]
+    assert len(tl.focus) == 1 and tuple(tl.focus[0][1:]) == (100, 200, 80, 40)
+    assert c.page.mouse.events == []  # a tap moves no mouse
+    assert c._position() == BOX_CENTRE
+
+
+def test_touch_click_waits_click_pause_before_the_dot(tmp_path):
+    from annai.settings import Timing
+    c = _live(tmp_path, device="phone")
+    c.timing = Timing(click_pause=0.8)
+    waits = []
+    real = c._ticks
+    c._ticks = lambda n, each=None: (waits.append((n, len(c.log.result().clicks))), real(n, each))
+    c.click("#b")
+    assert waits == [(20, 0)]
+
+
+def test_desktop_click_still_glides_and_clicks(tmp_path):
+    c = _live(tmp_path)
+    c.click("#b")
+    tl = c.log.result()
+    assert fake_locator(c, "#b").clicked and not fake_locator(c, "#b").tapped
+    assert tl.cursor and tl.cursor[-1][1:] == BOX_CENTRE and c.page.mouse.moves
+
+
+def test_touch_fill_shows_a_dot_on_the_field_and_hover_shows_none(tmp_path):
+    from annai.models import Step
+    c = _live(tmp_path, device="phone")
+    c.run_step(Step(verb="fill", arg={"locator": "#f", "value": "hi"}), 1)
+    tl = c.log.result()
+    assert fake_locator(c, "#f").filled == "hi"
+    assert [tuple(k[1:]) for k in tl.clicks] == [BOX_CENTRE] and tl.cursor == []
+    c.run_step(Step(verb="select", arg={"locator": "#s", "value": "b"}), 2)
+    assert fake_locator(c, "#s").selected == "b" and len(c.log.result().clicks) == 2
+    c.run_step(Step(verb="hover", arg="#h"), 3)
+    tl = c.log.result()
+    assert fake_locator(c, "#h").hovered and len(tl.clicks) == 2 and tl.cursor == []
+    assert len(tl.focus) == 3 and c.page.mouse.events == []
+
+
+def test_desktop_fill_logs_no_click(tmp_path):
+    from annai.models import Step
+    c = _live(tmp_path)
+    c.run_step(Step(verb="fill", arg={"locator": "#f", "value": "hi"}), 1)
+    assert c.log.result().clicks == [] and fake_locator(c, "#f").filled == "hi"
+
+
+def test_touch_drag_presses_moves_and_releases_with_one_dot(tmp_path):
+    c = _live(tmp_path, device="phone")
+    c.page.locators["#to"] = _FakeElement({"x": 100, "y": 600, "width": 80, "height": 40})
+    c.drag("#from", "#to", None)
+    tl = c.log.result()
+    events = c.page.mouse.events
+    assert events[0] == ("move", *BOX_CENTRE) and events[1] == ("down",) and events[-1] == ("up",)
+    assert all(e[0] == "move" for e in events[2:-1]) and events[-2] == ("move", 140.0, 620.0)
+    assert len(events) > 4  # the drag moves the mouse each tick
+    assert [tuple(k[1:]) for k in tl.clicks] == [BOX_CENTRE] and tl.cursor == []
+    assert [tuple(f[1:3]) for f in tl.focus] == [(100, 200), (100, 600)]
+
+
+def test_touch_drag_within_keeps_the_column(tmp_path):
+    c = _live(tmp_path, device="phone")
+    c.page.locators["#to"] = _FakeElement({"x": 100, "y": 600, "width": 80, "height": 40})
+    c.page.locators["#col"] = _FakeElement({"x": 0, "y": 0, "width": 300, "height": 800})
+    c.drag("#from", "#to", "#col")
+    tl = c.log.result()
+    moves = [e for e in c.page.mouse.events if e[0] == "move"]
+    assert moves[0] == ("move", 150.0, 220.0) and moves[-1] == ("move", 150.0, 620.0)
+    assert [tuple(k[1:]) for k in tl.clicks] == [(150.0, 220.0)] and tl.cursor == []
+
+
+def test_logged_mouse_on_touch_logs_a_dot_not_a_pointer(tmp_path):
+    c = _live(tmp_path, device="tablet")
+    c.mouse.move(300, 400)
+    c.mouse.down()
+    c.mouse.up()
+    c.mouse.click(50, 60)
+    tl = c.log.result()
+    assert tl.cursor == []
+    assert [tuple(k[1:]) for k in tl.clicks] == [(300, 400), (50, 60)]
+    kinds = [e[0] for e in c.page.mouse.events]
+    assert "down" in kinds and "up" in kinds and kinds[-1] == "click"
+    assert ("move", 300, 400) in c.page.mouse.events
+
+
+def test_touch_glide_moves_the_mouse_but_logs_no_pointer(tmp_path):
+    c = _live(tmp_path, device="phone")
+    c.glide(300, 700)
+    assert c.log.result().cursor == [] and c.page.mouse.moves[-1] == (300, 700)
+
+
+def test_auth_hook_runs_against_the_touch_context(tmp_path, monkeypatch):
+    """Cookies go to the touch scene's own context; the hook sees ctx.device and ctx.touch."""
+    from unittest.mock import MagicMock
+    from annai import recorder
+    from annai.models import Scene, Step
+    hook = tmp_path / "auth.py"
+    hook.write_text(
+        "def cookies(ctx):\n"
+        "    ctx.page.seen = (ctx.device, ctx.touch, ctx.page.viewport_size)\n"
+        "    return [{'name': 'sid', 'value': '1', 'url': 'http://h'}]\n")
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h", auth_hook=hook), viewport=(1280, 720),
+                  scenes={"a": Scene(steps=[Step(verb="hold", arg=0.0)], device="phone")})
+
+    class Context:
+        def __init__(self, **kwargs):
+            self.kwargs, self.cookies = kwargs, []
+            self.page = _FakePage((kwargs["viewport"]["width"], kwargs["viewport"]["height"]))
+            self.page.context = self
+
+        def set_default_timeout(self, ms):
+            pass
+
+        set_default_navigation_timeout = set_default_timeout
+
+        def new_page(self):
+            return self.page
+
+        def add_cookies(self, cookies):
+            self.cookies += cookies
+
+        def close(self):
+            pass
+
+    class Browser:
+        def new_context(self, **kwargs):
+            self.context = Context(**kwargs)
+            return self.context
+
+    installed = []
+    monkeypatch.setattr(recorder, "_VideoOrigin", MagicMock())
+    monkeypatch.setattr(recorder, "_install", lambda sc, target, video, c, fp: installed.append(c))
+    browser = Browser()
+    browser_page_video = MagicMock()
+    browser_page_video.path.return_value = str(tmp_path / "v.webm")
+    monkeypatch.setattr(_FakePage, "video", browser_page_video, raising=False)
+    recorder._record(sc, "a", browser, tmp_path, "fp", _phase)
+    context = browser.context
+    assert context.kwargs["has_touch"] and context.kwargs["user_agent"] == PHONE_UA
+    assert context.page.seen == ("phone", True, {"width": 390, "height": 772})
+    assert context.cookies == [{"name": "sid", "value": "1", "url": "http://h"}]
+    (c,), = [installed]
+    assert (c.device, c.touch) == ("phone", True)
+    tl = c.log.result()
+    assert (tl.device, tl.viewport) == ("phone", (390, 772))
+
+
+def test_first_pointer_position_falls_back_to_the_device_viewport(tmp_path):
+    """Without a page viewport size the pointer starts at the centre of the scene's page
+    viewport (the device screen less its bars), not the scenario's desktop one."""
+    from annai.models import Scene, Step
+    sc = Scenario(name="s", path=tmp_path / "s.yaml", root=tmp_path,
+                  site=Site(base_url="http://h"), viewport=(1280, 720),
+                  scenes={"a": Scene(steps=[Step(verb="hold", arg=0.0)], device="phone")})
+    page = _FakePage()
+    page.viewport_size = None
+    log = TimelineLog((390, 844), device="phone")
+    log.begin()
+    c = Ctx(page, sc, "a", log, device="phone")
+    assert c._position() == (195, 386)
