@@ -9,7 +9,7 @@ demo.yaml              the scenario (every step verb, a setup hook, a run hook, 
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
 devices.yaml          desktop, phone and tablet scenes in one video, plus two phone SMS scenes (Android and iOS looks) and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
-base.yaml              shared settings, extended by the three scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
+base.yaml              shared settings, extended by the four scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
@@ -119,12 +119,26 @@ change `timing.click_pause` and the recorded scenes show `stale`.
 
 ## Devices
 
-`devices.yaml` mixes a desktop scene, a phone scene (taps, the Add task form), two phone
-SMS scenes drawn from the YAML (`sms:`: `text_alert` in the Android look, `text_alert_ios`
-in the iOS look), a landscape tablet scene, and two email
-scenes (`emails/overdue.eml` on a phone, `emails/reminder-body.html` on the desktop). The
-site has a viewport meta tag and one `@media (max-width: 700px)` block, so the phone
-shows the stacked board.
+`devices.yaml` has seven scenes in one video, filmed at a 1280x720 desktop viewport, at 2x,
+and built at 1080p:
+
+- `overview`: the desktop site in a dark browser window, its sync key blurred;
+- `phone_add`: the site on a phone (taps, the Add task form), scrolling to the new task
+  and ringing it;
+- `text_alert` and `text_alert_ios`: two SMS scenes drawn from the YAML (`sms:`), in the
+  Android look (the accent from `base.yaml`) and the iOS look;
+- `tablet_overview`: a landscape tablet (`devices.tablet.viewport: 1180x820`);
+- `email_phone`: `emails/overdue.eml` on a phone, with its logo inline through `cid:`;
+- `email_desktop`: `emails/reminder-body.html` in a desktop mail window.
+
+`style.frame` sets `theme: dark` (the browser window, the device bodies and the mail window)
+and `host: taskboard.app`, which the browser's address field and the phone and tablet
+address bars show in place of `localhost:8765`. Every scene has a caption: beside the
+phone on phone scenes, under the tablet, browser and mail windows, which are fitted clear
+of it (see "Captions" in the main README). Both emails end with a "Coming up this week"
+list and a footer. The site has a viewport meta tag and one `@media (max-width: 700px)`
+block, so the phone shows the stacked board. Only `overview`, `phone_add` and
+`tablet_overview` are recorded; the SMS and email scenes are rendered at build.
 
 ```sh
 python -m http.server 8765 -d examples/demo/site &

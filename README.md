@@ -79,17 +79,17 @@ annai --version
 
 - `record`: scene names are checked first; an unknown name exits 2 and lists
   the valid ones. `_intro` and `_outro` are valid names. Prints `✓ name 12.3s`
-  (stdout) or `✗ name <reason>` (stderr) per recorded scene (cards and stills
-  print `- name (rendered at build)`), keeps going after a
+  (stdout) or `✗ name <reason>` (stderr) per recorded scene (cards, stills and
+  SMS scenes print `- name (rendered at build)`), keeps going after a
   failure, and exits 1 if any scene failed.
 - `status`: one line per scene with its state and a hint (see
   [Clips, status and caching](#clips-status-and-caching)).
 - `build`: composites and encodes, then prints the output path. Missing scenes
   fail the build; stale scenes print `warning: ...` to stderr (or fail with
   `--strict`). `--max-size` (`500K`, `10M`, `1G`, or bytes) picks a video
-  bitrate from the total duration. Cards and HTML/SVG stills are rendered
-  here, not recorded, so `build` needs Chromium only when a caption, card or
-  HTML still has changed since the last render; otherwise it just composites.
+  bitrate from the total duration. Cards, HTML/SVG stills, email and SMS screens and
+  frames are rendered here, not recorded, so `build` needs Chromium only when one of
+  them or a caption has changed since the last render; otherwise it just composites.
   A failed build leaves no partial mp4.
 - `--lang TAG` (repeatable) limits `record`, `build` and `status` to some of
   the languages a scenario lists; see [Languages](#languages). It is an error
@@ -151,15 +151,19 @@ scenes:                       # order here is the build order
 
 Each scene is one clip recorded in a fresh browser context, so it must stand on
 its own. Scene names use letters, digits, `_`, `.` and `-`, and must not start
-with `.` or `-`. A scene has either `steps` or `still`, never both. `caption:`
-and `hold:` work on both kinds: on a steps scene the caption shows from the
-scene's start and the hold pauses after the last step; on a still they are the
+with `.` or `-`. A scene has exactly one of `steps`, `still` or `sms:` (an SMS
+screen, see [SMS scenes](#sms-scenes)). Besides those it takes `start`, `setup`,
+`caption`, `hold`, `style`, `voice`, `device` (see
+[Devices](#devices-phone-and-tablet-scenes)) and `email` (see
+[Email scenes](#email-scenes)). `caption:`
+and `hold:` work on every kind: on a steps scene the caption shows from the
+scene's start and the hold pauses after the last step; on a still or SMS scene they are the
 caption and how long it shows (default 3s). `start:` is
 the first page loaded (relative to `base_url`); `setup:` runs before it and is
 not filmed: the setup time and anything it shows are trimmed off the video, and
 any caption it sets is cleared. `intro`/`outro` cards are scenes named `_intro`
-and `_outro`; the build order is `_intro`, your scenes, `_outro`. Cards and stills
-are not recorded: the build renders them (see below).
+and `_outro`; the build order is `_intro`, your scenes, `_outro`. Cards, stills and
+SMS scenes are not recorded: the build renders them (see below).
 
 Durations (`hold`) accept seconds as a number or strings like `3s`, `500ms`.
 
@@ -270,7 +274,7 @@ scenes:
 
 A base file takes the same keys as a scenario (`title`, `extends`, `base_url`,
 `auth`, `browser`, `viewport`, `intro`, `outro`, `scenes`, `blur`, `style`,
-`timing`, `output`, `audio`, `languages`), and unknown keys are errors there too.
+`timing`, `output`, `audio`, `languages`, `device`, `devices`), and unknown keys are errors there too.
 Only the merged result has to be a complete scenario: a base needs no `scenes`,
 `title` or `base_url`, but `base_url` is required once everything is merged (and
 `scenes` too: `annai record base.yaml` fails with `missing key 'scenes'`).
@@ -330,8 +334,8 @@ old `site:` key is an error too, and says how to migrate.
 or rebuilds exactly what the same edit in the scenario would (see
 [Clips, status and caching](#clips-status-and-caching)).
 
-`blur:` applies to recorded pages and HTML/SVG stills; cards (including `html:`
-cards) and raster stills are not blurred.
+`blur:` applies to recorded pages, HTML/SVG stills and email bodies; cards (including `html:`
+cards), raster stills and SMS screens are not blurred.
 
 **Migrating from site files.** Site files (`sites/<name>.yaml`, `site: <name>`)
 are gone. Move the file next to your scenarios as a base file (for example
@@ -391,27 +395,35 @@ attribute (`{{font}}` contains double quotes). A template can load URLs, but
 those are not offline and not fingerprinted; the template's own bytes are.
 
 The caption is centred on the video canvas, `margin` px from its top or
-bottom edge. In a framed scene (a `browser` or `plain` window, a mail window, a
+bottom edge. Caption lengths (`size`, `margin`, `max_width` and the ones below) are CSS px
+of the scenario's `viewport`, multiplied on the canvas by the UI scale: the canvas's short
+side over the viewport's (1 when the canvas is the viewport's size; 2 with `output.scale: 2`
+and no `size`; 1.5 for a 1280x720 viewport built at `size: 1080p`). In a framed scene (a `browser` or `plain` window, a mail window, a
 phone or a tablet) with at least one caption (a `caption:` in the scenario, or one a
 hook sets with `ctx.caption`), the caption and the frame share the canvas:
 
 - **Phone:** the phone keeps its size and place, and the caption moves beside it,
   to the lower left of the canvas (upper left with `position: top`): its left edge
   `margin` px from the canvas's left, and at most as wide as the room left of the
-  phone less `margin` and a 32 px buffer (48 px at 1080p), whatever `frame.padding`
-  is (or `max_width`, when that is narrower). Its text aligns to the start of its own
-  direction (left for English, right for Arabic or Hebrew). A long caption wraps onto
+  phone less `margin` and a 32 px buffer (48 canvas px at a UI scale of 1.5), whatever
+  `frame.padding` is (or `max_width`, when that is narrower). Its text aligns to the start
+  of its own direction (left for English, right for Arabic or Hebrew); the box itself stays
+  at the left. A long caption wraps onto
   more lines inside that width, a long unbroken word such as a URL is broken to fit, and
-  the caption never reaches the phone.
-  Where there is not 160 px of room (a portrait canvas), the phone is treated like a
-  tablet.
+  the caption never reaches the phone. The column is narrow: at the default `size` even a
+  short caption may take two lines (lower `size` or `margin` to fit more).
+  Where there is less than 160 px of room (a portrait canvas), the phone is treated like a
+  tablet. A `caption_template` beside a phone gets that width as `{{max_width}}`; its text
+  direction, alignment and word breaking are up to the template.
 - **Tablet, desktop window and mail window:** the frame is fitted into the canvas
   less a caption band at the caption's edge, so its outer edge (shadow aside) stays
   clear of a one-line caption box. The band is `margin` + the box for one line at
   `size` (12 px padding above and below, line height 1.25) + a 16 px gap; it replaces
   `frame.padding` on that edge when it is larger. With the defaults that is
   22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption of two or more lines
-  is taller than the band and may still overlap the frame's edge a little. Because
+  is taller than the band and may still overlap the frame's edge a little. The band is
+  measured on the built-in caption page: a `caption_template` with more padding is not
+  allowed for. Because
   only captioned scenes take the band, the desktop window changes size at a cut between
   a captioned and an uncaptioned desktop scene (the scene fade covers it).
 
@@ -419,7 +431,8 @@ Scenes without a caption, and unframed scenes, keep the frame's usual layout. Th
 compose-side only: the page and the recordings do not change, so a framed scene with
 a caption shows `rebuild` once. `highlight` scrolls its target clear of a fixed 140 px band at the
 caption's edge of the page, whatever `size` and `margin` are, so with a very
-large caption a highlighted element can still end up under it. `position: top`
+large caption a highlighted element can still end up under it. It does so on phones too,
+although their caption sits beside the screen. `position: top`
 moves that band to the top, which is the one record-side effect of captions: a
 scene with a `highlight` or `run` step, or a `setup`, is `stale` after you
 change `position`.
@@ -439,7 +452,7 @@ timing:                 # base or scenario
   fade: 0.6s            # scene fade in and out           compose
   caption_fade: 0.25s   #                                 compose
   ripple: 0.5s          # click ripple length             compose
-  still_hold: 4s        # default hold of a still         compose
+  still_hold: 4s        # default hold of a still or SMS  compose
   card_hold: 3.5s       # default hold of a card          compose
 ```
 
@@ -482,7 +495,8 @@ scenes:
 
 `hand` points with a fingertip hotspot; `dot` is a translucent dark disc with a
 white outline (good for touch-style demos); `none` draws no cursor, and the
-ripple has its own switch.
+ripple has its own switch. Phone and tablet scenes draw a tap marker instead and ignore
+`style` (`size` scales the marker); see [Devices](#devices-phone-and-tablet-scenes).
 
 ### Highlight and spotlight
 
@@ -501,7 +515,9 @@ The spotlight darkens the page outside the padded element and fades in and out
 over 0.25 s at the start and end of each highlight, so two highlights in a row
 fade out and in again. The ring, ripple and cursor are not dimmed. With
 `ring: false` and `spotlight: true` you get a pure spotlight; with both off a
-`highlight` step draws nothing but still gives auto-zoom a target.
+`highlight` step draws nothing but still gives auto-zoom a target. On a phone or tablet the
+ring and the spotlight stay inside the device's screen, as they stay inside a browser
+window.
 
 ### Output: scale, size, aspect and formats
 
@@ -564,7 +580,14 @@ style:
 
 `browser` draws a title bar with traffic lights, title and address field;
 `plain` is the rounded page without a bar. The frame is video-wide (base or
-scenario, not per scene). The page is fitted inside the padding, cards fill the
+scenario, not per scene), with two exceptions chosen per scene: a phone or tablet scene is
+drawn in its device (see [Devices](#devices-phone-and-tablet-scenes)) and a desktop email
+scene in a mail window (see [Email scenes](#email-scenes)), whatever `window` is, even
+`none`. Those frames take the window defaults for `padding` (48) and `background`
+(`#64748b`) when the keys are not set; `theme` and `shadow` apply to both, `url` and
+`host` to a device's address bar, `radius` to the mail window only (a device's corners are
+its own) and `title` to neither. A
+captioned framed scene also makes room for its caption (see [Captions](#captions)). The page is fitted inside the padding, cards fill the
 whole canvas with no window, and a still is shown in the window like a page
 (its address field shows the file name). Like card backgrounds, `background` is
 a colour if it parses as one and otherwise an image path. With `window: none`,
@@ -906,19 +929,27 @@ scenes:
   presses and fades; no pointer travels between taps. The click ripple
   (`cursor.ripple`, `ripple_color`) plays on each tap. On touch scenes `cursor.style` is
   ignored (the dot is the cursor) and `cursor.size` scales the dot. Desktop scenes keep
-  their cursor settings.
-- **Frames.** `phone` and `tablet` are generic, unbranded frames: a rounded body, a thin
-  bezel and a camera dot; the tablet has a thicker bezel. They are chosen only by
+  their cursor settings. Hooks can read `ctx.device` and `ctx.touch`, and on touch
+  `ctx.click` taps.
+- **Frames.** `phone` and `tablet` are generic, unbranded frames: a rounded body, a slim
+  bezel, a camera dot centred on the top bezel and a 1 px rim around the body (light on a
+  dark body, dark on a light one) so it stands off any background. The bezel is 2.5% of
+  the screen's short side on a phone and 3.5% on a tablet; the body's corners are 10% of
+  its short side on a phone and 7% on a tablet, and the screen's corners follow them. These
+  scale with the device on the canvas, never with `frame.radius`. The frames are chosen only by
   `device:` (writing `phone` as `style.frame.window` is an error). The device is fitted
-  inside the canvas minus `frame.padding` and centred, so portrait and landscape outputs
-  both work, with no cropping. `frame.theme` (`dark` or `light`) sets the body colour;
-  `background`, `padding` and `shadow` apply as for any frame; `title` does not. Zoom,
+  inside the canvas minus `frame.padding` (default 48) and centred, so portrait and
+  landscape outputs both work, with no cropping. `frame.theme` (`dark` or `light`) sets the
+  body colour; `background` (default `#64748b`), `padding` and `shadow` apply as for any
+  frame; `title` and `radius` do not. Zoom,
   highlight, spotlight and blur act inside the page. A captioned phone scene puts its
   caption beside the phone, at the lower left; a captioned tablet is fitted
   above (or below) the caption band. See [Captions](#captions).
 - **Status and address bars.** Every phone and tablet scene has a status bar at the top of
   the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
-  battery at the right, dark on light or white on near-black by `frame.theme`. The clock and icons start where the screen's rounded corners end. A web scene
+  battery at the right, dark on light or white on near-black by `frame.theme` (an SMS scene
+  sets its own colours, see below). The clock and icons are inset from the screen's sides by the screen's corner radius or 5% of its width,
+  whichever is larger, so they clear the rounded corners. A web scene
   adds a 44 px address bar under it: a rounded pill with a lock and the host only, no path.
   The host follows the desktop frame's rules: `frame.host` replaces `base_url`'s host,
   a `go` to another site shows that site, a fixed-text `url:` is shown as written, and
@@ -971,7 +1002,9 @@ scenes:
 - **Desktop look.** An email scene is drawn in a mail window whatever `style.frame.window`
   is: rounded, no traffic lights or address bar, the subject in the title bar, then a
   header with the sender (name in bold), To and Date, a divider and the body. It uses the
-  frame's `background`, `padding`, `theme` and `shadow`.
+  frame's `background`, `padding`, `theme`, `radius` and `shadow` (with the window defaults,
+  padding 48 and `#64748b`, when they are not set). A header line left out is not drawn,
+  and the header block shrinks to the lines it has.
 - **Touch look.** On `device: phone` or `tablet` the header is a compact 64 px strip
   under the device's status bar: the subject in bold, then sender and date on one line.
   The body renders at the screen less both (390x752 on the default phone). It does not
@@ -1020,16 +1053,27 @@ text_alert:
 - **Where.** An SMS scene needs `device: phone` or `tablet`, from the scene, the scenario
   or a base file; anything else is an error naming the scene.
 - **A scene kind of its own.** `sms:` cannot be combined with `still`, `steps`, `start`,
-  `setup` or `email`. It takes `caption`, `hold`, `voice`, `style` and `device`. Unknown
-  keys under `sms:` are errors.
+  `setup` or `email`. It takes `caption`, `hold`, `voice`, `style` and `device`. Like a
+  still, it shows for `hold` (default `timing.still_hold`, 3 s), which must be above 0.
+  Unknown keys under `sms:` are errors, and so is `delivered` (there is no delivery
+  receipt).
+- **Errors.** Each names the scene, for example `scene 'text_alert': key 'sms.name' is
+  required`. The others: an empty `name`; a `look` other than `android` or `ios`; an
+  `accent` that is not `#rgb` or `#rrggbb` (named colours and `rgb()` are refused); a
+  missing or empty `messages` list; a message that is not one `them:` or `me:` key with a
+  text (`sms message 3: must be one key, them or me, with a text`) or whose text is blank;
+  a non-text `name`, `time` or `placeholder`; and `sms:` combined with one of the keys above.
+  A `null` value counts as not set, so `time: null` shows no separator.
 - **Text.** Numbers become text, so quote a time such as `"8:02"`, which YAML would read
   as a number. Every text may be a per-language set, like a caption. Right-to-left text
   (Arabic, Hebrew) reads in its own direction, in a bubble on its sender's side. Markup in
   any text is shown as written, never parsed.
 - **The screen.** It is the device screen under the status bar; on the Android look the
-  status bar takes the darker accent with white clock and icons. Messages from the same
-  side group with tighter spacing. A conversation taller than the screen keeps the newest
-  messages and the composer in view; the oldest are cut off under the app bar. Bubbles
+  status bar takes the accent 15% darker with white clock and icons. Messages from the same
+  side group with tighter spacing. A conversation that fits starts at the top, under the app
+  bar; one taller than the screen keeps the newest
+  messages and the composer in view, and the oldest are cut off under the app bar. On a
+  tablet the same layout spans the wider screen. Bubbles
   wrap at about 74% of a phone's width (60% on a tablet), long words and URLs included,
   and keep their line breaks (runs of spaces collapse to one); a bubble that wraps is as
   wide as its longest line.
@@ -1048,8 +1092,11 @@ text_alert:
   placeholder: {en-us: "Text message", es-us: "Mensaje de texto"}
   ```
 - **Rendering.** The screen is rendered offline with JavaScript off, like an email still;
-  it loads nothing (the icons are inline SVG). Nothing is recorded: an edit to `sms:`
-  shows `rebuild` in `annai status`, never `stale`.
+  it loads nothing (the icons are inline SVG) and `blur:` does not apply (every text on it
+  is your own). Nothing is recorded: an edit to `sms:` shows `rebuild` in `annai status`,
+  never `stale` or `missing`.
+- **Not shown:** animation (bubbles appearing, a typing indicator), images, reactions, read
+  or delivery receipts and group chats. The screen is a still.
 
 ## Languages
 
@@ -1120,7 +1167,10 @@ that runs `annai build`, or name one for that language with a set under
 The caption and card pages set no `lang` attribute, so characters shared by
 Chinese, Japanese and Korean may be drawn with another language's regional
 glyph forms. Right-to-left layout is not supported: Arabic text is shaped
-correctly, but boxes, cards and captions are not mirrored.
+correctly, but boxes, cards and captions are not mirrored. A caption beside a phone aligns
+its lines to the start of its own direction, though its box stays at the left; SMS
+bubbles, names and the composer hint follow their text's direction too (see
+[SMS scenes](#sms-scenes)).
 
 Prefer finding elements by css or a test id (`css: "[data-testid=add-task]"`)
 over their visible text (`role` with `name`, or `text`). Text lookups break when
@@ -1139,7 +1189,9 @@ Hooks are Python files loaded by path.
 
 `ctx` gives hooks the same helpers the verbs use:
 
-- attributes: `ctx.page`, `ctx.scenario`, `ctx.scene`, `ctx.base_url`, `ctx.lang`
+- attributes: `ctx.page`, `ctx.scenario`, `ctx.scene`, `ctx.base_url`, `ctx.lang`,
+  `ctx.device` (`"desktop"`, `"phone"` or `"tablet"`), `ctx.touch` (true on a phone or
+  tablet, where `ctx.click` taps), `ctx.timing` (the scene's resolved `timing` block)
 - `ctx.lang` is the language being recorded as a canonical tag (`"es-US"`), or
   `None` when the scenario has no `languages:`. `ANNAI_LANG` holds the same tag
   in the environment while a hook runs, for any process the hook starts.
@@ -1186,8 +1238,10 @@ There are two fingerprints per recorded scene:
   style (caption font, accent), a card's text, style and files (logo, background image,
   `html:` card file, card template), a still's file, hold and caption (and `blur`, for
   HTML/SVG stills), a still's device and an email scene's header fields and `.eml`
-  contents, and the built-in page templates (changing `mail.html` or `device.html` is
-  compose-side: it rebuilds). It is stored in the manifest, with
+  contents, an SMS scene's `sms:` keys, a touch scene's device, screen size and bars,
+  whether a framed scene is captioned (so it is laid out around its caption: hook captions
+  count), and the built-in page templates (changing `mail.html`, `device.html` or
+  `sms.html` is compose-side: it rebuilds). It is stored in the manifest, with
   the record fingerprint and take of each clip the build used.
 
 `status` compares both:
@@ -1207,12 +1261,14 @@ There are two fingerprints per recorded scene:
 
 A scene's `device:` and its page viewport (the device viewport less its status and
 address bars) are record-side: switching one scene's device, or changing a device
-viewport, marks that scene `stale` and re-records it only. The device on a still and an
-email scene's header are compose-side (`rebuild`). Adding a touch scene to a video may
-rebuild its desktop scenes (compose side only, never a re-record).
+viewport, marks that scene `stale` and re-records it only. The device on a still, an
+email scene's header and everything under `sms:` are compose-side (`rebuild`). Adding a
+touch scene to a video may rebuild its desktop scenes (compose side only, never a
+re-record). Giving a framed scene its first caption, or removing its last, rebuilds it
+(its frame moves or shrinks), never re-records it.
 
 Editing only caption text (a step `caption:`, a scene `caption:`, a style
-colour) gives `rebuild`, never `stale`. Cards and stills are never `missing`
+colour) gives `rebuild`, never `stale`. Cards, stills and SMS scenes are never `missing`
 or `stale`.
 
 Customization keys sort the same way. These are record-side and give `stale`
@@ -1270,7 +1326,12 @@ itself.
 - In scenes that are staged (a frame, a resized canvas or a moving camera) captions
   stack above the cursor; in pass-through scenes they are drawn below it (D10).
 - No landscape phones and no device variants (iPhone, Pixel, notch styles); the tablet may
-  be landscape.
+  be landscape. The status bar always shows `9:41` and full signal.
+- A very long caption beside a phone wraps into a tall box that can run off the canvas;
+  keep phone captions short.
+- `highlight` keeps a 140 px band clear at the bottom (or top) of a phone's page although the
+  phone's caption sits beside it.
+- SMS scenes are a still screen: no animation, images, reactions, receipts or group chats.
 - `drag` on a touch device uses mouse events, not touch events.
 - Email scenes do not show attachments, threads or reply UI, and have no Gmail or
   Outlook look.
