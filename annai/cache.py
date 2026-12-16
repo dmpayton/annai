@@ -1,7 +1,7 @@
 """Clip paths, record and compose fingerprints, sidecars, the build manifest, and status.
 
 A recorded scene has two fingerprints. The *record* fingerprint covers what is filmed
-(steps without their captions, setup/run/auth hooks, site, viewport, blur); it is stored
+(steps without their captions, setup/run/auth hooks, base_url, viewport, blur); it is stored
 in the clip's sidecar, and a mismatch means re-record (``stale``). The *compose*
 fingerprint covers what the build draws on top (captions, style, cards, stills); the build
 stores it with the sidecar's record fingerprint in ``out/<name>.json``, and a mismatch
@@ -13,20 +13,56 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Sequence
 
+from annai.devices import (
+    MARKUP_STILLS, device_viewport, is_email, is_touch, page_viewport, scene_device, top_strips,
+)
+from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
+from annai.settings import (
+    DEFAULT_SETTINGS, Settings, Side, effective_settings, fingerprint_inputs, gif_size_for,
+    scene_voice,
+)
+from annai.stage import address_segments, canvas_size, captioned_frame, frame_asset
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
 RECORD_FORMAT = 2
 COMPOSE_FORMAT = 1
+CAPTION_BAND_FORMAT = 1  # the caption band's formula (stage.caption_band)
 _ASSETS = Path(__file__).parent / "assets"
+# The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
+# asset file must not change any existing fingerprint.
+COMPOSE_ASSETS = ("caption.html", "card.html")
+# The frame page a scene's frame is drawn with (frame.html, device.html or mail.html) is
+# hashed only when one is drawn: stage.frame_asset names it.
+HAND_ASSET = "cursors/pointer.svg"  # hashed only in recorded scenes whose cursor is the hand
+SMS_ASSET = "sms.html"  # hashed only in SMS scenes: their screen is drawn from it
 _MISSING = b"<annai:missing-file>"
+# Model fields added by the customization work, left out of the existing dumps so that old
+# fingerprints stay byte-identical. Their values reach the fingerprints through
+# settings.fingerprint_inputs, and only when they differ from the defaults.
+NEW_SCENE_FIELDS: tuple[str, ...] = ("style", "voice", "device", "email", "sms")
+NEW_STEP_FIELDS: tuple[str, ...] = ("zoom",)
+NEW_CARD_FIELDS: tuple[str, ...] = ("voice",)
+# The Style keys the card dump has always hashed; new flat style keys are settings inputs.
+_CARD_STYLE_KEYS = {"caption_font", "accent", "logo", "card_template"}
+
+
+def _stem(sc: Scenario) -> str:
+    """``<name>``, or ``<name>.<language slug>`` for a language build (dots in names stay)."""
+    return sc.name if sc.lang is None else f"{sc.name}.{tag_slug(sc.lang)}"
 
 
 def clip_dir(sc: Scenario) -> Path:
-    return sc.root / "clips" / sc.name
+    base = sc.root / "clips" / sc.name
+    return base if sc.lang is None else base / tag_slug(sc.lang)
+
+
+def voice_dir(sc: Scenario) -> Path:
+    """Where spoken captions are cached: ``<sha256(argv, text)>.wav`` (spec 9.2)."""
+    return clip_dir(sc) / "voice"
 
 
 def clip_path(sc: Scenario, scene: str) -> Path:
@@ -46,11 +82,16 @@ def fail_path(sc: Scenario, scene: str) -> Path:
 
 
 def output_path(sc: Scenario) -> Path:
-    return sc.root / "out" / f"{sc.name}.mp4"
+    return sc.root / "out" / f"{_stem(sc)}.mp4"
+
+
+def output_paths(sc: Scenario, formats: Sequence[str]) -> dict[str, Path]:
+    """``out/<name>.<ext>`` per format, in the order given (mp4 first)."""
+    return {fmt: sc.root / "out" / f"{_stem(sc)}.{fmt}" for fmt in formats}
 
 
 def manifest_path(sc: Scenario) -> Path:
-    return sc.root / "out" / f"{sc.name}.json"
+    return sc.root / "out" / f"{_stem(sc)}.json"
 
 
 def _json(value) -> bytes:
@@ -71,13 +112,23 @@ def _portable(value, root: Path):
     return value
 
 
-def _file_bytes(path: Path | None) -> bytes:
+_DIGESTS: dict[tuple[str, int, int], bytes] = {}
+
+
+def _file_digest(path: Path | None) -> bytes:
+    """sha256 of the file's bytes (of ``b""`` for no file, of ``_MISSING`` for an unreadable
+    one). Memoized per process on (resolved path, size, mtime_ns): a music or voice file is
+    hashed once, not once per scene."""
     if path is None:
-        return b""
+        return hashlib.sha256(b"").digest()
     try:
-        return path.read_bytes()
+        st = path.stat()
+        key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+        if key not in _DIGESTS:
+            _DIGESTS[key] = hashlib.sha256(path.read_bytes()).digest()
+        return _DIGESTS[key]
     except OSError:
-        return _MISSING
+        return hashlib.sha256(_MISSING).digest()
 
 
 def _digest(parts: list[bytes], files: list[Path | None]) -> str:
@@ -85,8 +136,18 @@ def _digest(parts: list[bytes], files: list[Path | None]) -> str:
     for part in parts:
         h.update(hashlib.sha256(part).digest())
     for path in files:
-        h.update(hashlib.sha256(_file_bytes(path)).digest())
+        h.update(_file_digest(path))
     return h.hexdigest()
+
+
+def _settings_inputs(sc: Scenario, scene: str, side: Side,
+                     parts: list[bytes], files: list[Path | None]) -> None:
+    """Append ``["settings", {non-default keys of side}]`` and their files, only when some
+    key of that side differs from the default (so default scenarios hash as before)."""
+    inputs, more = fingerprint_inputs(sc, scene, side)
+    if inputs:
+        parts.append(_json(["settings", _portable(inputs, sc.root)]))
+        files.extend(more)
 
 
 def recorded(sc: Scenario, scene: str) -> bool:
@@ -98,45 +159,79 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     """sha256 over everything that affects what is filmed; ``None`` for cards and stills.
 
     Captions are drawn at build, so they are removed (scene caption, step captions and
-    the ``caption`` verb's text); a caption step's ``hold`` still counts. Style is not included."""
+    the ``caption`` verb's text); a caption step's ``hold`` still counts. Zoom is drawn at build
+    too: a step's ``zoom:`` key and the ``zoom`` verb's value are removed (a ``zoom`` step
+    itself still counts, like a caption step). Style is not included. A touch-device scene
+    hashes its page viewport (the device screen less its bars: ``url: false`` gives a web
+    scene a taller page) in place of the scenario's, and its device after the language; a
+    desktop scene hashes as it always has."""
     if not recorded(sc, scene):
         return None
     s = sc.scenes[scene]
-    dump = s.model_dump()
+    device = scene_device(sc, scene)
+    dump = s.model_dump(exclude=set(NEW_SCENE_FIELDS))
+    dump["steps"] = [step.model_dump(exclude=set(NEW_STEP_FIELDS)) for step in s.steps]
     dump["caption"] = None
     for step in dump["steps"]:
         step["caption"] = None
-        if step["verb"] == "caption":
+        if step["verb"] in ("caption", "zoom"):
             step["arg"] = None
     parts = [
         _json(RECORD_FORMAT),
         _json(_portable(dump, sc.root)),
-        _json(list(sc.viewport)),
+        _json(list(page_viewport(sc, scene))),
         _json(sc.site.base_url), _json(sc.site.blur), _json(sc.blur),
         _json(_portable(sc.site.auth_hook, sc.root)),
     ]
+    if sc.lang is not None:
+        parts.append(_json(["lang", sc.lang]))
+    if is_touch(device):
+        parts.append(_json(["device", device]))
     runs = [step.arg for step in s.steps if step.verb == "run"]
-    return _digest(parts, [s.setup, *runs, sc.site.auth_hook])
+    files: list[Path | None] = [s.setup, *runs, sc.site.auth_hook]
+    _settings_inputs(sc, scene, "record", parts, files)
+    return _digest(parts, files)
+
+
+def scene_captioned(sc: Scenario, scene: str, look: Settings) -> bool:
+    """Whether scene ``scene`` (``look``: its settings) lays its caption out around its
+    frame (``stage.captioned_frame``): framed, with a caption from the scenario or, for a
+    recorded scene, one a hook logged in its timeline (``ctx.caption``). The builder and the
+    compose fingerprint both decide with this. An unframed scene reads no file."""
+    if scene in ("_intro", "_outro") or look.frame.window == "none":
+        return False
+    s = sc.scenes[scene]
+    if captioned_frame(look, s):
+        return True
+    if not recorded(sc, scene):
+        return False
+    tl = load_timeline(timeline_path(sc, scene))
+    return tl is not None and captioned_frame(look, s, (text for _, text in tl.captions))
 
 
 def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | None]]:
     card = sc.intro if scene == "_intro" else sc.outro
     style = effective_style(sc)
-    dump = card.model_dump() if card else None
+    dump = card.model_dump(exclude=set(NEW_CARD_FIELDS)) if card else None
     image = None
     if card and card.background and is_image_background(card.background):
         image = Path(card.background)
         dump["background"] = image  # an absolute image path: make it portable
     logo = style.logo if card is None or card.logo is None else card.logo
-    parts = [_json(_portable(dump, sc.root)), _json(_portable(style.model_dump(), sc.root))]
+    parts = [_json(_portable(dump, sc.root)),
+             _json(_portable(style.model_dump(include=_CARD_STYLE_KEYS), sc.root))]
     return parts, [logo or None, image, card.html if card else None, style.card_template]
 
 
 def compose_fingerprint(sc: Scenario, scene: str) -> str:
     """sha256 over everything the build draws for a scene: caption texts, caption font and
     accent, the viewport, a card's body, style and files, a still's file, hold and caption
-    (and blur, for HTML/SVG stills), and the built-in page templates. A change here means
-    rebuild; it never needs a re-record."""
+    (and blur, for HTML/SVG/.eml stills; an email scene's ``email:`` keys), and the built-in
+    page templates (the frame's: ``frame.html``, or ``device.html`` / ``mail.html`` for
+    touch-device and email scenes). A touch-device scene
+    adds its device and device viewport, and its bars with the address bar's start text (the
+    shown host); the theme and ``frame.host`` are settings. A change here means rebuild; it
+    never needs a re-record."""
     from annai.render import safe_accent, safe_font  # annai.render imports this module
 
     style = effective_style(sc)
@@ -155,14 +250,65 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
             captions = [[i, step.arg if step.verb == "caption" else step.caption]
                         for i, step in enumerate(s.steps, 1)]
             parts.append(_json(["scene", s.caption, captions]))
+            zooms = [[i, step.zoom_value] for i, step in enumerate(s.steps, 1)
+                     if step.zoom_value is not None]
+            if zooms:  # only scenes that zoom: the others hash as before
+                parts.append(_json(["zoom", zooms]))
         else:
-            vector = s.still is not None and s.still.suffix.lower() in (".html", ".htm", ".svg")
-            blur = [list(sc.site.blur), list(sc.blur)] if vector else None
+            email = is_email(s)
+            # A page Chromium renders (an .eml body too): the blur selectors apply to it.
+            vector = s.still is not None and s.still.suffix.lower() in MARKUP_STILLS
+            blur = [list(sc.site.blur), list(sc.blur)] if vector or email else None
             parts.append(_json(["still", _portable(s.still, sc.root), s.hold, s.caption, blur]))
+            if email:  # the scene's header keys (an .eml's own are in its bytes, below)
+                parts.append(_json(["email", s.email or {}]))
             files = [s.still]
-    assets = sorted(_ASSETS.glob("*.html"))
-    parts.append(_json([p.name for p in assets]))
-    return _digest(parts, [*files, *assets])
+            if s.sms is not None:
+                parts.append(_json(["sms", s.sms.model_dump()]))
+                files.append(_ASSETS / SMS_ASSET)
+    if style.caption_template is not None:  # a template changes every caption's PNG
+        files.append(style.caption_template)
+    assets = [_ASSETS / name for name in COMPOSE_ASSETS]
+    parts.append(_json(list(COMPOSE_ASSETS)))
+    files = [*files, *assets]
+    _settings_inputs(sc, scene, "compose", parts, files)
+    voice = scene_voice(sc, scene)
+    if voice is not False:  # a file (its bytes too) or captions; silence hashes as before
+        parts.append(_json(["voice", _portable(voice, sc.root)]))
+        if isinstance(voice, Path):
+            files.append(voice)
+    look = effective_settings(sc, scene)
+    asset = frame_asset(look, sc.viewport)  # the frame template draws every page's background
+    if asset is not None:
+        files.append(_ASSETS / asset)
+    # A framed scene with a caption (a hook's too) is laid out around it (stage.layout):
+    # only those scenes hash it, so unframed and uncaptioned scenes hash as before.
+    if scene_captioned(sc, scene, look):
+        parts.append(_json(["caption_band", CAPTION_BAND_FORMAT]))
+    if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
+        files.append(_ASSETS / HAND_ASSET)
+    # The canvas is video-wide: it goes into every scene, only when it is not the recording.
+    out = look.output
+    canvas = canvas_size(out, sc.viewport, out.scale)
+    if canvas != (sc.viewport[0] * out.scale, sc.viewport[1] * out.scale):
+        parts.append(_json(["canvas", f"{canvas[0]}x{canvas[1]}"]))
+    if "gif" in out.formats:  # the gif's size and rate, by resolved value (default: nothing)
+        gif = gif_size_for(out, canvas[0])
+        if gif != gif_size_for(DEFAULT_SETTINGS.output, canvas[0]):
+            parts.append(_json(["gif", *gif]))
+    device = scene_device(sc, scene)
+    if is_touch(device):  # the device and its screen size set the frame (desktop: nothing)
+        parts.append(_json(["device", device, list(device_viewport(sc, scene))]))
+        strips = top_strips(sc, scene)
+        address = (address_segments(sc, scene, None)
+                   if any(kind == "address" for kind, _ in strips) else None)
+        parts.append(_json(["bars", strips, address]))
+    if not recorded(sc, scene):
+        # Cards and stills are rendered at build at output.scale: a change rebuilds them
+        # (for recorded scenes it is a record input). Scale 1 adds nothing.
+        if out.scale != 1:
+            parts.append(_json(["output.scale", out.scale]))
+    return _digest(parts, files)
 
 
 def write_sidecar(sc: Scenario, scene: str, *, fingerprint: str) -> None:
@@ -216,12 +362,16 @@ def manifest_entry(sc: Scenario, scene: str) -> dict[str, str | None]:
 
 
 def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
-                   max_size: int | None = None) -> None:
+                   max_size: int | None = None, outputs: Sequence[str] = ("mp4",)) -> None:
     """Record what ``out/<name>.mp4`` was built from: per scene, the ``manifest_entry``
     (record fingerprint and take of the clip used, compose fingerprint), plus the
-    ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap."""
+    ``--max-size`` byte cap (``None`` without one). ``status`` ignores the cap. ``outputs``
+    (the formats written) is recorded only when it is not just the mp4: a manifest without it
+    reads as ``["mp4"]``."""
     data = {"built_at": datetime.now(timezone.utc).isoformat(), "max_size": max_size,
             "scenes": entries}
+    if list(outputs) != ["mp4"]:
+        data["outputs"] = list(outputs)
     _write_json(manifest_path(sc), data)
 
 
@@ -236,7 +386,11 @@ def status(sc: Scenario) -> dict[str, Status]:
     other clips, including an older take of the same inputs, or other compose inputs),
     else ``ok``. Cards and stills are never missing or stale."""
     names = sc.ordered_scene_names()
+    formats = list(effective_settings(sc).output.formats)
     manifest = read_manifest(sc) if output_path(sc).exists() else None
+    if manifest and (manifest.get("outputs", ["mp4"]) != formats
+                     or not all(p.exists() for p in output_paths(sc, formats).values())):
+        manifest = None
     built = manifest["scenes"] if manifest and list(manifest["scenes"]) == names else {}
     result: dict[str, Status] = {}
     for name in names:

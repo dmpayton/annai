@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; }
+  body {
+    position: relative; overflow: hidden;
+    width: {{width}}; height: {{height}};
+    background: {{background}};
+  }
+  #body {
+    position: absolute;
+    left: {{body_x}}; top: {{body_y}}; width: {{body_w}}; height: {{body_h}};
+    border-radius: {{body_radius}}; box-shadow: {{shadow}};
+    background: {{body_color}};
+  }
+  /* A 1 px light rim outside the body, so a dark body separates from a dark background. */
+  #body::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    box-shadow: 0 0 0 1px {{rim_color}};
+  }
+  /* The screen in the body's colour: the page is pasted over it. At a half CSS px
+     Chromium snaps this box a device row off the page's rect, and black would show there. */
+  #screen {
+    position: absolute; overflow: hidden;
+    left: {{screen_x}}; top: {{screen_y}}; width: {{screen_w}}; height: {{screen_h}};
+    border-radius: {{screen_radius}};
+    background: {{body_color}};
+  }
+  #camera {
+    position: absolute;
+    left: {{camera_x}}; top: {{camera_y}}; width: {{camera_d}}; height: {{camera_d}};
+    border-radius: 50%;
+    background: {{camera_color}};
+  }
+  /* The bars at the top of the screen, stacked by their inline top and height. */
+  #status, #address, #strip {
+    position: absolute; left: 0; right: 0; box-sizing: border-box; overflow: hidden;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu,
+                 Cantarell, "Helvetica Neue", Arial, sans-serif;
+  }
+  /* The status bar: the clock at the left, signal, Wi-Fi and battery at the right. */
+  #status {
+    --status-bg: {{status_bg}}; --status-fg: {{status_fg}};
+    padding: 0 {{status_pad}};
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--status-bg); color: var(--status-fg);
+  }
+  #clock { font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+  #glyphs { display: flex; align-items: center; }
+  #glyphs svg, #lock svg { display: block; height: 100%; width: auto; fill: currentColor; }
+  /* The address bar: a pill with a lock and the host, centred. */
+  #address {
+    display: flex; align-items: center;
+    background: {{theme_bg}}; color: {{theme_fg}};
+    box-shadow: inset 0 -{{divider}} 0 rgba(127, 127, 127, .25);
+  }
+  #pill {
+    flex: 1; min-width: 0; box-sizing: border-box; padding: 0 1em;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(127, 127, 127, .2);
+    font-weight: 500; line-height: 1;
+  }
+  #lock { flex: none; display: block; opacity: .75; }
+  #host { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* The email header strip: the subject, then sender and date. */
+  #strip {
+    padding: 0 {{strip_pad}};
+    display: flex; flex-direction: column; justify-content: center; gap: {{strip_gap}};
+    background: {{theme_bg}}; color: {{theme_fg}};
+    box-shadow: inset 0 -{{divider}} 0 rgba(127, 127, 127, .25);
+  }
+  #strip div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.2; }
+  #subject { font-weight: 700; font-size: {{subject_size}}; }
+  #meta { font-size: {{meta_size}}; opacity: .7; }
+</style>
+</head>
+<body>
+  <div id="body"></div>
+  <div id="screen">{{strips}}</div>
+  <div id="camera"></div>
+</body>
+</html>

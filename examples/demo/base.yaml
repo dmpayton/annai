@@ -1,0 +1,8 @@
+# Settings every demo scenario shares; each says extends: base.yaml.
+# Serve the demo app with: python -m http.server 8765 -d examples/demo/site
+base_url: http://localhost:8765
+style:
+  accent: "#0f9d76"
+  # frame:
+  #   host: taskboard.app  # shown instead of localhost:8765 when a scenario turns the browser frame on
+blur: [".api-key"]

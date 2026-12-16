@@ -7,6 +7,7 @@ clicks, highlight boxes, step start times, hook captions -- to a TimelineLog,
 and the build composites cursor, ring, captions and fades afterwards.
 """
 
+import contextlib
 import math
 import os
 import re
@@ -24,26 +25,33 @@ from annai.browser import executable
 from annai.cache import (
     clip_dir, clip_path, fail_path, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
-from annai.compose import FADE, TICK
+from annai.compose import TICK
+from annai.devices import (
+    context_options, device_viewport, is_touch, page_viewport, scene_device,
+)
 from annai.hooks import load_hook
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
+from annai.settings import DEFAULT_SETTINGS, Timing, effective_settings
 from annai.timeline import TimelineLog, save_timeline, shift_timeline
 
 # Read at record time (tests shorten it).
 STEP_TIMEOUT_MS = 10_000
 NAV_TIMEOUT_MS = 30_000
-CLICK_PAUSE = 0.4
-SCROLL_PAUSE = 1.2
-SETTLE = 0.5          # pause after the page appears and before the end
-GLIDE_SPEED = 1600    # px/s
-GLIDE_MIN = 0.2       # s
-GLIDE_MAX = 0.7       # s
+# The defaults of the scenario's ``timing`` block (annai/settings.py); a Ctx reads its own.
+CLICK_PAUSE = DEFAULT_SETTINGS.timing.click_pause
+SCROLL_PAUSE = DEFAULT_SETTINGS.timing.scroll_pause
+SETTLE = DEFAULT_SETTINGS.timing.settle            # pause after the page appears and before the end
+GLIDE_SPEED = DEFAULT_SETTINGS.timing.glide_speed  # px/s
+GLIDE_MIN = DEFAULT_SETTINGS.timing.glide_min      # s
+GLIDE_MAX = DEFAULT_SETTINGS.timing.glide_max      # s
+END_TAIL = 0.4  # s after ``settle`` at the end of every scene: room for the build's fade-out
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
-CAPTION_CLEARANCE = 140  # px at the bottom of the viewport the caption bar may cover
+CAPTION_CLEARANCE = 140  # px at the caption's edge of the viewport the caption bar may cover
+# ``clear`` is [top_clear, bottom_clear]: the bands a highlighted element must stay out of.
 _CENTRE_IF_HIDDEN = """(el, clear) => {
   const r = el.getBoundingClientRect();
-  if (r.top >= 0 && r.bottom <= innerHeight - clear) return false;
+  if (r.top >= clear[0] && r.bottom <= innerHeight - clear[1]) return false;
   el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
   return true;
 }"""
@@ -61,8 +69,8 @@ class RecordError(Exception):
         super().__init__(f"{label or f'step {step_index}'}: {text}")
 
 
-def glide_duration(dist: float) -> float:
-    return min(max(dist / GLIDE_SPEED, GLIDE_MIN), GLIDE_MAX)
+def glide_duration(dist: float, timing: Timing = DEFAULT_SETTINGS.timing) -> float:
+    return min(max(dist / timing.glide_speed, timing.glide_min), timing.glide_max)
 
 
 def _ease(f: float) -> float:
@@ -130,7 +138,8 @@ class _VideoOrigin:
 class LoggedMouse:
     """``page.mouse`` for hooks, with every position and press logged.
 
-    ``move`` glides (one ``mouse.move`` per tick); a press logs a click."""
+    ``move`` glides (one ``mouse.move`` per tick); a press logs a click. On a touch device
+    the glide logs no pointer samples: a press still logs a click (the tap's dot)."""
 
     def __init__(self, ctx: "Ctx"):
         self._ctx = ctx
@@ -154,14 +163,28 @@ class LoggedMouse:
 
 
 class Ctx:
-    """Helpers shared by the step verbs and the ``setup``/``run``/auth hooks."""
+    """Helpers shared by the step verbs and the ``setup``/``run``/auth hooks.
+
+    ``timing`` is the scene's resolved ``timing`` block; hooks may read it. ``caption_position``
+    (top or bottom) picks the band ``highlight`` keeps its target out of. ``device`` is the
+    device the scene is filmed on and ``touch`` whether it is a phone or tablet (hooks may
+    read both): on touch, pointer actions tap and log a dot, never pointer samples."""
 
     def __init__(self, page: Page, scenario: Scenario, scene: str, log: TimelineLog,
-                 video_origin: _VideoOrigin | None = None):
+                 video_origin: _VideoOrigin | None = None,
+                 timing: Timing = DEFAULT_SETTINGS.timing, caption_position: str = "bottom",
+                 device: str = "desktop"):
         self.page = page
+        self.device = device
+        self.touch = is_touch(device)
+        self.timing = timing
+        # the band the caption bar covers: top or bottom CAPTION_CLEARANCE px
+        self._clearance = ([CAPTION_CLEARANCE, 0] if caption_position == "top"
+                           else [0, CAPTION_CLEARANCE])
         self._video_origin = video_origin
         self.scenario = scenario
         self.scene = scene
+        self.lang = scenario.lang  # canonical tag, or None for a plain scenario
         self.base_url = scenario.site.base_url
         self.log = log
         self.mouse = LoggedMouse(self)
@@ -205,26 +228,31 @@ class Ctx:
         """The pointer position; the first use puts it at the viewport centre."""
         if self._pos is None:
             size = self.page.viewport_size or {}
-            w, h = size.get("width") or self.scenario.viewport[0], size.get("height") or self.scenario.viewport[1]
+            w, h = size.get("width"), size.get("height")
+            if not (w and h):  # the scene's page viewport, as its context was opened
+                w, h = page_viewport(self.scenario, self.scene)
             self._pos = (w / 2, h / 2)
             self.page.mouse.move(*self._pos)
         return self._pos
 
     def glide(self, x: float, y: float) -> None:
-        """Ease the pointer from where it is to (x, y), one ``mouse.move`` per tick."""
+        """Ease the pointer from where it is to (x, y), one ``mouse.move`` per tick. On touch
+        the mouse still moves but no pointer is logged: there is no cursor to draw."""
         x0, y0 = self._position()
-        self.log.pointer(x0, y0)  # anchor: the build holds here until the glide starts
+        if not self.touch:
+            self.log.pointer(x0, y0)  # anchor: the build holds here until the glide starts
         dist = math.hypot(x - x0, y - y0)
         if dist < 0.5:
             return
-        n = max(1, math.ceil(glide_duration(dist) / TICK - 1e-9))
+        n = max(1, math.ceil(glide_duration(dist, self.timing) / TICK - 1e-9))
 
         def step(i: int) -> None:
             f = _ease(i / n)
             px, py = (x, y) if i == n else (x0 + (x - x0) * f, y0 + (y - y0) * f)
             self.page.mouse.move(px, py)
             self._pos = (px, py)
-            self.log.pointer(px, py)
+            if not self.touch:
+                self.log.pointer(px, py)
         self._ticks(n, step)
 
     def go(self, path: Any) -> None:
@@ -233,20 +261,30 @@ class Ctx:
         if self.log.in_setup or self.log.started:
             return
         self.log.mark_start()
-        self.hold(SETTLE)
+        self.hold(self.timing.settle)
 
     def move(self, locator: Locator | PwLocator | str) -> PwLocator:
-        """Glide the pointer to the element's centre; returns the element."""
+        """Glide the pointer to the element's centre; returns the element. On touch there is
+        no pointer to glide: the position just becomes the centre (where a tap lands)."""
         target = self.resolve(locator)
         target.scroll_into_view_if_needed()
-        self.glide(*self._centre(target))
+        box = self._box(target)
+        self.log.focus(box)  # the zoom target, as the glide to it starts
+        if self.touch:
+            self._pos = _centre_of(box)
+        else:
+            self.glide(*_centre_of(box))
         return target
 
     def click(self, locator: Locator | PwLocator | str) -> None:
+        """Click the element; on touch, tap it."""
         target = self.move(locator)
-        self.hold(CLICK_PAUSE)
+        self.hold(self.timing.click_pause)
         self.log.click(*self._position())
-        target.click()
+        if self.touch:
+            target.tap()
+        else:
+            target.click()
 
     # -- highlight --------------------------------------------------------
     def _drop_ring(self) -> None:
@@ -280,8 +318,8 @@ class Ctx:
         target.wait_for(state="visible")
         # Centre the target unless it is already fully above the caption bar
         # (scroll_into_view_if_needed counts "under the caption" as visible).
-        if target.evaluate(_CENTRE_IF_HIDDEN, CAPTION_CLEARANCE):
-            self.hold(SCROLL_PAUSE)
+        if target.evaluate(_CENTRE_IF_HIDDEN, self._clearance):
+            self.hold(self.timing.scroll_pause)
         handle = target.element_handle()
         box = handle.evaluate(_BOX)
         if box is None:
@@ -295,23 +333,35 @@ class Ctx:
         self.log.highlight_begin(tuple(box))
 
     # -- verbs ------------------------------------------------------------
-    def _centre(self, target: PwLocator) -> tuple[float, float]:
+    def _box(self, target: PwLocator) -> tuple[float, float, float, float]:
+        """The element's bounding box (x, y, w, h in CSS px)."""
         box = target.bounding_box()
         if box is None:
             raise RuntimeError("element is not visible (no bounding box)")
-        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        return box["x"], box["y"], box["width"], box["height"]
+
+    def _centre(self, target: PwLocator) -> tuple[float, float]:
+        return _centre_of(self._box(target))
 
     def drag(self, src: Locator, dst: Locator, within: Locator | None) -> None:
-        start = self.move(src)
+        """Press on ``src``, glide to ``dst`` and release. On touch it is the same mouse drag
+        (pages see mouse events), with the press's dot and no pointer samples."""
+        start = self.move(src)  # logs the from box
         x0, y0 = self._centre(start)
-        x1, y1 = self._centre(self.resolve(dst))
+        end = self._box(self.resolve(dst))
+        self.log.focus(end)
+        x1, y1 = _centre_of(end)
         if within is not None:
             x0 = x1 = self._centre(self.resolve(within))[0]
-            self.glide(x0, y0)
+            if not self.touch:
+                self.glide(x0, y0)
         self.log.click(x0, y0)
+        if self.touch:
+            self.page.mouse.move(x0, y0)  # the mouse never went to the press point
+            self._pos = (x0, y0)
         self.page.mouse.down()
         self.glide(x1, y1)
-        self.hold(0.2)
+        self.hold(self.timing.drag_pause)
         self.page.mouse.up()
 
     def scroll(self, px: Any) -> None:
@@ -319,7 +369,7 @@ class Ctx:
         if isinstance(px, bool) or not isinstance(px, (int, float)):
             raise ValueError(f"scroll needs a number of pixels, got {px!r}")
         self.page.evaluate("y => window.scrollTo({top: y, behavior: 'smooth'})", px)
-        self.hold(SCROLL_PAUSE)
+        self.hold(self.timing.scroll_pause)
 
     def run_step(self, step, index: int) -> None:
         """Run one scenario step. Step captions are not logged: the build reads
@@ -334,6 +384,8 @@ class Ctx:
             self.move(arg).hover()
         elif verb in ("fill", "select"):
             target = self.move(arg["locator"])
+            if self.touch:
+                self.log.click(*self._position())  # the tap that focuses the field
             if verb == "fill":
                 target.fill(str(arg["value"]))
             else:
@@ -344,8 +396,8 @@ class Ctx:
             self.scroll(arg)
         elif verb == "highlight":
             self.highlight(arg)
-        elif verb in ("caption", "hold"):
-            pass  # caption: drawn by the build; hold: applied below
+        elif verb in ("caption", "hold", "zoom"):
+            pass  # caption, zoom: drawn by the build; hold: applied below
         elif verb == "wait_for":
             self.resolve(arg).wait_for(state="visible")
         elif verb == "screenshot":
@@ -354,7 +406,15 @@ class Ctx:
             load_hook(arg, "step")(self.page, self)
         else:  # pragma: no cover - models.py rejects unknown verbs
             raise ValueError(f"unknown verb {verb!r}")
-        self.hold(arg if verb == "hold" else step.hold)
+        if verb == "hold":
+            self.hold(arg)  # its own pause: no step_hold on top
+        else:
+            self.hold(step.hold if step.hold is not None else self.timing.step_hold)
+
+
+def _centre_of(box: tuple[float, float, float, float]) -> tuple[float, float]:
+    x, y, w, h = box
+    return x + w / 2, y + h / 2
 
 
 def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:
@@ -410,8 +470,9 @@ def _perform(sc: Scenario, scene: str, ctx: Ctx) -> None:
 
     def finish():
         log.mark_start()  # no-op once started
-        ctx.hold(SETTLE + FADE)  # the build fades out over the last FADE seconds
-        log.mark_end()
+        tail = ctx.timing.settle + END_TAIL  # the build fades out over the end
+        ctx.hold(tail)
+        log.mark_end(tail=tail)
     _phase(scene, 0, "finish", finish)
 
 
@@ -439,16 +500,30 @@ def _install(sc: Scenario, target: Path, video: Path, ctx: Ctx, snapshot: str) -
     write_sidecar(sc, ctx.scene, fingerprint=snapshot)
 
 
+def _launch_args(scale: int) -> list[str]:
+    """Chromium flags for ``output.scale``. Playwright 1.66's screencast (the video) is
+    captured at CSS px under an emulated device scale factor, and padded grey up to a larger
+    video size; with the browser's own device scale factor forced to match, its frames hold
+    device pixels (spike: tests/test_record_browser.py, text.html)."""
+    return [f"--force-device-scale-factor={scale}"] if scale != 1 else []
+
+
 def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) -> Path:
-    width, height = sc.viewport
+    device = scene_device(sc, scene)
+    # CSS px: the page (a touch scene's screen less its bars); the video is ``scale`` times
+    # as large. The screen is the device's.
+    viewport = page_viewport(sc, scene)
+    settings = effective_settings(sc, scene)  # validated at load
+    timing = settings.timing
+    scale = settings.output.scale
     context = page = None
-    log = TimelineLog(sc.viewport)
+    log = TimelineLog(viewport, scale=scale, device=device)
     try:
         context = phase("browser", browser.new_context,
-                        viewport={"width": width, "height": height},
-                        device_scale_factor=1,
+                        **context_options(device, viewport, scale,
+                                          device_viewport(sc, scene)),
                         record_video_dir=str(tmp),
-                        record_video_size={"width": width, "height": height})
+                        **({"locale": sc.lang} if sc.lang else {}))
         phase("browser", context.set_default_timeout, STEP_TIMEOUT_MS)
         phase("browser", context.set_default_navigation_timeout,
               max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS))
@@ -459,7 +534,8 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
         log.begin()  # the page is open; its video starts at its first frame
         origin = _VideoOrigin(page)
         phase("browser", origin.wait)
-        ctx = Ctx(page, sc, scene, log, origin)
+        ctx = Ctx(page, sc, scene, log, origin, timing=timing,
+                  caption_position=settings.caption.position, device=device)
         _perform(sc, scene, ctx)
     except RecordError:
         _save_failure(page, fail_path(sc, scene))
@@ -474,6 +550,23 @@ def _record(sc: Scenario, scene: str, browser, tmp: Path, snapshot: str, phase) 
     except Exception as exc:
         raise RecordError(scene, 0, exc, "save") from exc
     return target
+
+
+@contextlib.contextmanager
+def _lang_env(lang: str | None):
+    """Set ``ANNAI_LANG`` to ``lang`` for the block, then restore it. No-op without a language."""
+    if lang is None:
+        yield
+        return
+    before = os.environ.get("ANNAI_LANG")
+    os.environ["ANNAI_LANG"] = lang
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("ANNAI_LANG", None)
+        else:
+            os.environ["ANNAI_LANG"] = before
 
 
 def record_scene(sc: Scenario, scene: str) -> Path | None:
@@ -495,9 +588,11 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
             raise RecordError(scene, 0, exc, label) from exc
 
     try:
-        with sync_playwright() as pw:
+        with _lang_env(sc.lang), sync_playwright() as pw:
+            args = _launch_args(effective_settings(sc, scene).output.scale)
             browser = phase("browser", pw.chromium.launch,
-                            headless=True, executable_path=executable(sc.site))
+                            headless=True, executable_path=executable(sc.site),
+                            **({"args": args} if args else {}))
             try:
                 target = _record(sc, scene, browser, tmp, snapshot, phase)
             finally:

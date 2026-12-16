@@ -19,12 +19,15 @@ def touch_stills(root, scenes):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-def make_scenario(tmp_path, scenes, **extra):
+def make_scenario(tmp_path, scenes, *, bases=False, **extra):
+    """A plain scenario (``base_url`` written in it), or with ``bases`` one extending
+    ``shared/base.yaml`` (just ``base_url`` until a test rewrites it)."""
     touch_stills(tmp_path, scenes)
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text("base_url: http://x\n")
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    (tmp_path / "shared" / "base.yaml").write_text("base_url: http://x\n")
+    head = {"extends": "shared/base.yaml"} if bases else {"base_url": "http://x"}
     path = tmp_path / "t.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({**head, "scenes": scenes, **extra}))
     return path
 
 
@@ -34,9 +37,9 @@ def test_load_fixture_scenario():
     assert sc.viewport == (1920, 1080)
     assert list(sc.scenes) == ["overview", "calendar", "email"]
     assert sc.site.base_url == "http://localhost:8000"
-    assert sc.site.auth_hook == (FIXTURES / "sites" / "auth.py").resolve()
-    assert sc.site.style.caption_font == "Inter"
-    assert sc.site.style.logo == (FIXTURES / "sites" / "logo.svg").resolve()
+    assert sc.site.auth_hook == (FIXTURES / "shared" / "auth.py").resolve()
+    assert effective_style(sc).caption_font == "Inter"
+    assert effective_style(sc).logo == (FIXTURES / "shared" / "logo.svg").resolve()
     assert sc.site.blur == [".api-key"]
     names = sc.ordered_scene_names()
     assert names == ["_intro", "overview", "calendar", "email", "_outro"]
@@ -116,9 +119,9 @@ def test_reserved_scene_names_rejected(tmp_path):
         load_scenario(path)
 
 
-def test_missing_site_file_is_error(tmp_path):
+def test_missing_base_file_is_error(tmp_path):
     path = tmp_path / "t.yaml"
-    path.write_text("site: nope\nscenes: {a: {still: x.png}}\n")
+    path.write_text("extends: nope.yaml\nscenes: {a: {still: x.png}}\n")
     with pytest.raises(ScenarioError, match="nope"):
         load_scenario(path)
 
@@ -170,9 +173,9 @@ def test_steps_must_be_a_list(tmp_path):
 
 
 @pytest.mark.parametrize("key", ["auth", "browser", "style"])
-def test_site_sections_must_be_mappings(tmp_path, key):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: http://x\n{key}: nope\n")
+def test_base_sections_must_be_mappings(tmp_path, key):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True)
+    (tmp_path / "shared" / "base.yaml").write_text(f"base_url: http://x\n{key}: nope\n")
     with pytest.raises(ScenarioError, match=key):
         load_scenario(path)
 
@@ -183,27 +186,28 @@ def test_unknown_scenario_key_rejected(tmp_path):
         load_scenario(path)
 
 
-@pytest.mark.parametrize("extra, key", [
-    ("blurr: ['.x']\n", "blurr"),
-    ("auth: {hook: a.py, token: x}\n", "auth.token"),
-    ("browser: {exe: /x}\n", "browser.exe"),
-    ("style: {colour: red}\n", "style.colour"),
+@pytest.mark.parametrize("extra, key, where", [
+    ("blurr: ['.x']\n", "blurr", r"base file .*base\.yaml"),
+    # nested keys are checked after the merge: the scenario "with bases"
+    ("auth: {hook: a.py, token: x}\n", "auth.token", r"t\.yaml \(with bases\)"),
+    ("browser: {exe: /x}\n", "browser.exe", r"t\.yaml \(with bases\)"),
+    ("style: {colour: red}\n", "style.colour", r"t\.yaml \(with bases\)"),
 ])
-def test_unknown_site_key_rejected(tmp_path, extra, key):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}})
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: http://x\n{extra}")
-    with pytest.raises(ScenarioError, match=rf"demo\.yaml.*unknown key '{key}'"):
+def test_unknown_base_key_rejected(tmp_path, extra, key, where):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True)
+    (tmp_path / "shared" / "base.yaml").write_text(f"base_url: http://x\n{extra}")
+    with pytest.raises(ScenarioError, match=rf"{where}: unknown key '{key}'"):
         load_scenario(path)
 
 
-def test_known_site_keys_accepted(tmp_path):
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, title="T", blur=[],
+def test_known_base_keys_accepted(tmp_path):
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=True, title="T", blur=[],
                          viewport="640x360", intro={"card": "I"}, outro={"card": "O"})
-    (tmp_path / "sites" / "l.svg").write_text("<svg/>")
-    (tmp_path / "sites" / "demo.yaml").write_text(
+    (tmp_path / "shared" / "l.svg").write_text("<svg/>")
+    (tmp_path / "shared" / "base.yaml").write_text(
         "base_url: http://x\nauth: {hook: a.py}\nbrowser: {executable: /c}\n"
         "style: {caption_font: Inter, accent: red, logo: l.svg}\nblur: []\n")
-    assert load_scenario(path).site.style.accent == "red"
+    assert effective_style(load_scenario(path)).accent == "red"
 
 
 @pytest.mark.parametrize("name", [".hidden", "a/b", "-x", "a b", ""])
@@ -300,26 +304,27 @@ def test_scroll_rejects_non_finite(tmp_path, value):
 from annai.models import Card, Style, effective_style  # noqa: E402
 
 
-def styled(tmp_path, site_style=None, **extra):
-    """Write a scenario with one still scene plus ``extra`` top-level keys and load it."""
-    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, **extra)
-    if site_style is not None:
-        (tmp_path / "sites" / "demo.yaml").write_text(
-            yaml.safe_dump({"base_url": "http://x", "style": site_style}))
+def styled(tmp_path, base_style=None, **extra):
+    """Write a scenario with one still scene plus ``extra`` top-level keys, extending
+    ``shared/base.yaml`` (with ``base_style`` as its style)."""
+    path = make_scenario(tmp_path, {"s": {"still": "a.png"}}, bases=base_style is not None,
+                         **extra)
+    if base_style is not None:
+        (tmp_path / "shared" / "base.yaml").write_text(
+            yaml.safe_dump({"base_url": "http://x", "style": base_style}))
     return path
 
 
-def test_effective_style_scenario_overrides_site_per_key(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+def test_effective_style_scenario_overrides_base_per_key(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "logo.svg").write_text("<svg/>")
     path = styled(tmp_path, {"accent": "#111111", "caption_font": "Inter", "logo": "logo.svg"},
                   style={"accent": "#222222"})
     sc = load_scenario(path)
-    assert sc.style == Style(accent="#222222")
     eff = effective_style(sc)
     assert eff.accent == "#222222"
     assert eff.caption_font == "Inter"
-    assert eff.logo == (tmp_path / "sites" / "logo.svg").resolve()
+    assert eff.logo == (tmp_path / "shared" / "logo.svg").resolve()
     assert eff.card_template is None
 
 
@@ -332,16 +337,16 @@ def test_scenario_style_paths_resolve_against_scenario_dir(tmp_path):
     assert sc.style.card_template == tmp_path / "brand" / "card.html"
 
 
-def test_site_style_accepts_card_template(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "c.html").write_text("{{title}}")
+def test_base_style_accepts_card_template(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "c.html").write_text("{{title}}")
     sc = load_scenario(styled(tmp_path, {"card_template": "c.html"}))
-    assert sc.site.style.card_template == tmp_path / "sites" / "c.html"
+    assert effective_style(sc).card_template == tmp_path / "shared" / "c.html"
 
 
-def test_scenario_style_logo_false_hides_site_logo(tmp_path):
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "logo.svg").write_text("<svg/>")
+def test_scenario_style_logo_false_hides_base_logo(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "logo.svg").write_text("<svg/>")
     sc = load_scenario(styled(tmp_path, {"logo": "logo.svg"}, style={"logo": False}))
     assert effective_style(sc).logo is False
 
@@ -417,10 +422,11 @@ def test_bad_scenario_style_rejected(tmp_path, style, match):
         load_scenario(styled(tmp_path, style=style))
 
 
-def test_bad_site_style_rejected(tmp_path):
-    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'accent': invalid colour"):
+def test_bad_base_style_rejected(tmp_path):
+    with pytest.raises(ScenarioError, match=r"^scenario .*t\.yaml \(with bases\): style: key 'accent': invalid colour"):
         load_scenario(styled(tmp_path, {"accent": "url(x)"}))
-    with pytest.raises(ScenarioError, match=r"demo\.yaml: style: key 'logo': file not found"):
+    with pytest.raises(ScenarioError,
+                       match=r"^scenario .*t\.yaml \(with bases\): style: key 'logo': file not found: .*shared/missing"):
         load_scenario(styled(tmp_path, {"logo": "missing.svg"}))
 
 
@@ -485,3 +491,195 @@ def test_steps_scene_hold_zero_still_allowed(tmp_path):
     scene = load_scenario(make_scenario(
         tmp_path, {"x": {"steps": [{"hold": 1}], "hold": 0}})).scenes["x"]
     assert scene.hold == 0
+
+
+# --- settings blocks (customization Task 2) -----------------------------------------------
+
+def test_timing_block_parsed_into_settings(tmp_path):
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}},
+                                     timing={"fade": "0.6s", "glide_speed": 1200}))
+    assert sc.settings == {"timing": {"fade": 0.6, "glide_speed": 1200.0}}
+    assert sc.scenes["a"].style == {}
+
+
+def test_base_timing_block_parsed(tmp_path):
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}}, bases=True)
+    (tmp_path / "shared" / "base.yaml").write_text(
+        yaml.safe_dump({"base_url": "http://x", "timing": {"settle": "1s"}}))
+    assert load_scenario(path).settings == {"timing": {"settle": 1.0}}
+
+
+@pytest.mark.parametrize("extra,match", [
+    ({"timing": {"glide_speed": 0}}, r"^timing: key 'glide_speed': must be greater than 0, got 0$"),
+    ({"timing": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'timing\.bogus'$"),
+    ({"output": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'output\.bogus'$"),
+    ({"audio": {"volume": 1}}, r"^scenario .*t\.yaml: unknown key 'audio\.volume'$"),
+    ({"timing": 5}, r"^scenario .*t\.yaml: 'timing' must be a mapping$"),
+    ({"style": {"cursor": {"colour": "red"}}}, r"^style: unknown key 'cursor\.colour'$"),
+    ({"style": {"cursor": "big"}}, r"^style: key 'cursor': must be a mapping$"),
+])
+def test_bad_settings_blocks_rejected(tmp_path, extra, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png"}}, **extra))
+
+
+@pytest.mark.parametrize("base,match", [
+    # a base's blocks are checked after the merge: the scenario "with bases"
+    ({"timing": {"fade": "5s"}}, r"^scenario .*t\.yaml \(with bases\): timing: key 'fade': must be a number from 0 to 2"),
+    ({"timing": {"bogus": 1}}, r"t\.yaml \(with bases\): unknown key 'timing\.bogus'$"),
+    ({"output": {"bogus": 4}}, r"t\.yaml \(with bases\): unknown key 'output\.bogus'$"),
+    ({"style": {"zoom": {"speed": 2}}}, r"^scenario .*t\.yaml \(with bases\): style: unknown key 'zoom\.speed'$"),
+])
+def test_bad_base_settings_blocks_rejected(tmp_path, base, match):
+    path = make_scenario(tmp_path, {"a": {"still": "x.png"}}, bases=True)
+    (tmp_path / "shared" / "base.yaml").write_text(yaml.safe_dump({"base_url": "http://x", **base}))
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(path)
+
+
+def test_null_blocks_are_unset(tmp_path):
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png", "style": None}},
+                                     timing=None, output=None, audio={}))
+    assert sc.settings == {} and sc.scenes["a"].style == {}
+
+
+@pytest.mark.parametrize("style,match", [
+    ({"frame": {}}, r"^scene 'a': style: key 'frame' is not allowed in a scene$"),
+    ({"accent": "red"}, r"^scene 'a': style: key 'accent' is not allowed in a scene$"),
+    ({"bogus": {}}, r"^scene 'a': style: unknown key 'bogus'$"),
+    ({"cursor": {"bogus": 2}}, r"^scene 'a': style: unknown key 'cursor\.bogus'$"),
+    ("dot", r"^scene 'a': 'style' must be a mapping$"),
+])
+def test_scene_style_restricted(tmp_path, style, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "x.png", "style": style}}))
+
+
+def test_scene_style_allowed_blocks_accepted(tmp_path):
+    sc = load_scenario(make_scenario(
+        tmp_path, {"a": {"steps": [{"go": "/"}], "style": {"cursor": {}, "zoom": None}}}))
+    assert sc.scenes["a"].style == {}
+
+
+# --- zoom: step key and verb -------------------------------------------------------------
+
+def _steps(tmp_path, steps, **extra):
+    return load_scenario(make_scenario(tmp_path, {"a": {"steps": steps}}, **extra)).scenes["a"].steps
+
+
+def test_zoom_is_a_modifier_on_any_verb_and_on_caption_and_hold_steps(tmp_path):
+    click, caption, hold, both = _steps(tmp_path, [
+        {"click": "a", "zoom": 2},
+        {"caption": "x", "zoom": 1.5},
+        {"hold": "1s", "zoom": "out"},
+        {"caption": "y", "hold": "1s", "zoom": 2},
+    ])
+    assert (click.verb, click.zoom) == ("click", 2.0)
+    assert (caption.verb, caption.arg, caption.zoom) == ("caption", "x", 1.5)
+    assert (hold.verb, hold.arg, hold.zoom) == ("hold", 1.0, "out")
+    assert (both.verb, both.arg, both.hold, both.zoom) == ("caption", "y", 1.0, 2.0)
+
+
+def test_bare_zoom_is_the_verb(tmp_path):
+    two, out = _steps(tmp_path, [{"zoom": 2}, {"zoom": "out"}])
+    assert (two.verb, two.arg, two.zoom) == ("zoom", 2.0, None)
+    assert (out.verb, out.arg) == ("zoom", "out")
+
+
+def test_zoom_one_means_out(tmp_path):
+    verb, mod = _steps(tmp_path, [{"zoom": 1}, {"click": "a", "zoom": 1.0}])
+    assert verb.arg == "out" and mod.zoom == "out"
+
+
+def test_no_zoom_key_leaves_zoom_unset(tmp_path):
+    (click,) = _steps(tmp_path, [{"click": "a"}])
+    assert click.zoom is None
+
+
+@pytest.mark.parametrize("value", ["big", True, False, 0.5, 5, -2, None, [2], "2"])
+@pytest.mark.parametrize("modifier", [False, True])
+def test_bad_zoom_values_rejected(tmp_path, value, modifier):
+    step = {"click": "a", "zoom": value} if modifier else {"zoom": value}
+    with pytest.raises(ScenarioError) as info:
+        _steps(tmp_path, [{"go": "/"}, step])
+    assert str(info.value) == (f"scene 'a', step 2: key 'zoom': must be a number from 1 to 4 "
+                               f"or 'out', got {value!r}")
+
+
+def test_zoom_above_the_scenes_max_scale_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"click": "a", "zoom": 3}],
+                                            "style": {"zoom": {"max_scale": 2.5}}}})
+    with pytest.raises(ScenarioError) as info:
+        load_scenario(path)
+    assert str(info.value) == "scene 'add', step 2: key 'zoom': must be a number from 1 to 2.5 or 'out', got 3"
+
+
+def test_zoom_verb_above_the_default_max_scale_rejected(tmp_path):
+    path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"zoom": 2.6}]}})
+    with pytest.raises(ScenarioError, match=r"^scene 'add', step 2: key 'zoom': must be a number from 1 "
+                                            r"to 2\.5 or 'out', got 2\.6$"):
+        load_scenario(path)
+
+
+def test_zoom_up_to_a_raised_max_scale_accepted(tmp_path):
+    steps = _steps(tmp_path, [{"zoom": 4}, {"click": "a", "zoom": 3.5}],
+                   style={"zoom": {"max_scale": 4}})
+    assert [steps[0].arg, steps[1].zoom] == [4.0, 3.5]
+
+
+# --- voice ------------------------------------------------------------------------------------
+
+def test_scene_and_card_voice_file_resolves_against_the_scenario(tmp_path):
+    (tmp_path / "vo").mkdir()
+    (tmp_path / "vo" / "a.wav").write_bytes(b"x")
+    (tmp_path / "vo" / "intro.wav").write_bytes(b"x")
+    sc = load_scenario(make_scenario(
+        tmp_path, {"a": {"steps": [{"go": "/"}], "voice": "vo/a.wav"},
+                   "b": {"still": "b.png", "voice": False}, "c": {"steps": [{"go": "/"}]}},
+        intro={"card": "Hi", "voice": "vo/intro.wav"}))
+    assert sc.scenes["a"].voice == (tmp_path / "vo" / "a.wav").resolve()
+    assert sc.scenes["b"].voice is False
+    assert sc.scenes["c"].voice is None
+    assert sc.intro.voice == (tmp_path / "vo" / "intro.wav").resolve()
+
+
+def test_a_file_named_captions_is_written_dot_slash(tmp_path):
+    (tmp_path / "captions").write_bytes(b"x")
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"steps": [{"go": "/"}], "voice": "./captions"}}))
+    assert sc.scenes["a"].voice == (tmp_path / "captions").resolve()
+
+
+@pytest.mark.parametrize("value,match", [
+    ("nope.wav", "scene 'a': key 'voice': file not found"),
+    (True, "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    (3, "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    ("", "scene 'a': key 'voice': must be a file path, 'captions' or false"),
+    ("captions", "scene 'a': key 'voice': 'captions' needs audio.tts"),
+])
+def test_scene_voice_errors(tmp_path, value, match):
+    with pytest.raises(ScenarioError, match=match):
+        load_scenario(make_scenario(tmp_path, {"a": {"steps": [{"go": "/"}], "voice": value}}))
+
+
+def test_card_voice_errors(tmp_path):
+    with pytest.raises(ScenarioError, match="intro: key 'voice': file not found"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    intro={"card": "Hi", "voice": "nope.wav"}))
+    # a card has no captions to speak, with or without a tts command
+    for audio in ({}, {"audio": {"tts": ["piper", "{out}"]}}):
+        with pytest.raises(ScenarioError,
+                           match="outro: key 'voice': cards have no captions to speak"):
+            load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                        outro={"card": "Bye", "voice": "captions"}, **audio))
+
+
+def test_audio_voice_default_and_captions_without_tts(tmp_path):
+    from annai.settings import effective_settings
+    sc = load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}}, audio={"voice": False}))
+    assert effective_settings(sc).audio.voice is False
+    with pytest.raises(ScenarioError, match="audio: key 'voice': 'captions' needs audio.tts"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    audio={"voice": "captions"}))
+    with pytest.raises(ScenarioError, match="audio: key 'voice': must be 'captions' or false"):
+        load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
+                                    audio={"voice": "vo.wav"}))

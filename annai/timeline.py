@@ -5,10 +5,13 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
 TIMELINE_VERSION = 1
+FPS = 25  # frames per second of every clip and of the output
+TICK = 0.04  # one frame; pointer samples are this far apart during a glide
 # Seconds added to ``begin()``'s t0, for a constant bias between logged times and
 # the video. The recorder measures where each clip's video starts (its first
 # frame; see recorder._VideoOrigin) and shifts the timeline to it. Measured with
@@ -16,6 +19,8 @@ TIMELINE_VERSION = 1
 # a logged click shows in the video 0.000 to +0.025 s after the logged time, mean
 # +0.014 s -- under half a frame and within the frame quantisation, so no offset.
 VIDEO_OFFSET = 0.0
+# The tail every scene recorded before timelines logged it: settle 0.5 s + END_TAIL 0.4 s.
+OLD_TAIL = 0.9
 
 Box = tuple[float, float, float, float]
 
@@ -35,6 +40,22 @@ class Timeline(BaseModel):
     cursor: list[tuple[float, float, float]]
     clicks: list[tuple[float, float, float]]
     highlights: list[Highlight]
+    # Seconds the recorder waited after the last step (settle + END_TAIL); None in old files.
+    tail: float | None = None
+    # The device scale factor the clip was recorded at: its frames are viewport * scale px.
+    # Every logged coordinate stays in CSS px; the build multiplies them (compose.scaled).
+    scale: int = 1
+    # [t, x, y, w, h]: the element each pointer action glides to, logged as the glide starts
+    # (zoom targets). Empty in files written before it was logged.
+    focus: list[tuple[float, float, float, float, float]] = []
+    # The device the clip was filmed on (annai/devices.py). Left out of the file for desktop,
+    # so desktop timeline files stay as they were.
+    device: Literal["desktop", "phone", "tablet"] = "desktop"
+
+
+def timeline_tail(tl: Timeline) -> float:
+    """The recorded end tail; 0.9 s for timelines written before it was logged."""
+    return OLD_TAIL if tl.tail is None else tl.tail
 
 
 def save_timeline(tl: Timeline, path: Path) -> None:
@@ -42,7 +63,8 @@ def save_timeline(tl: Timeline, path: Path) -> None:
     tmp = path.with_name(f".{path.name}.part")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        tmp.write_text(tl.model_dump_json())
+        tmp.write_text(tl.model_dump_json(exclude={"device"}) if tl.device == "desktop"
+                       else tl.model_dump_json())
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -73,6 +95,7 @@ def shift_timeline(tl: Timeline, dt: float) -> Timeline:
             Highlight(boxes=[(r(t), *box) for t, *box in h.boxes], until=r(h.until))
             for h in tl.highlights
         ],
+        "focus": [(r(t), *box) for t, *box in tl.focus],
     })
 
 
@@ -82,17 +105,22 @@ def _finite(*values: float) -> None:
 
 
 class TimelineLog:
-    def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic):
+    def __init__(self, viewport: tuple[int, int], clock: Callable[[], float] = time.monotonic,
+                 scale: int = 1, device: str = "desktop"):
         self._viewport = viewport
+        self._scale = scale
+        self._device = device
         self._clock = clock
         self._t0 = 0.0
         self._start: float | None = None
         self._end: float | None = None
+        self._tail: float | None = None
         self._steps: list[tuple[int, float]] = []
         self._captions: list[tuple[float, str]] = []
         self._cursor: list[tuple[float, float, float]] = []
         self._clicks: list[tuple[float, float, float]] = []
         self._rings: list[dict] = []  # {"boxes": [...], "until": float | None}
+        self._focus: list[tuple[float, float, float, float, float]] = []
         self.in_setup = False
         self._frozen = False
 
@@ -112,9 +140,13 @@ class TimelineLog:
         if self._start is None:
             self._start = self.now()
 
-    def mark_end(self) -> None:
+    def mark_end(self, tail: float | None = None) -> None:
+        """Freeze the log; ``tail`` is how long the recorder waited before ending."""
         if self._frozen:
             return
+        if tail is not None:
+            _finite(tail)  # before freezing: a bad tail must not leave the log half-ended
+            self._tail = round(tail, 3)
         self._frozen = True
         t = self.now()
         self._end = t
@@ -141,6 +173,13 @@ class TimelineLog:
         if self._frozen:
             return
         self._clicks.append((self.now(), x, y))
+
+    def focus(self, box: Box) -> None:
+        """The element a pointer action is about to glide to (x, y, w, h in CSS px)."""
+        _finite(*box)
+        if self.in_setup or self._frozen:
+            return
+        self._focus.append((self.now(), *box))
 
     @property
     def highlight_open(self) -> bool:
@@ -188,4 +227,8 @@ class TimelineLog:
                 )
                 for ring in self._rings
             ],
+            tail=self._tail,
+            scale=self._scale,
+            focus=[tuple(r(v) for v in f) for f in self._focus],
+            device=self._device,
         )

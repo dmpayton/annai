@@ -7,7 +7,7 @@ dependencies = [
     "typer",
     "pydantic>=2",
     "pyyaml",
-    "playwright>=1.61",  # page.screencast frames with timestamps (recorder._VideoOrigin)
+    "playwright>=1.66",  # page.screencast timestamps (_VideoOrigin); the output.scale spike ran on 1.66
     "moviepy>=2.2,<2.3",
     "numpy>=2.5.5",
     "pillow>=11.3.0",
@@ -31,5 +31,12 @@ packages = ["annai"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["browser: needs Chromium and ffmpeg (run with -m browser)"]
-addopts = "-m 'not browser'"
+markers = [
+    "browser: needs Chromium and ffmpeg (run with -m browser)",
+    "perf: timing gates for the build (run with -m perf)",
+]
+addopts = "-m 'not browser and not perf'"
+# MoviePy's audio reader leaves its ffmpeg pipe for the GC to close; only that module's.
+filterwarnings = [
+    "ignore::ResourceWarning:moviepy.audio.io.readers",
+]

@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; }
+  body {
+    position: relative; overflow: hidden;
+    width: {{width}}; height: {{height}};
+    background: {{background}};
+  }
+  #window {
+    position: absolute; box-sizing: border-box; overflow: hidden;
+    left: {{window_x}}; top: {{window_y}}; width: {{window_w}}; height: {{window_h}};
+    border-radius: {{radius}}; box-shadow: {{shadow}};
+    background: {{theme_bg}};
+    display: flex; flex-direction: column;
+  }
+  /* Three columns: dots and title | the URL field, centred on the window | empty. */
+  #bar {
+    flex: none; box-sizing: border-box; overflow: hidden;
+    height: {{bar}}; padding: 0 16px;
+    display: grid; grid-template-columns: 1fr minmax(0, 46%) 1fr; align-items: center; gap: 14px;
+    background: {{theme_bg}}; color: {{theme_fg}};
+    font: 500 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell,
+          "Helvetica Neue", Arial, sans-serif;
+    box-shadow: inset 0 -1px 0 rgba(127, 127, 127, .25);
+  }
+  #left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .dot { flex: none; width: 12px; height: 12px; border-radius: 50%; }
+  #title {
+    min-width: 0; margin-left: 10px;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .85;
+  }
+  #url {
+    grid-column: 2; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 14px;
+    border-radius: 13px; background: rgba(127, 127, 127, .2);
+    line-height: 26px; font-size: 13px; text-align: center;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  #content { flex: 1; background: #000; }
+</style>
+</head>
+<body>
+  <div id="window">
+    <div id="bar">
+      <div id="left">
+        <span class="dot" style="background: #ff5f57"></span>
+        <span class="dot" style="background: #febc2e"></span>
+        <span class="dot" style="background: #28c840"></span>
+        <span id="title">{{title}}</span>
+      </div>
+      {{url}}
+    </div>
+    <div id="content"></div>
+  </div>
+</body>
+</html>

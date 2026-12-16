@@ -1,0 +1,65 @@
+From: Taskboard <reminders@taskboard.example>
+To: Sam Rivera <sam@example.com>
+Subject: 3 tasks are overdue
+Date: Mon, 14 Dec 2026 08:02:00 -0800
+MIME-Version: 1.0
+Content-Type: multipart/related;
+ boundary="===============1388108884508127164=="
+
+--===============1388108884508127164==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<!doctype html><html><body style=3D"margin:0;background:#ffffff;font-family=
+:Helvetica,Arial,sans-serif;color:#1d2433">
+<div style=3D"padding:24px 28px;text-align:center"><img src=3D"cid:logo" wi=
+dth=3D"64" height=3D"64" alt=3D"Taskboard"></div>
+<div style=3D"background:#0f9d76;color:#ffffff;padding:20px 28px;font-weigh=
+t:800;font-size:24px">Good morning, Sam</div>
+<div style=3D"padding:22px 28px">
+<p style=3D"font-size:20px;margin:0 0 14px">3 tasks slipped past their due =
+date:</p>
+<p style=3D"font-size:19px;line-height:1.7;margin:0 0 20px">Renew the domai=
+n name <b style=3D"white-space:nowrap;color:#d64545">Dec 2</b><br>Reply to =
+the venue about catering <b style=3D"white-space:nowrap;color:#d64545">Dec =
+5</b><br>Submit the expense report <b style=3D"white-space:nowrap;color:#d6=
+4545">Dec 9</b></p>
+<span style=3D"display:inline-block;background:#0f9d76;color:#ffffff;paddin=
+g:12px 24px;border-radius:9px;font-weight:700;font-size:19px">Open my tasks=
+</span>
+</div>
+<div style=3D"margin:0 28px;padding:20px 0 4px;border-top:1px solid #e3e6ee=
+">
+<p style=3D"font-size:20px;font-weight:700;margin:0 0 10px">Coming up this =
+week</p>
+<p style=3D"font-size:19px;line-height:1.7;margin:0 0 18px">Draft the quart=
+erly newsletter <b style=3D"white-space:nowrap;color:#5b6478">Dec 18</b><br=
+>Book the community room <b style=3D"white-space:nowrap;color:#5b6478">Dec =
+20</b><br>Order new name badges <b style=3D"white-space:nowrap;color:#5b647=
+8">Dec 22</b></p>
+</div>
+<div style=3D"background:#f4f6f9;padding:18px 28px;font-size:14px;line-heig=
+ht:1.6;color:#6b7385">You get this email because daily reminders are on.<br=
+><span style=3D"color:#0f9d76;font-weight:700">Notification settings</span>=
+ &middot; <span style=3D"color:#0f9d76;font-weight:700">Unsubscribe</span><=
+br>Taskboard &middot; Sent to sam@example.com</div>
+</body></html>
+
+--===============1388108884508127164==
+Content-Type: image/svg+xml
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="logo.svg"
+Content-ID: <logo>
+MIME-Version: 1.0
+
+PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdo
+dD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+CiAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9
+IjEwOCIgaGVpZ2h0PSIxMDgiIHJ4PSIyOCIgZmlsbD0iI2ZmZmZmZiIvPgogIDxyZWN0IHg9IjI2
+IiB5PSIzMCIgd2lkdGg9IjMwIiBoZWlnaHQ9IjYwIiByeD0iOCIgZmlsbD0iIzBmOWQ3NiIgb3Bh
+Y2l0eT0iLjI1Ii8+CiAgPHJlY3QgeD0iNjQiIHk9IjMwIiB3aWR0aD0iMzAiIGhlaWdodD0iNjAi
+IHJ4PSI4IiBmaWxsPSIjMGY5ZDc2IiBvcGFjaXR5PSIuMjUiLz4KICA8cGF0aCBkPSJNMzggNjIg
+bDE0IDE0IGwzMiAtMzQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzBmOWQ3NiIgc3Ryb2tlLXdpZHRo
+PSIxMSIKICAgICAgICBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91
+bmQiLz4KPC9zdmc+Cg==
+
+--===============1388108884508127164==--

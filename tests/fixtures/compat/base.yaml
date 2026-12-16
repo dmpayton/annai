@@ -1,0 +1,6 @@
+base_url: http://localhost:8000
+blur: [".api-key"]
+style:
+  caption_font: Inter
+  accent: "#3b5bdb"
+  logo: logo.svg

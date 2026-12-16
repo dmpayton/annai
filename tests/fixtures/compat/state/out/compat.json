@@ -1,0 +1,31 @@
+{
+  "built_at": "2026-12-13T23:26:33.974739+00:00",
+  "max_size": null,
+  "scenes": {
+    "_intro": {
+      "record": null,
+      "take": null,
+      "compose": "7e8e8d61ef6dbb624a729adad1d6b1c0a2bcf33f6189682ae1450d07cdcd5ea2"
+    },
+    "inbox": {
+      "record": "47c27ef59db3fd1547c71d55c3d292f857303e684c7fa7167d51b6d4411446be",
+      "take": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "compose": "747f916d9028c27043a6a51244e71f882828d5139977a3b906aca50f30981fea"
+    },
+    "compose": {
+      "record": "780e749808bda7726c2b744e13e21d4ec4f7faadbbada3f0d3f5e1e22aff0112",
+      "take": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "compose": "6f22e82376b096d9c3833de8e835d0a90e013173d4fc7a823caad4393d75d34f"
+    },
+    "email": {
+      "record": null,
+      "take": null,
+      "compose": "836917b7c2e962c2770ff345c7245d5b90c443d9e89b920196567a0e2bf44f09"
+    },
+    "_outro": {
+      "record": null,
+      "take": null,
+      "compose": "bc3acbf3bc6df6bed5fead62962142cbaca29f5fb0aad556c04908775d11e3d8"
+    }
+  }
+}

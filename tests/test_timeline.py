@@ -1,7 +1,11 @@
 import json
 from itertools import chain, repeat
 
-from annai.timeline import Timeline, TimelineLog, load_timeline, save_timeline
+import pytest
+
+from annai.timeline import (
+    TIMELINE_VERSION, Timeline, TimelineLog, load_timeline, save_timeline, shift_timeline, timeline_tail,
+)
 
 
 def make(*times):
@@ -194,3 +198,147 @@ def test_shift_timeline_keeps_start_in_the_clip():
     out = shift_timeline(tl, 0.4)
     assert out.start == 0.0 and out.end == 1.6
     assert out.cursor == [(-0.35, 1, 2)]  # before the clip: the build holds it at the cut
+
+
+# --- the recorded tail --------------------------------------------------------
+
+def test_mark_end_stores_the_tail():
+    log = make(0.0, 1.0, 2.0)
+    log.begin()
+    log.mark_end(tail=1.2)
+    tl = log.result()
+    assert tl.tail == 1.2 and timeline_tail(tl) == 1.2
+    assert shift_timeline(tl, 0.5).tail == 1.2  # a duration, not a time
+    assert TIMELINE_VERSION == 1
+
+
+def test_mark_end_without_tail_and_old_files(tmp_path):
+    log = make(0.0, 1.0)
+    log.begin()
+    log.mark_end()
+    assert log.result().tail is None
+    old = {"version": 1, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old))
+    tl = load_timeline(path)
+    assert tl is not None and tl.tail is None
+    assert timeline_tail(tl) == 0.9  # the only tail annai recorded before
+
+
+def test_mark_end_with_non_finite_tail_leaves_the_log_unfrozen():
+    log = make(0.0, 1.0)
+    log.begin()
+    with pytest.raises(ValueError):
+        log.mark_end(tail=float("nan"))
+    log.mark_end(tail=0.4)  # still open: this one takes effect
+    assert log.result().tail == 0.4
+
+
+# --- scale (output.scale) ----------------------------------------------------
+
+def test_timeline_without_scale_loads_as_one(tmp_path):
+    raw = {"version": TIMELINE_VERSION, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(raw))
+    assert load_timeline(path).scale == 1
+
+
+def test_timeline_log_writes_its_scale(tmp_path):
+    log = TimelineLog((640, 360), clock=lambda: 0.0, scale=2)
+    log.begin()
+    log.pointer(10.0, 20.0)
+    tl = log.result()
+    assert tl.scale == 2 and tl.viewport == (640, 360)
+    assert tl.cursor == [(0.0, 10.0, 20.0)]  # logged in CSS px
+    save_timeline(tl, tmp_path / "t.json")
+    assert load_timeline(tmp_path / "t.json").scale == 2
+    assert TimelineLog((640, 360), clock=lambda: 0.0).result().scale == 1
+
+
+# --- focus boxes (zoom targets) ------------------------------------------------
+
+def test_focus_logged_rounded_and_ignored_in_setup_and_when_frozen():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0)
+    log.begin()
+    log.focus((10.12345, 20.0, 200.0, 40.0))
+    log.in_setup = True
+    log.focus((1.0, 1.0, 1.0, 1.0))
+    log.in_setup = False
+    log.mark_end()
+    log.focus((2.0, 2.0, 2.0, 2.0))
+    assert log.result().focus == [(1.0, 10.123, 20.0, 200.0, 40.0)]
+    with pytest.raises(ValueError):
+        make(0.0).focus((float("nan"), 0.0, 1.0, 1.0))
+
+
+def test_focus_roundtrips_and_old_files_load_empty(tmp_path):
+    tl = Timeline(viewport=(1280, 720), start=0.5, end=3.0, steps=[(1, 0.5)], captions=[],
+                  cursor=[], clicks=[], highlights=[], focus=[(0.7, 1.0, 2.0, 3.0, 4.0)])
+    save_timeline(tl, tmp_path / "t.json")
+    assert load_timeline(tmp_path / "t.json") == tl
+    old = {"version": 1, "viewport": [64, 48], "start": 0.0, "end": 1.0, "steps": [],
+           "captions": [], "cursor": [], "clicks": [], "highlights": []}
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    assert load_timeline(tmp_path / "old.json").focus == []
+    assert TIMELINE_VERSION == 1
+
+
+def test_focus_shifts_and_scales():
+    from annai.compose import scaled
+    tl = Timeline(viewport=(640, 360), start=1.0, end=5.0, steps=[], captions=[], cursor=[],
+                  clicks=[], highlights=[], focus=[(2.0, 10.0, 20.0, 200.0, 40.0)])
+    assert shift_timeline(tl, 0.5).focus == [(1.5, 10.0, 20.0, 200.0, 40.0)]
+    doubled = scaled(tl.model_copy(update={"scale": 2}))
+    assert doubled.focus == [(2.0, 20.0, 40.0, 400.0, 80.0)]
+    assert scaled(tl).focus == tl.focus
+
+
+# --- devices: the device a clip was filmed on ---------------------------------------------
+
+def make_tl(**over):
+    return Timeline(**{"viewport": (390, 844), "start": 0.0, "end": 1.0, "steps": [],
+                       "captions": [], "cursor": [], "clicks": [], "highlights": [], **over})
+
+
+def test_device_saved_only_when_not_desktop(tmp_path):
+    desk, phone = make_tl(), make_tl().model_copy(update={"device": "phone"})
+    save_timeline(desk, tmp_path / "d.json")
+    save_timeline(phone, tmp_path / "p.json")
+    assert "device" not in json.loads((tmp_path / "d.json").read_text())
+    assert json.loads((tmp_path / "p.json").read_text())["device"] == "phone"
+    assert load_timeline(tmp_path / "p.json").device == "phone"
+    assert load_timeline(tmp_path / "d.json").device == "desktop"
+
+
+def test_desktop_timeline_file_is_byte_identical_to_the_old_dump(tmp_path):
+    tl = make_tl(cursor=[(0.1, 2.0, 3.0)], tail=0.9, scale=2)
+    save_timeline(tl, tmp_path / "d.json")
+    old = tl.model_dump_json(exclude={"device"})
+    assert (tmp_path / "d.json").read_text() == old and '"device"' not in old
+
+
+def test_timeline_log_device():
+    assert TimelineLog((1280, 720)).result().device == "desktop"
+    log = TimelineLog((390, 844), scale=2, device="tablet")
+    tl = log.result()
+    assert (tl.device, tl.viewport, tl.scale) == ("tablet", (390, 844), 2)
+
+
+def test_shift_keeps_the_device():
+    tl = make_tl(device="phone", start=1.0)
+    assert shift_timeline(tl, 0.5).device == "phone"
+
+
+def test_timeline_device_is_desktop_phone_or_tablet(tmp_path):
+    """A hand-edited device is refused: the timeline is unreadable (re-record), never a
+    desktop clip drawn as touch."""
+    from pydantic import ValidationError
+    for device in ("desktop", "phone", "tablet"):
+        assert make_tl().model_copy(update={"device": device}).device == device
+    with pytest.raises(ValidationError):
+        type(make_tl())(**{**make_tl().model_dump(), "device": "watch"})
+    data = json.loads(make_tl().model_dump_json())
+    (tmp_path / "w.json").write_text(json.dumps({**data, "device": "watch"}))
+    assert load_timeline(tmp_path / "w.json") is None

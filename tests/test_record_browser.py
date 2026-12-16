@@ -86,11 +86,11 @@ def short_timeout(monkeypatch):
     monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 3000)
 
 
-def make(tmp_path, base_url, scenes, site_extra="", **extra):
-    (tmp_path / "sites").mkdir(exist_ok=True)
-    (tmp_path / "sites" / "demo.yaml").write_text(f"base_url: {base_url}\n{site_extra}")
+def make(tmp_path, base_url, scenes, base_extra="", **extra):
+    (tmp_path / "base.yaml").write_text(f"base_url: {base_url}\n{base_extra}")
     path = tmp_path / "s.yaml"
-    path.write_text(yaml.safe_dump({"site": "demo", "viewport": "640x360", "scenes": scenes, **extra}))
+    path.write_text(yaml.safe_dump({"extends": "base.yaml", "viewport": "640x360", "scenes": scenes,
+                                    **extra}))
     return load_scenario(path)
 
 
@@ -241,7 +241,7 @@ def test_blur_on_second_origin_inside_modal_dialog(tmp_path, base_url, other_ori
         {"click": "#xo"},
         {"wait_for": ".secret"},
         {"run": "check.py"},
-    ]}}, site_extra="blur: ['.secret']\n")
+    ]}}, base_extra="blur: ['.secret']\n")
     record_scene(sc, "x")
 
 
@@ -260,8 +260,7 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
         "def setup(ctx):\n"
         "    assert ctx.page.url == 'about:blank'  # runs before navigation\n"
         "    Path(__file__).with_name('setup-ran').write_text('1')\n")
-    (tmp_path / "sites").mkdir()
-    (tmp_path / "sites" / "auth.py").write_text(
+    (tmp_path / "auth.py").write_text(  # next to base.yaml, which names it
         "def cookies(ctx):\n"
         "    return [{'name': 'sid', 'value': 'v', 'url': ctx.base_url}]\n")
     (tmp_path / "run.py").write_text(
@@ -289,7 +288,7 @@ def test_all_verbs_still_and_cards(tmp_path, base_url):
             {"caption": ""},
         ]},
         "email": {"still": "still.html", "caption": "An email", "hold": "0.5s"},
-    }, site_extra="auth:\n  hook: auth.py\n", intro={"card": "Hello", "subtitle": "Sub"})
+    }, base_extra="auth:\n  hook: ./auth.py\n", intro={"card": "Hello", "subtitle": "Sub"})
     assert record_scene(sc, "tour").stat().st_size > 0
     assert record_scene(sc, "_intro") is None and record_scene(sc, "email") is None
     assert not clip_path(sc, "_intro").exists() and not clip_path(sc, "email").exists()
@@ -373,3 +372,271 @@ def test_scene_hold_pauses_after_last_step(tmp_path, base_url):
         record_scene(sc, name)
     plain, held = (tl.end - tl.start for tl in (load_timeline(timeline_path(sc, n)) for n in ("plain", "held")))
     assert held - plain >= 0.8, (plain, held)
+
+
+def test_timing_click_pause_and_recorded_tail(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"home": {"start": "/index.html", "steps": [{"click": ".button"}]}},
+              timing={"click_pause": "1s"})
+    record_scene(sc, "home")
+    tl = load_timeline(timeline_path(sc, "home"))
+    (click_t, x, y), = tl.clicks
+    glide_end = max(t for t, *_ in tl.cursor if t <= click_t)
+    assert click_t - glide_end >= 1.0, (glide_end, click_t)
+    assert tl.tail == 0.9
+    assert tl.end - click_t >= 0.9
+
+
+def _ring_y(tmp_path, base_url, position):
+    tmp_path.mkdir()
+    sc = make(tmp_path, base_url, {"x": {"start": "/top.html", "steps": [
+        {"scroll": 300},
+        {"highlight": "#target"},
+        {"hold": "0.3s"},
+    ]}}, style={"caption": {"position": position}})
+    record_scene(sc, "x")
+    return load_timeline(timeline_path(sc, "x")).highlights[0].boxes[0][2]
+
+
+def test_top_caption_highlight_scrolls_target_below_the_caption_bar(tmp_path, base_url):
+    # After `scroll: 300` the target sits 60 px below the top: clear for a bottom caption,
+    # under the bar for a top one, which centres it.
+    assert _ring_y(tmp_path / "bottom", base_url, "bottom") == pytest.approx(60, abs=2)
+    assert _ring_y(tmp_path / "top", base_url, "top") >= recorder.CAPTION_CLEARANCE
+
+
+# --- output.scale: the device-pixel spike (spec 5.1, D17) ---------------------------------
+# text.html (12 px text filling the viewport) is filmed at scale 1 and 2 with one 1 s glide to
+# the button; a frame after the glide is compared. Measured on Playwright 1.66 / Chromium 1228.
+
+def _laplacian(gray: np.ndarray) -> float:
+    """Mean absolute 4-neighbour Laplacian (no per-pixel Python)."""
+    g = gray.astype(np.int32)
+    lap = g[1:-1, :-2] + g[1:-1, 2:] + g[:-2, 1:-1] + g[2:, 1:-1] - 4 * g[1:-1, 1:-1]
+    return float(np.abs(lap).mean())
+
+
+def _gray(rgb: np.ndarray) -> np.ndarray:
+    return np.asarray(Image.fromarray(rgb).convert("L"))
+
+
+@pytest.fixture(scope="module")
+def spike(tmp_path_factory, base_url):
+    """Per scale: (still frame after the glide, distinct frames during the glide, timeline,
+    screenshot size)."""
+    from moviepy import VideoFileClip
+    out = {}
+    for scale in (1, 2):
+        root = tmp_path_factory.mktemp(f"spike{scale}")
+        sc = make(root, base_url, {"t": {"start": "/text.html", "steps": [
+            {"hover": "#go"}, {"hold": "0.6s"}, {"screenshot": "shot"}]}},
+            output={"scale": scale}, timing={"glide_min": "1s", "glide_max": "1s"})
+        record_scene(sc, "t")
+        tl = load_timeline(timeline_path(sc, "t"))
+        glide = [t for t, _, _ in tl.cursor]
+        clip = VideoFileClip(str(clip_path(sc, "t")), audio=False)
+        try:
+            assert tuple(clip.size) == (640 * scale, 360 * scale)
+            still = clip.get_frame(glide[-1] + 0.4)
+            frames = [f for t, f in clip.iter_frames(with_times=True) if glide[1] <= t <= glide[-1]]
+        finally:
+            clip.close()
+        distinct = sum(1 for a, b in zip(frames, frames[1:])
+                       if np.abs(a.astype(np.int16) - b).max() > 40)
+        with Image.open(clip_dir(sc) / "t-shot.png") as shot:
+            out[scale] = (still, distinct, tl, shot.size)
+    return out
+
+
+def test_scale_two_timeline_and_screenshot(spike):
+    _, _, tl, shot = spike[2]
+    assert tl.scale == 2 and tl.viewport == (640, 360)
+    assert max(x for _, x, _ in tl.cursor) <= 640  # logged in CSS px
+    assert shot == (1280, 720)
+    assert spike[1][2].scale == 1 and spike[1][3] == (640, 360)
+
+
+def test_scale_two_geometry(spike):
+    """reduce(2) of the 2x frame is the 1x frame (layout, position), and the 2x frame is not
+    a 1x capture padded grey up to the video size."""
+    one, two = spike[1][0], spike[2][0]
+    reduced = np.asarray(Image.fromarray(two).reduce(2)).astype(np.int16)
+    mae = float(np.abs(reduced - one).mean())
+    # Low-pass (8x8 blocks): what the layout is, without glyph rasterisation (hinted 1x text
+    # vs 2x text averaged down differ in every stem: ~15 per channel over dense 12 px text).
+    blocks = lambda a: a.reshape(45, 8, 80, 8, 3).mean(axis=(1, 3))  # noqa: E731
+    low = float(np.abs(blocks(reduced.astype(float)) - blocks(one.astype(float))).mean())
+    quadrant = two[360:, 640:]
+    print(f"spike geometry: full-frame MAE {mae:.2f}, 8x8 low-pass MAE {low:.2f}, "
+          f"bottom-right std {quadrant.std():.1f}")
+    assert quadrant.std() > 5  # not uniform padding grey
+    assert low <= 6
+    assert mae <= 24  # a padded 1x capture scores ~98
+
+
+def test_scale_two_gain(spike):
+    """Over the text, the 2x frame has >= 1.3x the Laplacian energy of the 1x frame upscaled
+    2x bilinear (what the output would show otherwise)."""
+    one, two = spike[1][0], spike[2][0]
+    up = np.asarray(Image.fromarray(one).resize((1280, 720), Image.BILINEAR))
+    rows, cols = slice(80, 600), slice(16, 1120)
+    gain = _laplacian(_gray(two)[rows, cols]) / _laplacian(_gray(up)[rows, cols])
+    print(f"spike gain: {gain:.2f}")
+    assert gain >= 1.3
+
+
+def test_scale_two_smoothness(spike):
+    """Distinct frames during the 1 s glide: 2x should keep >= 90 % of 1x. Fewer is a finding
+    to document (Playwright repeats frames: timing holds, motion stutters), not a failure."""
+    one, two = spike[1][1], spike[2][1]
+    print(f"spike smoothness: distinct frames during the glide 1x {one}, 2x {two} "
+          f"({two / max(one, 1):.0%})")
+    assert one >= 10 and two >= 10
+
+
+def test_click_logs_a_focus_box_matching_the_element(tmp_path, base_url):
+    page = tmp_path / "button.html"
+    page.write_text("<!doctype html><body style='margin:0'>"
+                    "<button id='b' style='position:absolute;left:100px;top:150px;width:200px;"
+                    "height:40px;border:0;padding:0'>Go</button></body>")
+    sc = make(tmp_path, base_url, {"home": {"start": page.as_uri(), "steps": [
+        {"click": "#b", "zoom": 2},
+        {"zoom": "out"},
+    ]}})
+    record_scene(sc, "home")
+    tl = load_timeline(timeline_path(sc, "home"))
+    (t, x, y, w, h), = tl.focus
+    assert max(abs(x - 100), abs(y - 150), abs(w - 200), abs(h - 40)) <= 1, tl.focus
+    (click_t, _, _), = tl.clicks
+    assert tl.steps[0][1] <= t < click_t
+    assert [i for i, _ in tl.steps] == [1, 2]
+
+
+class _EchoLanguage(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        body = f"<p id=al>{self.headers.get('Accept-Language', '')}</p>".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_locale_reaches_the_page_and_the_server(tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _EchoLanguage)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        (tmp_path / "echo.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "def step(page, ctx):\n"
+            "    Path(__file__).with_name('seen.txt').write_text('|'.join([\n"
+            "        page.evaluate('navigator.language'), page.inner_text('#al'),\n"
+            "        ctx.lang, os.environ['ANNAI_LANG']]))\n")
+        path = tmp_path / "s.yaml"
+        path.write_text(yaml.safe_dump({
+            "base_url": f"http://127.0.0.1:{server.server_address[1]}",
+            "viewport": "640x360", "languages": ["en-us", "es-us"],
+            "scenes": {"a": {"start": "/", "steps": [{"run": "echo.py"}]}}}))
+        seen = tmp_path / "seen.txt"
+        for tag, slug in (("es-US", "es-us"), ("en-US", "en-us")):
+            sc = load_scenario(path, lang=tag)
+            record_scene(sc, "a")
+            fields = seen.read_text().split("|")
+            assert len(fields) == 4, fields
+            assert fields[1].startswith(tag), fields
+            assert [fields[0], fields[2], fields[3]] == [tag] * 3
+            assert clip_path(sc, "a") == tmp_path / "clips" / "s" / slug / "a.webm"
+            assert clip_path(sc, "a").is_file()
+            seen.unlink()
+    finally:
+        server.shutdown()
+
+
+# --- devices: phone and tablet scenes film with touch emulation ---------------------------
+
+TOUCH_CHECK = """
+def step(page, ctx):
+    state = page.evaluate('''() => ({
+        touch: navigator.maxTouchPoints,
+        ua: navigator.userAgent,
+        width: innerWidth,
+        height: innerHeight,
+        screen: screen.height,
+        touched: document.body.dataset.touched || null,
+        clicked: document.body.dataset.clicked || null,
+        name: document.getElementById('name').value,
+    })''')
+    assert ctx.touch and ctx.device == DEVICE, (ctx.device, ctx.touch)
+    assert state['touch'] > 0, state
+    assert ('Mobile' in state['ua']) == MOBILE and 'Android' in state['ua'], state
+    assert state['width'] == WIDTH, state
+    assert state['height'] == HEIGHT and state['screen'] == SCREEN, state
+    if TAPPED:
+        assert state['touched'] == '1' and state['clicked'] == '1', state
+        assert state['name'] == 'Ann', state
+"""
+
+
+def touch_check(device, mobile, width, tapped=True, height=772, screen=844):
+    """The page sees the screen less its status and address bars; ``screen`` the screen."""
+    return (f"DEVICE = {device!r}\nMOBILE = {mobile!r}\nWIDTH = {width!r}\nTAPPED = {tapped!r}\n"
+            f"HEIGHT = {height!r}\nSCREEN = {screen!r}\n{TOUCH_CHECK}")
+
+
+def test_phone_scene_records_with_touch_emulation(tmp_path, base_url):
+    from moviepy import VideoFileClip
+    (tmp_path / "check.py").write_text(touch_check("phone", True, 390))
+    sc = make(tmp_path, base_url, {"p": {"device": "phone", "start": "/touch.html", "steps": [
+        {"click": "#b"}, {"fill": {"css": "#name", "value": "Ann"}}, {"run": "check.py"}]}})
+    record_scene(sc, "p")
+    tl = load_timeline(timeline_path(sc, "p"))
+    assert tl.device == "phone" and tl.viewport == (390, 772) and tl.scale == 1
+    assert tl.cursor == [] and len(tl.clicks) == 2
+    assert json.loads(timeline_path(sc, "p").read_text())["device"] == "phone"
+    clip = VideoFileClip(str(clip_path(sc, "p")), audio=False)
+    try:
+        assert list(clip.size) == [390, 772]
+    finally:
+        clip.close()
+
+
+def test_phone_scene_at_scale_two(tmp_path, base_url):
+    """is_mobile with --force-device-scale-factor and a 2x record_video_size (F4)."""
+    from moviepy import VideoFileClip
+    (tmp_path / "check.py").write_text(touch_check("phone", True, 390))
+    sc = make(tmp_path, base_url, {"p": {"device": "phone", "start": "/touch.html", "steps": [
+        {"click": "#b"}, {"fill": {"css": "#name", "value": "Ann"}}, {"run": "check.py"},
+        {"screenshot": "shot"}]}}, output={"scale": 2})
+    record_scene(sc, "p")
+    tl = load_timeline(timeline_path(sc, "p"))
+    assert tl.scale == 2 and tl.viewport == (390, 772) and tl.device == "phone"
+    clip = VideoFileClip(str(clip_path(sc, "p")), audio=False)
+    try:
+        assert list(clip.size) == [780, 1544]
+        frame = clip.get_frame(tl.end - 0.1)
+    finally:
+        clip.close()
+    # the page fills the frame: no grey padding at the right or bottom edge
+    assert frame[:, -4:].mean() > 200 and frame[-4:, :].mean() > 200
+    with Image.open(clip_dir(sc) / "p-shot.png") as shot:
+        assert shot.size == (780, 1544)
+
+
+def test_tablet_user_agent_has_no_mobile_token(tmp_path, base_url):
+    (tmp_path / "check.py").write_text(touch_check("tablet", False, 820, tapped=False,
+                                                   height=1112, screen=1180))
+    sc = make(tmp_path, base_url, {"t": {"device": "tablet", "start": "/touch.html", "steps": [
+        {"run": "check.py"}]}})
+    record_scene(sc, "t")
+    tl = load_timeline(timeline_path(sc, "t"))
+    assert tl.device == "tablet" and tl.viewport == (820, 1112)
+
+
+def test_desktop_timeline_file_has_no_device(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"d": {"start": "/touch.html", "steps": [{"click": "#b"}]}})
+    record_scene(sc, "d")
+    data = json.loads(timeline_path(sc, "d").read_text())
+    assert "device" not in data and data["cursor"] and data["viewport"] == [640, 360]

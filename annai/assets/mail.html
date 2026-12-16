@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; }
+  body {
+    position: relative; overflow: hidden;
+    width: {{width}}; height: {{height}};
+    background: {{background}};
+  }
+  #window {
+    position: absolute; box-sizing: border-box; overflow: hidden;
+    left: {{window_x}}; top: {{window_y}}; width: {{window_w}}; height: {{window_h}};
+    border-radius: {{radius}}; box-shadow: {{shadow}};
+    background: {{theme_bg}}; color: {{theme_fg}};
+    display: flex; flex-direction: column;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell,
+                 "Helvetica Neue", Arial, sans-serif;
+  }
+  /* The title bar: the subject, centred. */
+  #bar {
+    flex: none; box-sizing: border-box; overflow: hidden;
+    height: {{bar}}; padding: 0 16px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 500;
+  }
+  #subject { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .85; }
+  /* The header block: From, To and Date right under the title bar, a divider at its bottom
+     edge. Its height fits its lines (stage.mail_header_height: 4 px above, 22 px lines,
+     6 px gaps, 14 px below). */
+  #header {
+    flex: none; box-sizing: border-box; overflow: hidden;
+    height: {{header}}; padding: 4px 20px 14px;
+    display: flex; flex-direction: column; justify-content: flex-start; gap: 6px;
+    font-size: 13px; line-height: 22px;
+    box-shadow: inset 0 -{{divider}} 0 rgba(127, 127, 127, .35);
+  }
+  .line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .key { display: inline-block; min-width: 48px; opacity: .6; }
+  .muted { opacity: .6; }
+  #content { flex: 1; background: #000; }
+</style>
+</head>
+<body>
+  <div id="window">
+    <div id="bar"><span id="subject">{{subject}}</span></div>
+    <div id="header">{{lines}}</div>
+    <div id="content"></div>
+  </div>
+</body>
+</html>
