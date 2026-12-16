@@ -9,7 +9,7 @@ demo.yaml              the scenario (every step verb, a setup hook, a run hook, 
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see the Languages guide in docs/guides/languages.md)
 devices.yaml          desktop, phone and tablet scenes in one video, plus two phone SMS scenes (Android and iOS looks) and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
-base.yaml              shared settings, extended by the four scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
+base.yaml              shared settings, extended by the seven scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
@@ -26,7 +26,7 @@ the docs' examples gallery (`docs/examples/`):
 
 ```
 cards.yaml             a styled intro card, a still and an html: outro (nothing recorded)
-blur.yaml              site and scenario blur: lists together
+blur.yaml              base and scenario blur: lists together
 follow.yaml            a highlight ring that follows its element through a scroll
 brand/outro.html       the html: outro card used by cards.yaml
 ```

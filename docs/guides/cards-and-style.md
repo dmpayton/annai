@@ -43,6 +43,9 @@ intro:
   hold: 4s                     # default 3s; must be more than 0
 ```
 
+A card also takes `voice:`, an audio file played over it (or `false` for silence); see
+[Audio and voice](audio-and-voice.md).
+
 Unknown keys are errors.
 
 ### Colours

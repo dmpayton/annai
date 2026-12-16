@@ -35,8 +35,7 @@ scenes:
 - **A scene kind of its own.** `sms:` cannot be combined with `still`, `steps`, `start`,
   `setup` or `email`. It takes `caption`, `hold`, `voice`, `style` and `device`. Like a
   still, it shows for `hold` (default `timing.still_hold`, 3 s), which must be above 0.
-  Unknown keys under `sms:` are errors, and so is `delivered` (there is no delivery
-  receipt).
+  Unknown keys under `sms:` are errors.
 - **Errors.** Each names the scene, for example `scene 'text_alert': key 'sms.name' is
   required`. The others: an empty `name`; a `look` other than `android` or `ios`; an
   `accent` that is not `#rgb` or `#rrggbb` (named colours and `rgb()` are refused); a

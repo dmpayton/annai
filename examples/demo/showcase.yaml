@@ -1,5 +1,5 @@
 # annai showcase: the same Taskboard tour as demo.yaml, with the customization blocks switched on.
-# Serve the app first (see README.md), then: annai record showcase.yaml && annai build showcase.yaml
+# Serve the app first (see examples/demo/README.md), then: annai record showcase.yaml && annai build showcase.yaml
 title: Taskboard showcase
 extends: base.yaml               # base_url, accent, blur
 viewport: 1280x720

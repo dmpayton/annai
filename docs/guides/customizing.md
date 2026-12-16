@@ -268,7 +268,7 @@ shown unchanged. `url: false` still hides the field and fixed `url:` text still
 wins. It can be set in a base file or the scenario, or per language, and changing
 it rebuilds without re-recording. The same rules drive the address bar of phone and
 tablet web scenes, which shows the host only (no path or query): see "Status and
-address bars" under Devices. There `url: false` hides the address bar and gives its
+address bars" in [Devices](devices.md). There `url: false` hides the address bar and gives its
 height to the page, so it re-records those scenes.
 
 ## Zoom and pan

@@ -124,8 +124,9 @@ piper voices annai finds (by search directory), the PiperHub voices with their
 licences, and where downloads go. With names it shows those voices; with
 `--get` it downloads them (a name is `NAME`, `piper:NAME` or `hub:SLUG`).
 `voices --get` and a `build` that needs a missing voice are the only commands
-that use the network; `ANNAI_OFFLINE=1` turns that off. A download that fails
-exits 1; a misspelt name exits 2. See
+that use the network; `ANNAI_OFFLINE=1` turns that off. A download that fails, an unknown name or a voice that is not
+installed exits 1; `--get` with no name, or a name that is not `NAME`,
+`piper:NAME` or `hub:SLUG` (without `--get`), exits 2. See
 [Text to speech](../guides/audio-and-voice.md#text-to-speech).
 
 ## `annai --version`

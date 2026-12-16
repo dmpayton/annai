@@ -73,7 +73,7 @@ Anything that only changes what the build draws:
   `rebuild` until the next build;
 - adding, removing, renaming or reordering scenes: every scene shows
   `rebuild`, because the video must change;
-- no mp4 yet.
+- no mp4 yet, or a listed output file (a webm or gif) is missing.
 
 So editing only caption text, or a style colour, gives `rebuild`, never
 `stale`.

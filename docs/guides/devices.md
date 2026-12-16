@@ -72,14 +72,14 @@ scenes:
 - **Status and address bars.** Every phone and tablet scene has a status bar at the top of
   the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
   battery at the right, dark on light or white on near-black by `frame.theme` (an SMS scene
-  sets its own colours, see below). The clock and icons are inset from the screen's sides by the screen's corner radius or 5% of its width,
+  sets its own colours, see [SMS scenes](sms.md)). The clock and icons are inset from the screen's sides by the screen's corner radius or 5% of its width,
   whichever is larger, so they clear the rounded corners. A web scene
   adds a 44 px address bar under it: a rounded pill with a lock and the host only, no path.
   The host follows the desktop frame's rules: `frame.host` replaces `base_url`'s host,
   a `go` to another site shows that site, a fixed-text `url:` is shown as written, and
   `url: false` hides the address bar and gives its height to the page. An email scene has
-  its header strip under the status bar; an HTML or SVG still and an SMS scene (see "SMS
-  scenes" below) the status bar only; an image still (`.png`, `.jpg`, ...) no bars at all, since a phone screenshot has its own.
+  its header strip under the status bar; an HTML or SVG still and an SMS scene (see
+  [SMS scenes](sms.md)) the status bar only; an image still (`.png`, `.jpg`, ...) no bars at all, since a phone screenshot has its own.
 - **Which page size the site sees.** The page is the screen less the bars above it. With
   the default phone (390x844) a web scene's page is 390x772 (390x816 with `url: false`),
   an email body 390x752 and an HTML still 390x816; on the default tablet (820x1180) a web

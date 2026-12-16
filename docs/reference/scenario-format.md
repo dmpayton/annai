@@ -142,13 +142,21 @@ keys, only the first in sorted order is reported.
 
 Keys are checked in this order, and the first failure is reported:
 
-1. unknown top-level keys (a `site:` key gets a migration message, §7.7);
-2. the base files, merged under the scenario (all of §7);
-3. `base_url`;
-4. `style`;
-5. `intro`, then `outro`;
-6. `scenes` and each scene in file order;
-7. `viewport`, then `title` and `blur`.
+1. unknown top-level keys, then `blur`, in the scenario and in each base file
+   (a `site:` key gets a migration message, §7.7);
+2. the base files, merged under the scenario (all of §7), and `languages` (§17);
+3. `scenes` (missing or empty);
+4. `base_url`;
+5. `auth` and `browser`, then the settings blocks (`timing`, `output`,
+   `audio`, `style`, §15 and §16);
+6. `device`, then `devices` (§14.1);
+7. the flat `style` keys;
+8. `intro`, then `outro`;
+9. each scene in file order;
+10. `viewport`, then `title`;
+11. SMS scenes against their device (§14.5), then the cross-checks of the
+    settings (zoom factors against `max_scale`, `voice: captions` against
+    `audio.tts`).
 
 ### 2.2 `viewport`
 
@@ -180,33 +188,46 @@ Keys are checked in this order, and the first failure is reported:
 
 Each value under `scenes` MUST be a mapping, else
 `scene '<n>': must be a mapping`. The allowed keys are listed below. Any
-other key gives `scene '<n>': unknown key '<k>'`.
+other key gives `scene '<n>': unknown key '<k>'` (the first in sorted order).
 
 | Key | Type | Default | Applies to | Meaning |
 | --- | --- | --- | --- | --- |
 | `steps` | list of step mappings | – | steps scenes | The steps (§4). |
-| `still` | path | – | still scenes | Image, `.svg`, or `.html`/`.htm` file shown full screen. Resolved against the scenario dir; MUST exist at load. |
+| `still` | path | – | still scenes | Image, `.svg`, or `.html`/`.htm` file shown full screen (§3.2); an email scene's still may also be an `.eml` file (§14.4). Resolved against the scenario dir; MUST exist at load. |
 | `start` | string | null | steps scenes | First page to load (§3.3). An empty string means no start page. An error at load on a still scene. |
 | `setup` | path | null | steps scenes | Hook file defining `setup(ctx)` (§3.4, §8). An error at load on a still scene. |
 | `caption` | string \| null | null | both | Steps scene: the opening caption, shown from the scene start until a step replaces or clears it. Still scene: the caption shown for the whole still. |
-| `hold` | duration | none (steps), 3.0 s `DEFAULT_HOLD` (still) | both | Steps scene: a pause after the last step, before the scene ends (§3.5). Still scene: how long the still is shown; MUST be greater than 0. |
+| `hold` | duration | none (steps), `timing.still_hold`, 3.0 s (still, SMS) | all kinds | Steps scene: a pause after the last step, before the scene ends (§3.5). Still or SMS scene: how long it is shown; MUST be greater than 0. |
+| `style` | mapping \| null | null | all kinds | Per-scene overrides of the `caption`, `cursor`, `highlight` and `zoom` blocks only (§15). Not a mapping: `scene '<n>': 'style' must be a mapping`. A flat style key (`accent`, `logo`, ...) or any other block: `scene '<n>': style: key '<k>' is not allowed in a scene`. |
+| `voice` | path \| `captions` \| `false` \| null | null | all kinds | The scene's narration: an audio file, the captions read aloud, or silence (§16.1). A file MUST exist, else `scene '<n>': key 'voice': file not found: <path>`; any other value: `scene '<n>': key 'voice': must be a file path, 'captions' or false`. |
+| `device` | `desktop` \| `phone` \| `tablet` \| null | null | all kinds | The device the scene is filmed on, or shown on (§14.1). Else `scene '<n>': key 'device': must be one of desktop, phone, tablet, got <v>`. |
+| `email` | mapping \| null | null | still scenes | The header of an email scene: `from`, `to`, `subject`, `date` (§14.4). Needs an `.html`, `.htm` or `.eml` still. |
+| `sms` | mapping \| null | null | SMS scenes | A phone messaging screen drawn from YAML (§14.5). Needs `device: phone` or `tablet`. |
 
 ### 3.1 Still or steps, never both
 
 These checks use truthiness, so `still: ""` and `steps: []` count as absent.
-They run in this order:
+A scene is a steps scene, a still scene or an SMS scene. The checks run in
+this order:
 
-- If both are present: `scene '<n>': cannot have both 'still' and 'steps'`.
-- If neither is present: `scene '<n>': needs either 'still' or 'steps'`.
+- `sms` (when non-null) with `still`, `steps`, `start`, `setup` or `email`:
+  `scene '<n>': 'sms' cannot be combined with '<k>'`.
+- If both `still` and `steps` are present: `scene '<n>': cannot have both
+  'still' and 'steps'`.
+- If neither is present and the scene has no `sms`: `scene '<n>': needs either
+  'still' or 'steps'`.
 - If `steps` is present but is not a list: `scene '<n>': 'steps' must be a list`.
 - `start` or `setup` on a still scene: `scene '<n>': 'start' is not allowed
   on a still scene` (or `'setup'`).
 - A non-string `caption`: `scene '<n>': key 'caption': must be a string`.
 - An invalid `hold`: `scene '<n>': key 'hold': invalid duration: <v>`.
 - A still `hold` of 0: `scene '<n>': key 'hold': must be greater than 0 on a
-  still, got <v>`. On a steps scene `hold: 0` is allowed (no pause).
+  still, got <v>`; on an SMS scene `... on an SMS scene, got <v>`. On a steps
+  scene `hold: 0` is allowed (no pause).
 - A missing still file: `scene '<n>': key 'still': file not found: <path>`;
   a non-string `still`: `scene '<n>': key 'still': must be a file path`.
+- A bad `style`, `voice`, `device`, `email` or `sms` value is an error with
+  the messages of the keys' own sections (§14, §15, §16).
 - A non-string `start` is an error at load. The message is pydantic's raw
   multi-line text, prefixed with `scene '<n>':` (§13).
 
@@ -335,8 +356,8 @@ timing are the constants below and the user's `hold` values.
 | `FADE` | 0.4 s | every scene's fade-in and fade-out, drawn by the build |
 | `CAPTION_FADE` | 0.15 s | caption fade-in and fade-out (at most half the caption's span) |
 | `RIPPLE` | 0.35 s | click ripple, 4 frames |
-| `DEFAULT_HOLD` | 3.0 s | default still hold |
-| `CARD_HOLD` | 3.0 s | default card hold |
+| `DEFAULT_HOLD` | 3.0 s | default still hold (`timing.still_hold`, §15.2) |
+| `CARD_HOLD` | 3.0 s | default card hold (`timing.card_hold`, §15.2) |
 | `CAPTION_CLEARANCE` | 140 px | bottom band treated as hidden behind the caption bar (§4.3.9) |
 | `FPS` | 25 | output frame rate |
 | drag release pause | 0.2 s | between reaching the drop point and releasing |
@@ -349,26 +370,36 @@ timing are the constants below and the user's `hold` values.
 ### 4.1 Grammar: how the verb is chosen
 
 A step MUST be a mapping, else `step must be a mapping`. Let K be the step's
-keys other than `caption` and `hold`.
+keys other than `caption`, `hold` and `zoom`.
 
 1. Every key in K MUST be a verb from this list: `go`, `click`, `hover`,
    `fill`, `select`, `drag`, `scroll`, `highlight`, `caption`, `hold`,
-   `wait_for`, `screenshot`, `run`. Otherwise: `unknown verb '<k>'`.
+   `wait_for`, `screenshot`, `run`, `zoom`. Otherwise: `unknown verb '<k>'`.
 2. K MUST NOT have more than one key, else `more than one verb: 'a', 'b'`.
 3. The verb is chosen as follows:
-   - If K has one key, that key is the verb, and `caption` and `hold` (if
-     present) are modifiers.
+   - If K has one key, that key is the verb, and `caption`, `hold` and `zoom`
+     (if present) are modifiers.
    - If K is empty and `caption` is present, the verb is `caption`, and
-     `hold` (if present) is a modifier.
-   - If K is empty and only `hold` is present, the verb is `hold`.
+     `hold` and `zoom` (if present) are modifiers.
+   - If K is empty and `hold` is present (no `caption`), the verb is `hold`,
+     and `zoom` (if present) is a modifier.
+   - If K is empty and only `zoom` is present, the verb is `zoom`: a step of
+     its own that does nothing in the browser (§15.7).
    - If the step is empty: `empty step`.
 4. `hold`, when present, MUST be a valid duration (§6.1), else
    `key 'hold': invalid duration: <v>`. An explicit `hold: null` is invalid.
 5. `caption`, when present, MUST be a string or null, else
    `key 'caption': must be a string`.
+6. `zoom`, as the verb or as a modifier, MUST be a number from 1 to 4 or the
+   string `out` (1 means out), else `key 'zoom': must be a number from 1 to 4
+   or 'out', got <v>`. `zoom: null` is an error. The scene's own `max_scale`
+   (§15.7) is checked once the scenario is built: `scene '<n>', step <i>: key
+   'zoom': must be a number from ...`.
 
 So `caption` and `hold` can never be modifiers of each other. A step with
-only `caption` and `hold` is a `caption` step with a `hold` modifier.
+only `caption` and `hold` is a `caption` step with a `hold` modifier. `zoom`
+is a modifier of any verb, and a verb on its own; on a `caption` or `hold`
+step it is a modifier.
 
 **The meaning of `caption: null` depends on where it appears.**
 
@@ -1003,7 +1034,8 @@ only these keys (else `intro: unknown key '<k>'`):
 | `text_color` | colour (§7.4) | Title and subtitle colour. Default `#fff`. |
 | `font` | font (§7.4) | Card font. Default: the effective `caption_font`. |
 | `logo` | path \| `false` | Shown above the title. MUST exist. `false` hides the style's logo. |
-| `hold` | duration (§6.1) | How long the card is shown, fades included. MUST be greater than 0. Default `CARD_HOLD` = 3.0 s. |
+| `hold` | duration (§6.1) | How long the card is shown, fades included. MUST be greater than 0. Default `timing.card_hold` = 3.0 s (§15.2). |
+| `voice` | path \| `false` \| null | The card's narration: an audio file played over the card, or `false` for silence (§16.1). A file MUST exist. `captions` is an error: `intro: key 'voice': cards have no captions to speak`. |
 | `html` | path | An HTML page rendered as is, instead of the built-in or template card. MUST exist. |
 
 Rules, checked at load:
@@ -1191,7 +1223,7 @@ the order they are checked:
 | `annai record SCENARIO [SCENE…] [--lang TAG]` | per recorded scene: `✓ <scene> <secs>s` (stdout, 1 decimal place) or `✗ <scene> <message>` (stderr); per card, still, email or SMS scene: `- <scene> (rendered at build)` (stdout); with languages, one block per language headed by its tag | 0 if every recorded scene succeeded; 1 if any failed; 2 on a load error or an unknown scene name |
 | `annai status SCENARIO [--lang TAG]` | one line per scene in build order: `<name padded>  <state padded>  <hint>` (§11.5), trailing spaces removed | 0; 2 on a load error |
 | `annai build SCENARIO [--strict] [--max-size SIZE] [--lang TAG]` | the output path on stdout (then the webm and gif paths, if `output.formats` lists them); `warning: <msg>` on stderr | 0 on success; 1 on a `BuildError` or a failed voice download; 2 on a bad `--max-size` (checked before the scenario is loaded), a bad `--lang` or a load error |
-| `annai voices [NAME…] [--get]` | the engines and voices annai finds, or the named voices, or download progress (§16.2) | 0; 1 on a failed download; 2 on a misspelt name or `--get` with no name |
+| `annai voices [NAME…] [--get]` | the engines and voices annai finds, or the named voices, or download progress (§16.2) | 0; 1 on a failed download, an unknown name or a voice that is not installed; 2 on `--get` with no name, or a name that is not `NAME`, `piper:NAME` or `hub:SLUG` (without `--get`) |
 
 More detail:
 
@@ -1749,7 +1781,7 @@ not recorded (`annai record` prints `- <n> (rendered at build)`), is never `miss
 
 | Key | Type | Req. | Default | Validation | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `sms` | mapping | – | – | A mapping, else `key 'sms': must be a mapping`; only the keys below, else `unknown key 'sms.<k>'` (`delivered` included). Null keys are dropped first. | The screen. |
+| `sms` | mapping | – | – | A mapping, else `key 'sms': must be a mapping`; only the keys below, else `unknown key 'sms.<k>'`. Null keys are dropped first. | The screen. |
 | `sms.look` | string | optional | `android` | `android` or `ios`, else `key 'sms.look': must be android or ios, got <v>` | The look. |
 | `sms.name` | text | REQUIRED | – | `key 'sms.name' is required`; not text: `key 'sms.name': must be a string`; blank: `key 'sms.name': must not be empty` | The contact, in the app bar (iOS: under the avatar). |
 | `sms.time` | text | optional | none | not text: `key 'sms.time': must be a string` | The separator above the first message. |
@@ -1843,7 +1875,7 @@ style:
   caption_template: ./caption.html      # optional, replaces the built-in page
 ```
 
-With the defaults the caption is pixel for pixel what it always was. A
+With the defaults the caption is the plain dark bar. A
 `caption_template` is an HTML file filled in one pass from `{{text}}`
 (required, HTML-escaped), `{{font}}`, `{{size}}`, `{{color}}`, `{{background}}`,
 `{{max_width}}`, `{{accent}}`, `{{width}}` and `{{shadow}}`. Unknown
@@ -2088,7 +2120,7 @@ shown unchanged. `url: false` still hides the field and fixed `url:` text still
 wins. It can be set in a base file or the scenario, or per language, and changing
 it rebuilds without re-recording. The same rules drive the address bar of phone and
 tablet web scenes, which shows the host only (no path or query): see "Status and
-address bars" under Devices. There `url: false` hides the address bar and gives its
+address bars" in §14.3. There `url: false` hides the address bar and gives its
 height to the page, so it re-records those scenes.
 
 
@@ -2135,12 +2167,12 @@ zooms to the smaller of `scale`, `max_scale` and the factor that makes the
 element plus a margin fill the page, never below 1.
 
 Where it points: new recordings log the bounding box of each element the cursor
-goes to (a focus box), and zoom fits those boxes. Clips recorded before this
-feature have none: they stay `ok`, and zoom falls back to a point (a click's
+goes to (a focus box), and zoom fits those boxes. Clips recorded without focus boxes
+have none: they stay `ok`, and zoom falls back to a point (a click's
 position, or where the cursor stopped) at the fixed `scale`. Re-record to get
 boxes. Zoom is compose-side, so the pass-through fast path is lost only in
 scenes where the camera actually moves: `auto: true` on a scene with no
-matching targets, and no explicit zoom, still builds as fast as before. A frame
+matching targets, and no explicit zoom, still builds on the fast path. A frame
 or a resized canvas puts every scene on the staged path.
 
 When the camera moves, the page, spotlight, ring, ripple and cursor zoom
@@ -2217,7 +2249,7 @@ while the voice plays, at the price of a re-record.
 annai runs nothing unless you configure `audio.tts`, and it ships no engine.
 `tts` is a preset or an argv list. A preset names an engine and a voice:
 
-<!-- fragment -->
+<!-- unchecked -->
 ```yaml
 audio:
   voice: captions
@@ -2405,7 +2437,7 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
   language, and list order is only the order they are processed and reported
   in. Duplicates are an error. Quote tags YAML would read as something else
   (`'no'` for Norwegian). Without `languages:` nothing changes: one video, the
-  same paths, outputs and fingerprints as before.
+  same paths, outputs and fingerprints as a scenario without the key.
 - A per-language set is a mapping whose keys are every listed language. The keys
   must be the full tags exactly as listed in `languages:` (`en-us`, not `en`).
   A set with some of the languages, or with extra keys beside them, is an error

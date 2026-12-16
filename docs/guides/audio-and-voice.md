@@ -57,7 +57,7 @@ while the voice plays, at the price of a re-record.
 annai runs nothing unless you configure `audio.tts`, and it ships no engine.
 `tts` is a preset or an argv list. A preset names an engine and a voice:
 
-<!-- fragment -->
+<!-- unchecked -->
 ```yaml
 audio:
   voice: captions
