@@ -10,7 +10,7 @@ moves the ring between those samples.
 # examples/demo/follow.yaml
 # The highlight ring is re-measured every 40 ms, so it stays on its element while the page scrolls.
 title: A ring that follows
-site: demo
+extends: base.yaml
 viewport: 1280x720
 
 scenes:

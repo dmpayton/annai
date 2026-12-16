@@ -11,7 +11,7 @@ The files are in `examples/demo/` in the repository:
 
 ```
 demo.yaml                 the scenario below
-sites/demo.yaml           base_url, accent colour, blur: [".api-key"]
+base.yaml                 base_url, accent colour, blur: [".api-key"] (extended by every scenario)
 site/                     the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py      setup hook: clears the board's localStorage
 steps/summarize_board.py  run hook: captions progress, highlights the Done column
@@ -27,10 +27,10 @@ brand/intro-bg.svg        the intro card's background image
 # annai demo: a tour of the bundled Taskboard app (examples/demo/site).
 # Exercises every step verb, a setup hook, a run hook, a still, both cards and card styling.
 title: Taskboard tour
-site: demo                      # sites/demo.yaml
+extends: base.yaml               # base_url, accent, blur
 viewport: 1280x720
 
-style:                          # overrides the site's style, key by key
+style:                          # merges over base.yaml's style, key by key
   logo: brand/logo.svg          # shown above the title on both cards
 
 intro:
@@ -145,7 +145,7 @@ def step(page, ctx):
   from the first frame.
 - **Captions from hooks**: `summarize_board.py` counts the cards and calls
   `ctx.caption(...)`, so the caption reflects the page at recording time.
-- **Blur**: the sync key on the task list is blurred by the site file's
+- **Blur**: the sync key on the task list is blurred by the base file's
   `blur: [".api-key"]`, in every recorded scene.
 
 ## Run it

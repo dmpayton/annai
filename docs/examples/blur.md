@@ -1,6 +1,6 @@
 # Blurred fields
 
-The site file blurs the sync key (`blur: [".api-key"]`); this scenario adds
+The base file (`base.yaml`) blurs the sync key (`blur: [".api-key"]`); this scenario adds
 the assignee names in the task list. The two lists are combined, and the
 blur is applied in the page before anything is filmed.
 
@@ -8,11 +8,11 @@ blur is applied in the page before anything is filmed.
 
 ```yaml
 # examples/demo/blur.yaml
-# Blur: the site file blurs ".api-key"; this scenario adds the assignee names.
+# Blur: base.yaml blurs ".api-key"; this scenario adds the assignee names.
 title: Blurred fields
-site: demo                      # sites/demo.yaml sets blur: [".api-key"]
+extends: base.yaml               # base.yaml sets blur: [".api-key"]
 viewport: 1280x720
-blur: [".task-list .who"]       # added to the site's list
+blur: [".task-list .who"]       # added to the base's list
 
 scenes:
   secrets:
@@ -28,7 +28,7 @@ scenes:
 
 What it shows:
 
-- **Site and scenario `blur:` together**: the site's `.api-key` and the
+- **Base and scenario `blur:` together**: the base file's `.api-key` and the
   scenario's `.task-list .who` are both blurred.
 - **Overlay over blurred elements**: the highlight ring and captions are
   composited at build, so they are sharp even around blurred content.

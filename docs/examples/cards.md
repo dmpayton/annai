@@ -12,7 +12,7 @@ scenes as "rendered at build").
 # Cards only: nothing is recorded, so `annai build` alone makes the video.
 # A styled built-in intro, a still, and an outro that is a hand-written HTML page.
 title: Card styles
-site: demo
+extends: base.yaml
 viewport: 1280x720
 
 intro:
@@ -39,7 +39,7 @@ scenes:
 What it shows:
 
 - **Card styling keys** on the intro: a colour `background`, a different
-  `accent` for the bar, `text_color`, `font` and a `logo`. The site's accent
+  `accent` for the bar, `text_color`, `font` and a `logo`. The base file's accent
   (`#0f9d76`) is overridden for this card only.
 - **An `html:` card** for the outro (`brand/outro.html`), rendered as is at
   the viewport size. It can carry `hold`, but no styling keys.

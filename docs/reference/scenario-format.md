@@ -1,6 +1,6 @@
 # Scenario format reference
 
-This is the normative reference for annai's scenario and site files, hooks,
+This is the normative reference for annai's scenario and base files, hooks,
 recording, cache and build. It describes what the code does; where another
 page of these docs says something different, this page wins (and the code
 wins over this page). The guides cover the same ground with more examples:
@@ -29,7 +29,8 @@ collected in §12.
 This document covers:
 
 - the scenario file;
-- the site file;
+- base files (`extends:`) and the settings blocks they share (§7, §15, §16);
+- device, email and SMS scenes (§14), audio and voice (§16) and languages (§17);
 - the Python hook interface;
 - the recording semantics of every step, and the overlay the build draws;
 - the clip cache, the timeline and the build manifest;
@@ -42,7 +43,7 @@ This document covers:
 | --- | --- |
 | scenario | A YAML file describing one video. Its file stem (`tour` for `tour.yaml`) is the *scenario name*. |
 | scenario dir | The directory that holds the scenario file, after symlinks are resolved. Called `root` in the code. |
-| site | A YAML file (`sites/<name>.yaml`) holding site-specific settings: base URL, auth hook, browser, style, blur. |
+| base file | A YAML file named by `extends:` that holds settings several scenarios share (base URL, auth hook, browser, style, blur and every other scenario key). It is merged under the scenario (§7). |
 | scene | One named unit of the video. Each steps scene is recorded to its own clip, in a fresh browser and context. Cards and stills are not recorded; the build renders them. |
 | step | One action inside a scene. |
 | verb | The key that says what a step does (`click`, `go`, …). |
@@ -55,7 +56,9 @@ This document covers:
 | take | One recording of a scene. Each take gets a fresh id in its sidecar, so a re-record with unchanged inputs is still a different take. |
 | manifest | `out/<scenario>.json`, written by a successful build: what the mp4 was made of (§11.4). |
 | card | A full-screen title page, the reserved scene `_intro` or `_outro`, rendered at build (§9). |
-| still | A scene that shows one image or local HTML file instead of running steps, rendered at build. |
+| still | A scene that shows one image or local HTML or `.eml` file instead of running steps, rendered at build. |
+| SMS scene | A scene with an `sms:` key: a text-message screen drawn from the YAML, rendered at build (§14.5). |
+| device | `desktop`, `phone` or `tablet`: how a scene is filmed and framed (§14.1). |
 | hook | A Python file loaded by path that defines `setup`, `step` or `cookies` (§8). |
 | scene start | The first filmed moment of a recorded scene (timeline `start`): when the `start:` page has loaded, or just before the first step (§3.3). The build cuts everything before it. |
 | scene end | The timeline `end`: after the last step, the scene `hold`, a settle pause and the fade-out time (§3.5). The build cuts everything after it. |
@@ -64,9 +67,9 @@ This document covers:
 
 - The scenario path is given on the command line. It is resolved to an
   absolute path, with symlinks resolved. The scenario dir is its parent.
-- The site file MUST be at `<scenario dir>/sites/<site>.yaml`, where `<site>`
-  is the value of the scenario's `site` key, converted with `str()`. No `~`
-  expansion is applied. The value is not otherwise checked (§13).
+- Base files are the paths in the scenario's `extends:` (one path or a list),
+  each relative to the file that names it. A base MUST stay inside the scenario
+  dir (§7.6). A scenario without `extends:` has no base file.
 - Clips, timelines, sidecars and the render cache go in
   `<scenario dir>/clips/<scenario name>/`. The video goes to
   `<scenario dir>/out/<scenario name>.mp4`, with its manifest
@@ -96,9 +99,10 @@ is fingerprinted as "missing" (§11.3).
 | step `run` | scenario | scenario dir | no |
 | `style.logo`, `style.card_template` | scenario | scenario dir | yes |
 | card `logo`, `html`, image `background` | scenario | scenario dir | yes |
-| `auth.hook` | site | site file's dir (`<scenario dir>/sites`) | no |
-| `browser.executable` | site | site file's dir (a bare name like `chromium` becomes `<sites>/chromium`; `PATH` is not searched) | no |
-| `style.logo`, `style.card_template` | site | site file's dir | yes |
+| `auth.hook` | the file that holds it (a base file or the scenario) | that file's dir | no |
+| `browser.executable` | the file that holds it | that file's dir (a bare name like `chromium` is joined to it; `PATH` is not searched) | no |
+| `style.logo`, `style.card_template` | a base file | the base file's dir | yes |
+| `extends` | the file that names it | that file's dir | yes |
 
 A file checked at load can still disappear before the build reads it; that
 is an error at build (§10.3).
@@ -122,20 +126,25 @@ keys, only the first in sorted order is reported.
 
 | Key | Type | Req. | Default | Validation | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `site` | scalar | REQUIRED | – | MUST be truthy, else `missing key 'site'`. The site file must load (§7). | Name of the site file, `sites/<site>.yaml`. |
+| `base_url` | string | REQUIRED (here or in a base file) | – | MUST be present once the files are merged, else `missing key 'base_url'`. Not checked as a URL. | Base for relative `start` and `go` values (§4.3.1). |
+| `extends` | path \| list of paths | optional | none | Each file MUST exist, be YAML, stay inside the scenario dir and not form a cycle (§7.6). | Base files merged under this scenario (§7). |
 | `scenes` | mapping | REQUIRED | – | Non-empty mapping, else `missing key 'scenes' (expected a mapping of scenes)`. | Scenes in build order (§2.3, §3). |
 | `title` | string \| null | optional | null | Must be a string. | Stored, but not used anywhere: not in cards, metadata or the fingerprint (§13). |
-| `viewport` | string | optional | `1920x1080` | §2.2 | Browser viewport, clip size and output video size. |
+| `viewport` | string | optional | `1920x1080` | §2.2 | The desktop browser viewport. With no `output` block it is also the clip and video size (§15.5). |
 | `intro` | mapping \| null | optional | null | Card schema (§9) | Adds the reserved scene `_intro`. |
 | `outro` | mapping \| null | optional | null | Card schema (§9) | Adds the reserved scene `_outro`. |
-| `blur` | list of strings \| null | optional | `[]` | Must be a list of strings. The selectors themselves are not checked. | CSS selectors to blur, added to the site's `blur` (§7.4). |
-| `style` | mapping \| null | optional | none | Same keys and rules as the site `style` (§7.4); paths resolve against the scenario dir. Not a mapping: `scenario <path>: 'style' must be a mapping`. Unknown key: `scenario <path>: unknown key 'style.<k>'`. Other errors are prefixed `style: `. | Overrides the site's style key by key (§7.5). |
+| `blur` | list of strings \| null | optional | `[]` | Must be a list of strings. The selectors themselves are not checked. | CSS selectors to blur, added to the base files' `blur` (§7.4). |
+| `style` | mapping \| null | optional | none | Same keys and rules in a base file and in the scenario (§7.4, §15); paths resolve against the file that holds them. Not a mapping: `scenario <path>: 'style' must be a mapping`. Unknown key: `scenario <path>: unknown key 'style.<k>'`. Other errors are prefixed `style: `. | Merges over the base's style key by key (§7.5). |
+| `auth`, `browser` | mapping \| null | optional | none | §7.1 | An auth hook and a browser executable (§7.2, §7.3). |
+| `timing`, `output`, `audio` | mapping \| null | optional | defaults | §15, §16 | Pauses and fades, the video's size and formats, music and voice. |
+| `languages` | list of strings | optional | none | §17 | Film the scenario once per language. |
+| `device`, `devices` | string, mapping | optional | `desktop` | §14.1 | The default device of every scene, and the presets' sizes. |
 
 Keys are checked in this order, and the first failure is reported:
 
-1. unknown top-level keys;
-2. `site`;
-3. the site file (all of §7);
+1. unknown top-level keys (a `site:` key gets a migration message, §7.7);
+2. the base files, merged under the scenario (all of §7);
+3. `base_url`;
 4. `style`;
 5. `intro`, then `outro`;
 6. `scenes` and each scene in file order;
@@ -272,14 +281,21 @@ The build cuts the clip at the scene end and fades it out over its last
 (recorded, card or still) fades in from black and out to black; the build
 adds no other transitions. A failure here is reported in phase `finish`.
 
+The pauses and fades quoted in §3 and §4 (0.4 s fades, the 0.9 s settle, glide
+and click pauses, a 3 s hold for stills and cards) are the defaults of the
+`timing` block (§15.2); a scenario may change them.
+
 ### 3.6 Recording environment (per scene)
 
 Every steps scene runs in its own environment:
 
 - A fresh headless Chromium browser and context. The executable is chosen as
   in §7.2.
-- Viewport set to the scenario's `viewport`, with `device_scale_factor` 1.
-  The video is recorded at the same size.
+- Viewport set to the scenario's `viewport`, with `device_scale_factor` set
+  by `output.scale` (default 1). The video is recorded at the viewport size
+  times that scale. A phone or tablet scene gets a touch context at the
+  device's size instead (§14.1). A scenario with `languages:` starts the
+  browser with that language as its locale (§17).
 - Default timeout for actions, locators and waits: `STEP_TIMEOUT_MS` =
   10 000 ms.
 - Navigation timeout: `max(NAV_TIMEOUT_MS, STEP_TIMEOUT_MS)` = 30 000 ms.
@@ -292,7 +308,7 @@ Every steps scene runs in its own environment:
   40 ms until the first frame arrives, for at most 2 s. A one-frame
   screencast client reads that frame's timestamp, and the saved timeline is
   shifted so that t = 0 is the video's first frame. If no frame ever arrives
-  the shift is 0. This needs Playwright 1.61 or newer (§11.7).
+  the shift is 0. This needs Playwright 1.66 or newer (§11.7).
 
 Phases run in this order: `browser` (launch, context set-up, the lead-in),
 `auth`, `setup`, `start`, the steps, `hold` (the scene `hold`), `finish`,
@@ -715,23 +731,30 @@ limit.
 
 ---
 
-## 7. Site file
+## 7. Base files and `extends`
 
-The site file is at `<scenario dir>/sites/<site>.yaml` and MUST contain a
-YAML mapping. Paths in it are resolved against its own directory (§1.4).
-Errors are prefixed `site file <path>: `. If the file cannot be read, the
-error is `cannot read site file <path>: <reason>`.
+A base file holds settings that several scenarios share. A scenario names it
+with `extends:` (one path, or a list). A base takes the same keys as a
+scenario (§2.1) and MUST be a YAML mapping; unknown keys are errors there too.
+Only the merged result has to be a complete scenario: a base needs no
+`scenes`, `title` or `base_url`, but `base_url` and `scenes` are required once
+everything is merged. Paths in a base are resolved against that base file's
+own directory (§1.4). Errors in a base are prefixed `base file <path>: `;
+an unreadable one is `cannot read base file <path>: <reason>`. A mistake that
+shows only after the merge is reported as `scenario <path> (with bases): ...`.
 
 ### 7.1 Keys
 
-The only allowed top-level keys are `base_url`, `blur`, `auth`, `browser`
-and `style`. The sections `auth`, `browser` and `style` MUST be mappings (or
-null), else `'<section>' must be a mapping`. Unknown keys at any level are
-errors: `unknown key '<k>'` or `unknown key '<section>.<k>'`.
+The keys of a base file are those of the scenario (§2.1): `title`, `extends`,
+`base_url`, `auth`, `browser`, `viewport`, `intro`, `outro`, `scenes`, `blur`,
+`style`, `timing`, `output`, `audio`, `languages`, `device` and `devices`.
+The sections `auth`, `browser` and `style` MUST be mappings (or null), else
+`'<section>' must be a mapping`. Unknown keys at any level are errors:
+`unknown key '<k>'` or `unknown key '<section>.<k>'`.
 
 | Key | Type | Req. | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `base_url` | string | REQUIRED | – | Base for relative `start` and `go` values (§4.3.1). It is not checked as a URL. If it is missing: `base_url: Input should be a valid string`. |
+| `base_url` | string | REQUIRED (after merging) | – | Base for relative `start` and `go` values (§4.3.1). It is not checked as a URL. |
 | `blur` | list of strings | optional | `[]` | Selectors to blur in every scene (§7.4). |
 | `auth.hook` | path | optional | none | Hook defining `cookies(ctx)` (§7.3). |
 | `browser.executable` | path | optional | none | Chromium binary (§7.2). |
@@ -740,11 +763,14 @@ errors: `unknown key '<k>'` or `unknown key '<section>.<k>'`.
 | `style.logo` | path \| `false` | optional | none | Image shown on cards (§9). MUST exist. `false` hides a logo (§7.5). |
 | `style.card_template` | path | optional | none | HTML file that replaces the built-in card page (§9.3). MUST exist. |
 
+The other `style` keys (`caption`, `caption_template`, `cursor`, `highlight`,
+`zoom`, `frame`) are in §15.
+
 ### 7.2 Browser executable
 
 The browser is chosen in this order, and the first one set wins:
 
-1. the site's `browser.executable`;
+1. the `browser.executable` setting (a base file's or the scenario's);
 2. the `ANNAI_CHROMIUM` environment variable (if it is non-empty);
 3. Playwright's bundled Chromium.
 
@@ -767,10 +793,10 @@ The browser always runs headless. A launch failure is reported in phase
 
 ### 7.4 Style, blur, and validation
 
-The same `style` keys are allowed in the site file and in the scenario
+The same `style` keys are allowed in a base file and in the scenario
 (§2.1); paths resolve against the file that holds them. Values are checked
 at load, and an invalid one is an error at load naming the key, for example
-`site file <path>: style: key 'accent': invalid colour '<v>'` or
+`base file <path>: style: key 'accent': invalid colour '<v>'` or
 `style: key 'caption_font': invalid font '<v>'`.
 
 **Fonts** (`caption_font`, and a card's `font`):
@@ -806,14 +832,14 @@ pass there falls back to the default.
 
 **`blur`:**
 
-- The site's `blur` list and the scenario's `blur` list are combined.
+- The base files' `blur` lists and the scenario's `blur` list are added together: the bases' selectors first, then the scenario's, duplicates dropped. A scenario cannot remove a selector a base blurs, and `blur: []` does not clear it.
 - During recording, an init script adds one `<style id="annai-blur">` to
   every document, with one `<selector>{filter:blur(9px) !important}` rule
   per selector. It is re-inserted if the page removes it or replaces its
   `<html>` element. It applies inside top-layer elements (modal dialogs,
   popovers) too. This style is the only thing annai adds to a recorded page.
-- At build, the same rules are added to HTML and SVG stills before they are
-  rendered. Raster stills and cards are not blurred.
+- At build, the same rules are added to HTML and SVG stills and to email bodies
+  before they are rendered. Raster stills, cards and SMS screens are not blurred.
 - Blur is in the pixels before they reach the clip: the raw `.webm` never
   holds the unblurred element.
 - An invalid selector only disables its own rule.
@@ -824,13 +850,48 @@ pass there falls back to the default.
 Each style key is resolved on its own:
 
 1. the scenario `style` value, if set (not null);
-2. otherwise the site `style` value;
+2. otherwise the base file's `style` value (a later base over an earlier one);
 3. otherwise the default.
 
 For cards, a card's own key comes first (§9.2): card, then scenario
-`style`, then site `style`, then the default. `logo: false` at any level
+`style`, then base `style`, then the default. `logo: false` at any level
 hides the logo inherited from the levels below it. Captions use the
 effective `caption_font`; the ring and ripple use the effective `accent`.
+
+### 7.6 Merge rules
+
+`extends:` takes one path or a list. Later entries win over earlier ones, and
+the file that names them wins over all of them. A base may extend another
+base. A cycle is an error naming the files in the loop
+(`extends: cycle: tour.yaml -> base.yaml -> tour.yaml`). The path MUST stay
+inside the scenario dir (the folder of the file `annai` runs on, and below it):
+`..` escapes and symlinks that point out are errors.
+
+- Mappings merge key by key (`style`, `timing`, `output`, `audio`, `auth`,
+  `browser`, `devices` and every nested block).
+- Lists and scalars replace the base's value; `steps` and `formats` are never
+  appended to.
+- `blur` is the exception: it adds up (§7.4).
+- `null` keeps the base's value; it does not unset it. To switch something off
+  give an explicit value (`logo: false`, `music_volume: 0`).
+- `scenes` merge by name: the base's scenes first, in order, then the
+  scenario's new ones. A scene with the same name replaces the base's scene
+  whole. A `null` scene is an error.
+- `intro` and `outro` cards merge key by key, so a scenario cannot swap a
+  base's text card for an `html:` card or drop its `background`.
+- `languages:` and per-language sets are merged first and resolved once, on the
+  result (§17).
+
+Fingerprints follow the merged result, so editing a base re-records or
+rebuilds exactly what the same edit in the scenario would (§11.3).
+
+### 7.7 The old `site:` key
+
+`site: <name>` is an error: `key 'site': site files are gone: move
+sites/<name>.yaml into a base file and add "extends: <base>.yaml"`. To migrate,
+move `sites/<name>.yaml` next to the scenario as a base file, fix its relative
+paths and replace `site: <name>` with `extends: <base>.yaml`. Nothing is
+re-recorded or rebuilt.
 
 ---
 
@@ -842,7 +903,7 @@ effective `caption_font`; the ring and ripple use the effective `accent`.
 | --- | --- | --- | --- | --- |
 | setup | scene `setup:` | `setup(ctx)` | once per steps scene, before filming (§3.4) | ignored |
 | step | step `run:` | `step(page, ctx)` (where `page` is `ctx.page`) | when the step runs (§4.3.14) | ignored |
-| auth | site `auth.hook` | `cookies(ctx) -> list[dict]` | once per steps scene, first, not filmed (§7.3) | cookies to add |
+| auth | `auth.hook` | `cookies(ctx) -> list[dict]` | once per steps scene, first, not filmed (§7.3) | cookies to add |
 
 ### 8.2 Loading rules
 
@@ -888,7 +949,11 @@ Plain dicts are not accepted.
 | `page` | attribute | The Playwright `Page` being recorded. |
 | `scenario` | attribute | The loaded `Scenario` model. |
 | `scene` | attribute | Scene name (`str`). |
-| `base_url` | attribute | The site's `base_url`. |
+| `base_url` | attribute | The scenario's merged `base_url`. |
+| `lang` | attribute | The language being recorded as a canonical tag (`"es-US"`), or `None` without `languages:`. `ANNAI_LANG` holds the same tag in the environment while a hook runs (§17). |
+| `device` | attribute | `"desktop"`, `"phone"` or `"tablet"` (§14.1). |
+| `touch` | attribute | True on a phone or tablet, where `ctx.click` taps. |
+| `timing` | attribute | The scene's resolved `timing` block (§15.2). |
 | `mouse` | attribute | A stand-in for `page.mouse` whose moves and presses are logged: `move(x, y)` glides (§4.3.2); `down()` logs a click at the pointer and presses; `up()` releases; `click(x, y)` glides, logs a click and clicks. Extra keyword arguments are passed to Playwright (except to `move`, which ignores them). |
 | `resolve` | `resolve(locator) -> playwright Locator` | Resolves the locator as in §5.3. Does not wait (except for `"NN%"`). |
 | `url` | `url(path) -> str` | The URL rule from §4.3.1. |
@@ -1028,7 +1093,7 @@ caption.
 
 ### 10.1 Load-time errors (`ScenarioError`)
 
-**What happens.** The scenario and its site file are fully loaded before
+**What happens.** The scenario and its base files are fully loaded before
 anything else happens. The first problem found is reported on stderr as one
 message, and the process exits 2.
 
@@ -1036,16 +1101,18 @@ message, and the process exits 2.
 
 | Source | Form |
 | --- | --- |
-| file I/O | `cannot read scenario <path>: <reason>` / `cannot read site file <path>: <reason>` |
-| YAML | `scenario <path>: invalid YAML: <detail>` / `site file <path>: invalid YAML: <detail>` |
-| top level | `scenario <path>: expected a mapping at top level`, `scenario <path>: unknown key '<k>'`, `missing key 'site'`, `missing key 'scenes' (expected a mapping of scenes)` |
+| file I/O | `cannot read scenario <path>: <reason>` / `cannot read base file <path>: <reason>` |
+| YAML | `scenario <path>: invalid YAML: <detail>` / `base file <path>: invalid YAML: <detail>` |
+| top level | `scenario <path>: expected a mapping at top level`, `scenario <path>: unknown key '<k>'`, `missing key 'base_url'`, `key 'site': site files are gone: …` (§7.7), `extends: cycle: …`, `missing key 'scenes' (expected a mapping of scenes)` |
 | viewport | `viewport: …` (§2.2) |
 | style | `scenario <path>: 'style' must be a mapping`, `scenario <path>: unknown key 'style.<k>'`, `style: key '<k>': …` (§7.4) |
 | cards | `intro: …` / `outro: …` (§9.1) |
 | scene | `scene '<n>': <detail>` (§2.3, §3.1), including `scene '<n>': key '<k>': …` |
 | step | `scene '<n>', step <i>: <detail>`, where detail is `key '<k>': …`, `unknown verb '<k>'`, `more than one verb: …`, `empty step` or `step must be a mapping` |
 | other fields | `scenario <file name>: <dotted.loc>: <msg>[; …]` for `title`, `blur` |
-| site | `site file <path>: <detail>` (§7), including `site file <path>: style: key '<k>': …` |
+| base file | `base file <path>: <detail>` (§7), including `base file <path>: style: key '<k>': …`; after merging, `scenario <path> (with bases): <detail>`; with languages, a message that names the language (§17) |
+| settings blocks | `style: key 'caption.size': must be a whole number from 12 to 96, got 3000` and the like, naming the dotted key (§15, §16) |
+| device, email, SMS | `scene '<n>': key 'sms.name' is required` and the like (§14) |
 
 Missing files that are checked at load (§1.4) are reported as
 `key '<k>': file not found: <path>` inside these forms.
@@ -1069,7 +1136,7 @@ Missing files that are checked at load (§1.4) are reported as
 | `finish` | end-of-scene pause (§3.5) |
 | `save` | closing the context, finding the video, installing the clip, writing the timeline and sidecar |
 
-Cards and stills are never recorded, so they cannot fail here; their errors
+Cards, stills, email scenes and SMS scenes are never recorded, so they cannot fail here; their errors
 come at load or at build.
 
 **When a scene fails** in any phase except `save` or a `browser` failure
@@ -1121,9 +1188,10 @@ the order they are checked:
 | --- | --- | --- |
 | `annai` (no args) | help | 2 |
 | `annai --version` | `annai <version>` | 0 |
-| `annai record SCENARIO [SCENE…]` | per recorded scene: `✓ <scene> <secs>s` (stdout, 1 decimal place) or `✗ <scene> <message>` (stderr); per card or still: `- <scene> (rendered at build)` (stdout) | 0 if every recorded scene succeeded; 1 if any failed; 2 on a load error or an unknown scene name |
-| `annai status SCENARIO` | one line per scene in build order: `<name padded>  <state padded>  <hint>` (§11.5), trailing spaces removed | 0; 2 on a load error |
-| `annai build SCENARIO [--strict] [--max-size SIZE]` | the output path on stdout; `warning: <msg>` on stderr | 0 on success; 1 on a `BuildError`; 2 on a bad `--max-size` (checked before the scenario is loaded) or a load error |
+| `annai record SCENARIO [SCENE…] [--lang TAG]` | per recorded scene: `✓ <scene> <secs>s` (stdout, 1 decimal place) or `✗ <scene> <message>` (stderr); per card, still, email or SMS scene: `- <scene> (rendered at build)` (stdout); with languages, one block per language headed by its tag | 0 if every recorded scene succeeded; 1 if any failed; 2 on a load error or an unknown scene name |
+| `annai status SCENARIO [--lang TAG]` | one line per scene in build order: `<name padded>  <state padded>  <hint>` (§11.5), trailing spaces removed | 0; 2 on a load error |
+| `annai build SCENARIO [--strict] [--max-size SIZE] [--lang TAG]` | the output path on stdout (then the webm and gif paths, if `output.formats` lists them); `warning: <msg>` on stderr | 0 on success; 1 on a `BuildError` or a failed voice download; 2 on a bad `--max-size` (checked before the scenario is loaded), a bad `--lang` or a load error |
+| `annai voices [NAME…] [--get]` | the engines and voices annai finds, or the named voices, or download progress (§16.2) | 0; 1 on a failed download; 2 on a misspelt name or `--get` with no name |
 
 More detail:
 
@@ -1134,7 +1202,7 @@ More detail:
   …`. Valid names include `_intro` and `_outro` when they are defined.
 - **`record` order.** Named scenes are recorded in the order given, and a
   name given twice is recorded twice. With no names, every scene is recorded
-  in build order. Cards and stills are skipped (no browser is started for
+  in build order. Cards, stills, email and SMS scenes are skipped (no browser is started for
   them) and do not affect the exit code.
 - **`record` keeps going.** A failed scene does not stop the run.
 - **`build` warnings.** During the build, only warnings of category
@@ -1159,8 +1227,10 @@ All files are under `<scenario dir>`:
 | `clips/<scenario>/<scene>.json` | record | Sidecar (§11.3). |
 | `clips/<scenario>/<scene>.fail.png` | record (on failure) | Failure screenshot. Removed after the next successful record of that scene. |
 | `clips/<scenario>/<scene>-<name>.png` | `screenshot` step | Never removed by annai. |
-| `clips/<scenario>/render/<key>.png` | build | Render cache: captions, cards, HTML and SVG stills (§11.6). |
+| `clips/<scenario>/render/<key>.png` | build | Render cache: captions, cards, stills, email and SMS screens, frames (§11.6). |
+| `clips/<scenario>/voice/<key>.wav` | build | Spoken captions made by `audio.tts`, keyed by the engine setting and the text (§16.2). |
 | `out/<scenario>.mp4` | build | Output video. Replaced by each successful build. |
+| `out/<scenario>.webm`, `out/<scenario>.gif` | build | The other `output.formats`, transcoded from the mp4 (§15.5). |
 | `out/<scenario>.json` | build | Build manifest (§11.4). |
 
 Temporary files, removed on success and on failure:
@@ -1170,7 +1240,9 @@ and `out/.<scenario>.json.part`. Every JSON file is written to its `.part`
 file and moved into place, so a reader sees the old file or the new one,
 never a torn write.
 
-Cards and stills have no clip, timeline or sidecar. Clips left over from
+With `languages:` every path under `clips/<scenario>/` and `out/` gains the language: `clips/<scenario>/<lang>/…` and `out/<scenario>.<lang>.<ext>` (§17).
+
+Cards, stills, email scenes and SMS scenes have no clip, timeline or sidecar. Clips left over from
 scenes that are now cards or stills, or from removed scenes, are ignored.
 
 **How a recording is installed:**
@@ -1263,7 +1335,7 @@ not change a fingerprint. A file that is not set hashes as empty bytes; a
 file that is set but cannot be read hashes as the marker
 `<annai:missing-file>`.
 
-**Record fingerprint** (steps scenes only; `None` for cards and stills):
+**Record fingerprint** (steps scenes only; `None` for cards, stills, email and SMS scenes):
 what changes the recording. A mismatch makes the scene `stale`.
 
 - Parts, in order:
@@ -1275,34 +1347,52 @@ what changes the recording. A mismatch makes the scene `stale`.
      counts). Durations are floats, locators are expanded;
   3. `viewport` as `[w, h]`;
   4. `base_url`;
-  5. the site's `blur`;
+  5. the base files' `blur`;
   6. the scenario's `blur`;
-  7. the `auth.hook` path.
+  7. the `auth.hook` path;
+  8. with `languages:`, the language; on a phone or tablet scene, the device;
+  9. the record-side settings: `timing.glide_speed`, `glide_min`, `glide_max`,
+     `click_pause`, `scroll_pause`, `settle`, `drag_pause` and `step_hold`,
+     `output.scale`, and `style.caption.position` for a scene with a
+     `highlight` or `run` step or a `setup`.
+- Parts 2 and 3 also leave out the step `zoom:` key and the value of a `zoom`
+  step (a `zoom` step itself counts, like a `caption` step). On a phone or
+  tablet scene `viewport` is the page viewport: the device screen less its
+  status and address bars (`style.frame.url: false` makes it taller).
 - Files, in order: `setup`, each `run` file in step order, `auth.hook`.
-- Style is not included.
+- Style is not included, except as listed in part 9.
 
 **Compose fingerprint** (every scene): what changes only the overlay or an
 image clip. A mismatch with the manifest makes the scene `rebuild`.
 
 - Parts for every scene: `COMPOSE_FORMAT` (1); `viewport`; the effective
-  caption font and accent after sanitising (§7.4, §7.5).
+  caption font and accent after sanitising (§7.4, §7.5); the compose-side
+  settings (the rest of `timing`, `output`, `audio`, `style.caption`, `cursor`,
+  `highlight`, `zoom` and `frame`, §15, §16); the language; and whether a
+  framed scene is laid out around its caption (a hook caption counts).
 - Steps scene: the scene `caption` and, for each step, `[index, caption]`
   (the `caption` verb's text or the step's `caption` modifier).
 - Still: its path, `hold` and `caption`; for `.html`, `.htm` and `.svg`
-  stills also the site and scenario `blur` lists. File: the still.
+  stills also the base files' and the scenario's `blur` lists. File: the still.
+- Email scene: the still's file (an `.eml`'s bytes), the `email:` header fields
+  and the device. SMS scene: every key under `sms:`, and the device. Touch
+  scene: the device, its screen size and bars.
 - Card: the card's fields (an image `background` as a portable path), the
   effective style. Files: the effective logo (card, else style; none if
   `false`), the background image, the `html` file, the effective
   `card_template`.
 - Last, for every scene: the names and bytes of the built-in page templates
-  (`annai/assets/*.html`: `caption.html`, `card.html`).
+  (`annai/assets/*.html`: `caption.html`, `card.html`, `mail.html`,
+  `device.html`, `frame.html`, `sms.html`). Spoken captions add the preset
+  string (or argv), the bytes of a piper voice's `.onnx.json` and the size of
+  its `.onnx`, never where it is installed (§16.2).
 
 **Consequences.** Equivalent ways of writing the same thing give the same
 fingerprints: `".x"` and `{css: ".x"}`, or `3s` and `3`. Editing a caption
 (scene, step or verb), the caption font, the accent, a logo, card text or
 styling, a template, or a still changes only the compose fingerprint. Editing
 steps, holds on a steps scene, `start`, `setup`, hook files, `base_url`,
-`blur` or the auth hook changes the record fingerprint. `viewport` is in
+`blur`, the auth hook or a record-side setting changes the record fingerprint. `viewport` is in
 both. Changing the order of scenes changes no fingerprint, but makes every
 scene `rebuild` (§11.5).
 
@@ -1339,7 +1429,7 @@ scene `rebuild` (§11.5).
 - `scenes` lists every scene in build order.
 - `record` and `take` come from the sidecar of the clip the build used (not
   the current record fingerprint), so a stale scene that is built stays
-  `stale`. They are null for cards and stills.
+  `stale`. They are null for cards, stills, email and SMS scenes.
 - `compose` is the compose fingerprint when the build started.
 - `max_size` is the `--max-size` byte cap, or null.
 
@@ -1358,8 +1448,8 @@ For each scene in build order, the first matching row wins:
 | `rebuild` | The mp4 does not exist; or the manifest is absent; or its scene names, in order, differ from the current ones (a scene added, removed, renamed or moved); or this scene's entry differs from `{record, take}` of the current sidecar plus the current compose fingerprint (a new take, or a compose change). | `run annai build (no re-record needed)` |
 | `ok` | Otherwise: the mp4 was built from this clip with the current captions, style and files. | none |
 
-Cards and stills are never `missing` or `stale`; before the first build they
-are `rebuild`. A re-record with unchanged inputs gives a new take, so the
+Cards, stills, email scenes and SMS scenes are never `missing` or `stale`;
+before the first build they are `rebuild`. A re-record with unchanged inputs gives a new take, so the
 scene is `rebuild` (not `ok`) until the next build. A build leaves a stale
 scene `stale`.
 
@@ -1375,10 +1465,16 @@ scene `stale`.
      and the hook captions, relative to `start` and clipped to
      `[0, end - start]`;
    - card: a render job for the built-in or template card HTML, or the
-     `html` file; duration = the card's `hold` or 3.0 s;
+     `html` file; duration = the card's `hold` or `timing.card_hold`;
    - still: a render job for an HTML or SVG still (with blur), or nothing
-     for a raster image; duration = `hold` or 3.0 s; its caption spans the
-     whole still.
+     for a raster image; duration = `hold` or `timing.still_hold`; its
+     caption spans the whole still;
+   - email scene: a render job for the mail window (desktop) or the header
+     strip and body (touch), §14.4;
+   - SMS scene: a render job for the messaging screen, §14.5;
+   - framed scenes (a browser or plain window, a mail window, a phone or
+     tablet) also get a frame render, and the frame and caption are laid out
+     together, §14.6.
    Each distinct caption text is one render job.
 3. **Render.** Each job is rendered to `clips/<scenario>/render/<key>.png`
    unless that file exists. `<key>` is a SHA-256 over the job's HTML (or the
@@ -1392,18 +1488,23 @@ scene `stale`.
    - steps scene: cut the clip to `[start, min(end, clip length)]`; fail if
      its frame size is not the viewport; draw, bottom to top, the highlight
      rings, the captions (bottom centre), the click ripples and the cursor
-     (§4.3.2–§4.3.10); fade in and out over 0.4 s;
+     (§4.3.2–§4.3.10); fade in and out over `timing.fade`;
    - card or still: an image clip of the PNG (or the Pillow-fitted raster
-     image) for its duration, with its caption, faded in and out over 0.4 s.
+     image) for its duration, with its caption, faded in and out over `timing.fade`.
+   The page, spotlight, ring, ripple and cursor move with the camera when
+   `zoom` is active; captions, frames and fades stay put (§15.7).
 5. **Encode.** Concatenate the scenes end to end, with no transitions, and
-   encode once: libx264, preset medium, `yuv420p`, `+faststart`, 25 fps, no
-   audio, through MoviePy's bundled imageio-ffmpeg binary. All frames MUST be
+   encode once: libx264, preset medium, `yuv420p`, `+faststart`, 25 fps,
+   with AAC audio when `audio` is configured (§16), through MoviePy's bundled imageio-ffmpeg binary. All frames MUST be
    the same size; mixed sizes are rejected.
    - **Default:** CRF 23.
    - **With `--max-size S`:** total = the sum of the composed scene
      durations. If total is ≤ 0, the build fails. Otherwise the video
      bitrate is `floor(S × 8 × 0.95 / total)` bit/s, single pass. The result
-     is close to S but not guaranteed to be under it.
+     is close to S but not guaranteed to be under it. `--max-size` applies to
+     the mp4 only.
+   - **Other formats.** `output.formats` may add `webm` (VP9, Opus when there
+     is audio) and `gif`, both transcoded from the finished mp4 (§15.5).
 6. **Install.** The mp4 is written to `out/.<scenario>.part.mp4` and moved
    over `out/<scenario>.mp4`. Then the manifest is written. Then cached PNGs
    in `render/` that this build did not use are deleted.
@@ -1414,9 +1515,9 @@ is pruned (§10.3).
 
 ### 11.7 Requirements
 
-- Playwright 1.61 or newer: the recorder reads the video origin from
-  `page.screencast` frame timestamps (§3.6), which 1.61 added. The package
-  requires `playwright>=1.61`.
+- Playwright 1.66 or newer: the recorder reads the video origin from
+  `page.screencast` frame timestamps (§3.6). The package requires
+  `playwright>=1.66`.
 - Recording needs Playwright's Chromium and its ffmpeg (`playwright install
   chromium`, or `playwright install ffmpeg` with a custom executable). The
   build needs no system `ffmpeg` or `ffprobe`: MoviePy uses the bundled
@@ -1432,8 +1533,9 @@ limits remain:
 - **Blur is in the page.** It is the one thing annai adds to a recorded page
   (§7.4). It stays there on purpose: it must hide data before it reaches a
   frame.
-- **The caption bar can cover the page.** Captions are drawn over the bottom
-  of the video. `highlight` scrolls its target clear of the bottom
+- **The caption bar can cover the page.** In an unframed scene captions are
+  drawn over the bottom of the video (a framed scene is laid out around its
+  caption, §14.6). `highlight` scrolls its target clear of the bottom
   `CAPTION_CLEARANCE` (140 px), whether or not a caption is showing; other
   verbs do not.
 - **Raw waits freeze the ring.** The ring is sampled only during `ctx` waits
@@ -1466,7 +1568,7 @@ change.
    pydantic's raw multi-line message prefixed with `scene '<n>':`. An extra
    locator key gives `Extra inputs are not permitted` without naming the key.
    An unknown step key is reported as `unknown verb '<k>'`. `missing key
-   'site'`, `missing key 'scenes'` and card errors (`intro: …`) have no file
+   'base_url'`, `missing key 'scenes'` and card errors (`intro: …`) have no file
    prefix. When there are several unknown keys, only the first in sorted
    order is reported.
 2. **`caption: null` depends on where it is.** As a verb it clears the
@@ -1474,12 +1576,13 @@ change.
    (§4.1). Use `""` to clear.
 3. **`title` is not used.** It is validated as a string, but it is not shown
    on cards, written to video metadata or fingerprinted.
-4. **`site` is not validated.** Any value is converted with `str()` and
-   joined into `sites/<value>.yaml`, so `../x` or `a/b` reach outside
-   `sites/` or into subfolders, and numbers are accepted.
+4. **`extends:` paths are checked, but not their contents beyond the keys.** A
+   base that loads can still hold values that only fail after merging; those
+   errors say `(with bases)` and may not name the file that wrote the key
+   (§7).
 5. **`browser.executable` does not search `PATH`.** A bare name such as
-   `chromium` is resolved against the site directory. Give an absolute path,
-   or a `~` path.
+   `chromium` is resolved against the directory of the file that holds it. Give
+   an absolute path, or a `~` path.
 6. **Locator edge cases.** An out-of-range integer `nth` waits the full 10 s
    timeout, while `"NN%"` fails at once. `nth: true` is read as 1. `css: ""`
    and `text: ""` in mapping form pass load. `fill` and `select` convert
@@ -1491,3 +1594,866 @@ change.
    loaded by HTML stills, `html` cards and card templates, and modules that
    hooks import do not affect status (§11.3). Re-record, or edit the HTML
    file, after changing them.
+9. **Devices.** There are no landscape phones and no device variants (iPhone,
+   Pixel, notch styles); the tablet may be landscape. The status bar always
+   shows `9:41` and full signal. A very long caption beside a phone wraps into
+   a tall box that can run off the canvas. `drag` on a touch device uses mouse
+   events. The address bar follows `start` and `go` steps only.
+10. **Email and SMS scenes.** Email scenes show no attachments, threads or
+    reply UI, and have no Gmail or Outlook look. SMS scenes are a still screen:
+    no animation, images, reactions, receipts or group chats.
+11. **Output.** The build re-encodes the whole video every time. `webm` and
+    `gif` are transcoded from the finished mp4, and `--max-size` applies to the
+    mp4 only. 4k output is slow. `output.scale: 2` roughly quadruples the pixels
+    to decode, and recording at 2x on a slow or busy machine may drop frames.
+12. **Captions and layers.** In staged scenes (a frame, a resized canvas or a
+    moving camera) captions stack above the cursor; in pass-through scenes
+    they are drawn below it. Remote URLs in a `caption_template`,
+    `card_template` or HTML still are neither offline nor fingerprinted.
+13. **Audio.** A voice that outruns its scene freezes the picture (§16.1); add
+    a `hold:` and re-record for a live one. Clips recorded by an older annai
+    have no focus boxes, so zoom falls back to a fixed scale at a point.
+14. **Languages.** Right-to-left layout is not mirrored in boxes, cards and
+    captions (§17).
+
+---
+
+## 14. Devices, frames, email and SMS scenes
+
+Load errors are prefixed as in §10.1: a scene's with `scene '<n>': `, a scenario's with
+`scenario <path>: `, a style block's with `style: `.
+
+### 14.1 `device` and `devices`
+
+| Key | Where | Type | Default | Validation | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `device` | top level, base file, scene | string \| null | null | One of `desktop`, `phone`, `tablet`, else `key 'device': must be one of desktop, phone, tablet, got <v>`. | The device a scene is filmed on. |
+| `devices` | top level, base file | mapping \| null | none | A mapping, else `key 'devices': must be a mapping`. Only `phone` and `tablet`: `unknown key 'devices.<k>'`. Each a mapping (`key 'devices.<k>': must be a mapping`) with only `viewport` (`unknown key 'devices.<k>.<j>'`). | Tunes the presets. |
+| `devices.phone.viewport` | as `devices` | `WxH` | `390x844` | As §2.2, named `key 'devices.phone.viewport'`; MUST be portrait (`must be portrait (width < height), got WxH`) and at least 94 px tall (`must be taller than its bars (at least 94 px), got WxH`). | The phone's whole screen, bars included (§14.3). |
+| `devices.tablet.viewport` | as `devices` | `WxH` | `820x1180` | As §2.2; portrait or landscape; at least 90 px tall. | The tablet's whole screen, bars included. |
+
+- **Precedence.** A scene's device is its own `device`, else the scenario's (bases merged in,
+  the scenario winning), else `desktop`. Cards are always desktop. `devices` merges per key.
+  A null value counts as not set.
+- **Desktop by default.** With no `device` anywhere, an explicit `device: desktop`, or a
+  `devices` block and no touch scene, every scene is a desktop scene.
+- **Desktop** is the scenario's `viewport` and `style.frame`. The canvas, the UI scale `u`
+  (§14.6), captions and cards stay tied to the scenario's `viewport` and `output.size` on
+  every device.
+- **Recording a touch scene** (`phone`, `tablet`). The scene gets its own browser context:
+  `viewport` the page viewport (the screen less its bars, §14.3), `screen` the device
+  viewport, `is_mobile` and `has_touch` true, `device_scale_factor` and the video size from
+  `output.scale`, and a generic Chrome 131 Android user agent, with the `Mobile` token on the
+  phone only. The auth hook's cookies are added to it as to any scene.
+- **Touch model.** `click` scrolls the target into view and taps it (`locator.tap()`); no
+  pointer glides. `click`, `fill` and `select` log a tap at the element's centre, drawn as
+  the tap marker: a 16 px disc (times `cursor.size` and the scale) that presses to 85% on its
+  second frame and fades from 85% to 25% opacity over four frames, with the click ripple
+  when `cursor.ripple` is on. `hover` hovers, with no marker; `drag` uses mouse events.
+  `cursor.style` is ignored. Hooks can read `ctx.device` and `ctx.touch`.
+- **Record side.** A touch scene's device and its page viewport are in its record
+  fingerprint: switching a scene's device, changing a device viewport, or anything that
+  changes its bars (`frame.url: false`, §14.3) makes that scene `stale`.
+
+### 14.2 `style.frame`
+
+The block lives under `style:` in a base file or the scenario, never in a scene's `style`
+(it is video-wide). Each key is compose-side (a change gives `rebuild`), except as noted in
+§14.3. Errors read `style: key 'frame.<k>': <message>`.
+
+| Key | Type | Default | Validation | Meaning |
+| --- | --- | --- | --- | --- |
+| `window` | string | `none` | `none`, `browser` or `plain`, else `must be one of none, browser, plain, got <v>` (so `phone`, `tablet` and `mail` cannot be written) | The desktop frame: a browser window with a title bar, a plain rounded window, or none. |
+| `title` | string | none | `must be a string` | The browser title bar's text. |
+| `url` | bool \| string | `true` | `must be true, false or a string` | `true`: the scene's URL; `false`: no address field (and no device address bar); a string: shown as written. |
+| `host` | string | none | a host name with an optional `:port` (1-65535), no scheme, path or spaces: `must be a host name with an optional :port, got <v>` | Replaces `base_url`'s host and port in a shown URL (a missing port is the scheme's default); other hosts are shown unchanged. |
+| `theme` | string | `light` | `light` or `dark` | Title bar, mail window, device body, status and address bars. |
+| `padding` | integer | 48 with a window, else 0 | 0-400: `must be a whole number from 0 to 400, got <v>` | CSS px around the window or device, times `u`. |
+| `radius` | integer | 12 | 0-40 | Corner radius of a `browser`, `plain` or mail window. Not of a device (§14.3). |
+| `shadow` | bool | `true` | `must be true or false` | The drop shadow. |
+| `background` | string | `#64748b` with a window, else `#000` | a colour, or an image path that exists (`not a colour, and file not found: <path>`) | Behind the window or device. |
+
+- **Per-scene windows.** A phone or tablet scene is drawn in its device and a desktop email
+  scene (§14.4) in a mail window, whatever `window` is, `none` included. These internal
+  windows count as a window for the defaults: `padding` 48 and `background` `#64748b` when
+  not set.
+- A frame or a resized canvas puts every scene on the staged path (drawn frame by frame
+  rather than passed through).
+
+### 14.3 Device frames and bars
+
+- **Geometry.** The device (screen plus bezel) is contained in the canvas less `padding * u`
+  on each side (on the caption's edge, the caption band when it is larger, §14.6) and
+  centred; nothing is cropped. The bezel is 2.5% of the screen's short side on a phone and
+  3.5% on a tablet, scaled with the fitted size (at least 1 px). The body's corner radius
+  is 10% of its short side on a phone and 7% on a tablet; the screen's is the body's less
+  the bezel. None of this follows `u` or `frame.radius`.
+- **Look.** The body is `#e4e5ea` (light theme) or `#1b1b1f` (dark), with a camera dot 0.4
+  of the bezel wide centred on the top bezel, a 1 CSS px rim just outside the body
+  (`rgba(0,0,0,.12)` around a light body, `rgba(255,255,255,.18)` around a dark one) and,
+  with `shadow`, a drop shadow.
+- **Bars.** From the top of the screen: a status bar on every touch scene except a raster
+  still (28 CSS px on a phone, 24 on a tablet), then a 44 px address bar on a web (steps)
+  scene unless `frame.url` is `false`, or a 64 px header strip on an email scene. An HTML or
+  SVG still and an SMS scene have the status bar only; a raster still (`.png`, `.jpg`, ...)
+  has none, since it is taken to be a full-screen screenshot.
+- **Status bar.** `9:41` at the left; signal, Wi-Fi and battery glyphs at the right.
+  Colours by theme: `#1c1c22` on `#e9e9ee` (light), white on `#0b0b0e` (dark); an SMS
+  scene sets its own (§14.5). Its side padding is `max(screen corner radius, 5% of the
+  screen width)`, so the clock and glyphs clear the rounded corners.
+- **Address bar.** A pill with a lock glyph and the host only (no path or query), from the
+  same rules as the desktop address field: `frame.host` replaces `base_url`'s host, a `go`
+  to another site shows that site's host, a string `url` is shown as written. Like the
+  desktop field it follows `start` and `go` only.
+- **Page size.** The page a touch scene records or renders is the screen less its bars:
+  390x772 for a default phone web scene (390x816 with `url: false`), 390x752 for an email
+  body, 390x816 for an HTML still; 820x1112 for a default tablet web scene. HTML and SVG
+  stills render at that size without mobile emulation. A raster still sets the screen's
+  shape instead: the device is built around the image's aspect ratio and the image fills the
+  screen.
+- **Status.** The bars' sizes are record-side for web scenes (`frame.url: false` makes
+  phone and tablet web scenes `stale`); their look is compose-side.
+
+### 14.4 Email scenes
+
+A still scene is an email scene when it has an `email` key or its `still` ends in `.eml`
+(case-insensitive).
+
+| Key | Type | Default | Validation |
+| --- | --- | --- | --- |
+| `email` | mapping \| null | null | Only on a still scene (`'email' is only allowed on a still scene`) whose file is `.html`, `.htm` or `.eml` (`key 'email': needs an .html, .htm or .eml still`); a mapping (`key 'email': must be a mapping`); only the keys below (`unknown key 'email.<k>'`). |
+| `email.from`, `email.to`, `email.subject`, `email.date` | text \| null | not shown | A string, number or date (taken as its text); anything else `key 'email.<k>': must be a string`. A null key is dropped. |
+
+- An `.eml` still is parsed with Python's `email` package: its From, To, Subject and Date
+  fill the header and the scene's `email` keys override them. The body is the `text/html`
+  part, else the `text/plain` part escaped with its line breaks kept; `cid:` images resolve
+  from the message's parts; attachments are not shown.
+- **Desktop:** a mail window (§14.2) with the subject in its 40 px title bar, then a header
+  block of From (display name bold, address muted), To and Date over a divider, each line
+  only when set, the block as tall as its lines. It uses `background`, `padding`, `theme`,
+  `radius` and `shadow`.
+- **Touch:** a 64 px strip under the status bar: the subject in bold, then sender and date
+  on one line. The body does not scroll.
+- **Rendering:** offline, JavaScript off, within 15 s. The top frame loads the still once;
+  other navigations are ignored. `data:` loads; for an `.html` still only images,
+  stylesheets and fonts inside its folder load; frames, `<object>`/`<embed>`, directory
+  listings and remote loads are blocked. Blur selectors apply. A failure or timeout is an
+  error at build naming the scene, and nothing is cached.
+- Compose-side: the header keys and the `.eml` bytes are in the compose fingerprint.
+
+### 14.5 SMS scenes (`sms`)
+
+A scene with a non-null `sms` mapping shows a phone messaging screen built from YAML. It is
+not recorded (`annai record` prints `- <n> (rendered at build)`), is never `missing` or
+`stale`, and edits to it give `rebuild`.
+
+| Key | Type | Req. | Default | Validation | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `sms` | mapping | – | – | A mapping, else `key 'sms': must be a mapping`; only the keys below, else `unknown key 'sms.<k>'` (`delivered` included). Null keys are dropped first. | The screen. |
+| `sms.look` | string | optional | `android` | `android` or `ios`, else `key 'sms.look': must be android or ios, got <v>` | The look. |
+| `sms.name` | text | REQUIRED | – | `key 'sms.name' is required`; not text: `key 'sms.name': must be a string`; blank: `key 'sms.name': must not be empty` | The contact, in the app bar (iOS: under the avatar). |
+| `sms.time` | text | optional | none | not text: `key 'sms.time': must be a string` | The separator above the first message. |
+| `sms.accent` | string | optional | Android: the project's `style.accent` if it is `#rgb`/`#rrggbb`, else `#0f9d76`; iOS: `#0a84ff` | `#rgb` or `#rrggbb`, else `key 'sms.accent': must be a hex colour (#rgb or #rrggbb), got <v>` | Android: app bar and outgoing bubbles; iOS: avatar, chevron, send button and outgoing bubbles. |
+| `sms.placeholder` | text | optional | Android `Text message`, iOS `Text Message` (English in every language) | not text: `key 'sms.placeholder': must be a string` | The composer's hint. |
+| `sms.messages` | list | REQUIRED | – | absent or `[]`: `key 'sms.messages': needs at least one message`; not a list: `key 'sms.messages': must be a list of messages`; an item that is not a one-key mapping `them:` or `me:` with a text: `sms message <i>: must be one key, them or me, with a text` (1-based); a blank text: `sms message <i>: the text is empty` | The conversation, oldest first; `them` left and grey, `me` right on the accent. |
+
+- "Text" is a string, or a YAML number or date taken as its text with `str()` (so an
+  unquoted `8:02` becomes `482`: quote times). Booleans, lists and mappings are not text.
+  Every value MAY be a per-language set.
+- **Scene rules.** `sms` cannot be combined with `still`, `steps`, `start`, `setup` or
+  `email` (`'sms' cannot be combined with '<k>'`). The scene MAY have `caption`, `hold`,
+  `voice`, `style` and `device`. `hold` defaults to `timing.still_hold` (3 s) and MUST be
+  greater than 0 (`key 'hold': must be greater than 0 on an SMS scene, got <v>`). The
+  scene's device (scene, scenario or base) MUST be `phone` or `tablet`, else
+  `scene '<n>': key 'sms': needs device: phone or tablet`, checked after the merge.
+- **Screen.** `annai/assets/sms.html`, filled in by `annai/sms.py` and rendered at build
+  offline with JavaScript off at the screen less the status bar; it loads nothing and is not
+  blurred. Every text is HTML-escaped. Android: the status bar is the accent with each
+  channel times 0.85, with white glyphs; an app bar on the accent (back arrow, name, call,
+  menu); a composer pill and a round outlined send button. iOS: the status bar stays
+  `#e9e9ee` with `#1c1c22` glyphs whatever `frame.theme` is; a pale header (back chevron,
+  a 44 px avatar with the name's initial on the accent, the name under it); a tail on the
+  last bubble of each group; a rounded field with a round accent send arrow inside it.
+- **Layout.** Same-side runs group with tighter spacing. Bubbles are at most 74% of the
+  screen's width on a phone, 60% on a tablet; text keeps line breaks, collapses runs of
+  spaces and breaks long words; a wrapped bubble is as wide as its longest line (CSS anchor
+  positioning, Chromium 131 or newer). A conversation that fits starts at the top; a taller
+  one is bottom-anchored, the oldest messages cut off under the header. The name, time,
+  bubbles and composer hint have `dir="auto"`; bubbles keep their sender's side in any
+  direction.
+- **Fingerprint.** The parsed `sms` mapping and the bytes of `sms.html` are in the compose
+  fingerprint.
+
+### 14.6 Caption placement in framed scenes
+
+`u`, the UI scale, is the canvas's short side over the scenario viewport's; caption
+lengths are CSS px times `u`. A scene is *captioned* when it draws a frame (a `browser`,
+`plain` or mail window, a phone or a tablet) and has non-blank caption text: its
+`caption`, a step's `caption:`, a `caption` step, or, for a recorded scene, a
+`ctx.caption` in its timeline. Cards, unframed scenes and uncaptioned framed scenes keep
+the centred caption (§4.3.10) and the frame's usual layout.
+
+- **Phone.** The phone keeps the size and place it has without a caption. The caption box
+  is placed with its left edge `margin * u` from the canvas's left and its bottom edge
+  `margin * u` from the bottom (top edge from the top with `position: top`). Its maximum
+  width is `phone_left - round(margin * u) - round(32 * u)` canvas px, or the configured
+  `max_width` when narrower. Its text has `dir="auto"`, `text-align: start` and
+  `overflow-wrap: anywhere`. A `caption_template` receives that width as `{{max_width}}`
+  and nothing else changes for it. When the width would be under `round(160 * u)` (for
+  example on a portrait canvas), the phone is laid out like a tablet instead.
+- **Tablet, desktop window, mail window (and the phone fallback).** The frame is contained
+  in the canvas less a caption band at the caption's edge, `ceil((margin + 24 + 1.25 * size
+  + 16) * u)` px, which replaces `padding * u` on that edge when it is larger, and centred
+  between the two insets. A `size` outside 12-96 counts as 31. With the defaults the band is
+  100.75 CSS px. A caption of two or more lines MAY overlap the frame's edge.
+- When the padding and the band leave no room, the error at build reads
+  `style.frame.padding <p> and the caption band leave no room for the page on the WxH canvas`.
+- **Compose-side.** The page and the recording are unchanged. A captioned scene's compose
+  fingerprint adds `["caption_band", 1]`, so gaining or losing its caption gives `rebuild`.
+  `highlight`'s record-side clearance band (§4.3.9) is unchanged, phones included.
+
+### 14.7 Status summary
+
+| Change | Status |
+| --- | --- |
+| a scene's `device`, a device viewport, `frame.url: false` on a touch web scene | `stale` (that scene) |
+| any other `style.frame` key, the device of a still, `email`, `sms`, a framed scene's first or last caption, `device.html`, `mail.html`, `sms.html` | `rebuild` |
+| adding a touch scene to a video | its desktop scenes MAY `rebuild`; nothing is re-recorded |
+
+---
+
+## 15. Customization blocks
+
+Settings live in blocks: `timing`, `output` and `audio` are top-level keys of the scenario or a base file; `caption`, `cursor`, `highlight`, `zoom` and `frame` live under `style:`. A scene's own `style:` may set `caption`, `cursor`, `highlight` and `zoom` for that scene only. Per key, the scene wins over the scenario, the scenario over the base file, and the base file over the default. A `null` value means "not set". Unknown keys and out-of-range values are load errors naming the dotted key (`style: key 'caption.size': must be a whole number from 12 to 96, got 3000`), exit 2. A file named by a key (music, a frame background) MUST exist. Each key is either record-side (a change needs a re-record) or compose-side (a change needs a rebuild); see §11.5 and §15.8.
+
+### 15.1 Captions
+
+
+<!-- fragment -->
+```yaml
+style:
+  caption_font: Inter
+  caption:
+    position: top                       # top | bottom (default bottom)
+    size: 28                            # font size in px, 12-96 (default 31)
+    color: "#0f172a"                    # text (default #fff)
+    background: "rgba(255,255,255,.92)" # the box (default rgba(20,16,24,.86))
+    max_width: 70%                      # px (200-4000) or NN% (10-100) (default min(1500px, 90vw))
+    margin: 40                          # px from the canvas edge, 0-400 (default 22)
+  caption_template: ./caption.html      # optional, replaces the built-in page
+```
+
+With the defaults the caption is pixel for pixel what it always was. A
+`caption_template` is an HTML file filled in one pass from `{{text}}`
+(required, HTML-escaped), `{{font}}`, `{{size}}`, `{{color}}`, `{{background}}`,
+`{{max_width}}`, `{{accent}}`, `{{width}}` and `{{shadow}}`. Unknown
+placeholders and a missing `{{text}}` are load errors. Mind the units:
+`{{size}}` and `{{max_width}}` are CSS lengths (`31px`, `min(1500px, 90vw)`),
+`{{width}}` is the canvas width in CSS px with its unit (`1920px`), and
+`{{shadow}}` is a bare number of px. The page needs an element with
+`id="wrap"` (the PNG is cut from it, on a transparent background) and should
+leave `{{shadow}}` px of transparent room on each side, as the built-in page
+does. Use the placeholders in `<style>` and text, not inside a double-quoted
+attribute (`{{font}}` contains double quotes). A template can load URLs, but
+those are not offline and not fingerprinted; the template's own bytes are.
+
+The caption is centred on the video canvas, `margin` px from its top or
+bottom edge. Caption lengths (`size`, `margin`, `max_width` and the ones below) are CSS px
+of the scenario's `viewport`, multiplied on the canvas by the UI scale: the canvas's short
+side over the viewport's (1 when the canvas is the viewport's size; 2 with `output.scale: 2`
+and no `size`; 1.5 for a 1280x720 viewport built at `size: 1080p`). In a framed scene (a `browser` or `plain` window, a mail window, a
+phone or a tablet) with at least one caption (a `caption:` in the scenario, or one a
+hook sets with `ctx.caption`), the caption and the frame share the canvas:
+
+- **Phone:** the phone keeps its size and place, and the caption moves beside it,
+  to the lower left of the canvas (upper left with `position: top`): its left edge
+  `margin` px from the canvas's left, and at most as wide as the room left of the
+  phone less `margin` and a 32 px buffer (48 canvas px at a UI scale of 1.5), whatever
+  `frame.padding` is (or `max_width`, when that is narrower). Its text aligns to the start
+  of its own direction (left for English, right for Arabic or Hebrew); the box itself stays
+  at the left. A long caption wraps onto
+  more lines inside that width, a long unbroken word such as a URL is broken to fit, and
+  the caption never reaches the phone. The column is narrow: at the default `size` even a
+  short caption may take two lines (lower `size` or `margin` to fit more).
+  Where there is less than 160 px of room (a portrait canvas), the phone is treated like a
+  tablet. A `caption_template` beside a phone gets that width as `{{max_width}}`; its text
+  direction, alignment and word breaking are up to the template.
+- **Tablet, desktop window and mail window:** the frame is fitted into the canvas
+  less a caption band at the caption's edge, so its outer edge (shadow aside) stays
+  clear of a one-line caption box. The band is `margin` + the box for one line at
+  `size` (12 px padding above and below, line height 1.25) + a 16 px gap; it replaces
+  `frame.padding` on that edge when it is larger. With the defaults that is
+  22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption of two or more lines
+  is taller than the band and may still overlap the frame's edge a little. The band is
+  measured on the built-in caption page: a `caption_template` with more padding is not
+  allowed for. Because
+  only captioned scenes take the band, the desktop window changes size at a cut between
+  a captioned and an uncaptioned desktop scene (the scene fade covers it).
+
+Scenes without a caption, and unframed scenes, keep the frame's usual layout. This is
+compose-side only: the page and the recordings do not change, so a framed scene with
+a caption shows `rebuild` once. `highlight` scrolls its target clear of a fixed 140 px band at the
+caption's edge of the page, whatever `size` and `margin` are, so with a very
+large caption a highlighted element can still end up under it. It does so on phones too,
+although their caption sits beside the screen. `position: top`
+moves that band to the top, which is the one record-side effect of captions: a
+scene with a `highlight` or `run` step, or a `setup`, is `stale` after you
+change `position`.
+
+
+### 15.2 Timing
+
+
+<!-- fragment -->
+```yaml
+timing:                 # base or scenario
+  glide_speed: 1200     # cursor px/s                     record
+  glide_min: 0.3s       # shortest glide                  record
+  glide_max: 1s         # longest glide (>= glide_min)    record
+  click_pause: 0.6s     # after a click                   record
+  scroll_pause: 1.5s    # after a scroll                  record
+  settle: 0.8s          # end of every scene              record
+  drag_pause: 0.3s      # around a drag                   record
+  step_hold: 0.5s       # after each step with no hold    record
+  fade: 0.6s            # scene fade in and out           compose
+  caption_fade: 0.25s   #                                 compose
+  ripple: 0.5s          # click ripple length             compose
+  still_hold: 4s        # default hold of a still or SMS  compose
+  card_hold: 3.5s       # default hold of a card          compose
+```
+
+| Key | Default | Range | Side |
+| --- | --- | --- | --- |
+| `glide_speed` | 1600 px/s | above 0, at most 20000 | record |
+| `glide_min` | 0.2 s | 0 to 5 s | record |
+| `glide_max` | 0.7 s | `glide_min` to 5 s | record |
+| `click_pause` | 0.4 s | 0 to 10 s | record |
+| `scroll_pause` | 1.2 s | 0 to 10 s | record |
+| `settle` | 0.5 s | 0 to 10 s | record |
+| `drag_pause` | 0.2 s | 0 to 10 s | record |
+| `step_hold` | 0 s | 0 to 60 s | record |
+| `fade` | 0.4 s | 0 to 2 s | compose |
+| `caption_fade` | 0.15 s | 0 to 1 s | compose |
+| `ripple` | 0.35 s | 0.1 to 2 s | compose |
+| `still_hold` | 3 s | above 0, at most 600 s | compose |
+| `card_hold` | 3 s | above 0, at most 600 s | compose |
+
+Durations take the usual forms (`0.5s`, `500ms`, `1.5`). `step_hold` is the
+pause after every step that has no `hold:` of its own; a step's `hold: 0` is
+"no pause", overriding it, and a `hold:` step (a pause by itself) never gets
+`step_hold` on top. A scene always ends with `settle` plus 0.4 s of tail,
+whatever `fade` is; a `fade` longer than that starts earlier and dims the end
+of the last step, and `fade: 0` gives hard cuts.
+
+
+### 15.3 Cursor
+
+
+<!-- fragment -->
+```yaml
+style:
+  cursor:
+    style: hand             # arrow | hand | dot | none (default arrow)
+    size: 1.4               # multiplier, 0.5-3 (default 1)
+    ripple: true            # the click ripple (default true)
+    ripple_color: "#f59e0b" # default: the accent
+scenes:
+  email:
+    still: emails/reminder.html
+    style: { cursor: { style: none, ripple: false } }   # hidden in this scene
+```
+
+`hand` points with a fingertip hotspot; `dot` is a translucent dark disc with a
+white outline (good for touch-style demos); `none` draws no cursor, and the
+ripple has its own switch. Phone and tablet scenes draw a tap marker instead and ignore
+`style` (`size` scales the marker); see [Devices](#14-devices-frames-email-and-sms-scenes).
+
+
+### 15.4 Highlight and spotlight
+
+
+<!-- fragment -->
+```yaml
+style:
+  accent: "#2563eb"
+  highlight:
+    color: "#f43f5e"    # ring colour (default: the accent)
+    padding: 10         # px between element and ring, 0-64 (default 6)
+    ring: true          # draw the ring (default true)
+    spotlight: true     # dim everything but the element (default false)
+    dim: 0.6            # how dark the spotlight is, 0.1-0.9 (default 0.55)
+```
+
+The spotlight darkens the page outside the padded element and fades in and out
+over 0.25 s at the start and end of each highlight, so two highlights in a row
+fade out and in again. The ring, ripple and cursor are not dimmed. With
+`ring: false` and `spotlight: true` you get a pure spotlight; with both off a
+`highlight` step draws nothing but still gives auto-zoom a target. On a phone or tablet the
+ring and the spotlight stay inside the device's screen, as they stay inside a browser
+window.
+
+
+### 15.5 Output: scale, size, aspect and formats
+
+
+<!-- fragment -->
+```yaml
+output:
+  scale: 2              # 1 | 2: film at this device scale factor     record
+  size: 1080p           # 720p | 1080p | 1440p | 4k | WIDTHxHEIGHT    compose
+  aspect: "16:9"        # 16:9 | 9:16 | 1:1 | 4:5                     compose
+  formats: [mp4, webm, gif]   # mp4 is required and always written    compose
+  gif_width: 720        # px, even, 160-1920                          compose
+  gif_fps: 12           # 5-25                                        compose
+```
+
+`scale` is about sharpness: `2` records 2x pixels (a 1280x720 viewport is filmed
+as 2560x1440) so text stays crisp, and every drawn sprite and caption is
+rendered at that density too. Annai does it with Chromium's
+`--force-device-scale-factor`, which makes the browser paint more per frame and
+Playwright may repeat frames on a busy machine; the picture stays correct but
+motion can look steppy. Keep a machine quiet while recording at 2x. `size` and
+`aspect` are about the canvas: they decide the shape and pixel size of the
+finished video. With neither, the canvas is the recorded size (viewport times
+`scale`) and nothing is resampled. `scale` changes what is filmed (a re-record,
+and the build refuses clips recorded at another scale); `size` and `aspect`
+only change the build.
+
+A preset sets the short side (`720p` is 720, `1080p` 1080, `1440p` 1440, `4k`
+2160); `aspect` sets the long side (default `16:9`, so `1080p` is 1920x1080,
+`9:16` is 1080x1920, `1:1` 1080x1080, `4:5` 1080x1350). `aspect` alone keeps
+the recorded short side. `size: WIDTHxHEIGHT` (even, at most 7680 a side) gives
+the canvas directly and cannot be combined with `aspect`. The page is contained,
+never cropped, centred on the frame background (black without a frame). If it
+is shown larger than it was recorded the build warns once, for example `output
+1920x1080 upscales the 1280x720 recording; set output.scale: 2`.
+
+The mp4 (H.264, plus AAC when there is audio) is always written. `webm` is VP9
+(Opus with audio) and `gif` loops forever with no audio; both are transcoded
+from the finished mp4 with the bundled ffmpeg, so the webm is one generation
+softer than a direct encode. Outputs land at `out/<name>.mp4`, `.webm`, `.gif`;
+all of them are written to part files and moved into place only when every one
+succeeded. `--max-size` applies to the mp4 only. GIF frame delays are whole
+centiseconds, so `gif_fps` values that do not divide 100 are rounded (12 plays
+at 12.5 fps; 5, 10, 20 and 25 are exact). `gif_width` defaults to the canvas
+width capped at 960 and is never wider than the canvas.
+
+
+### 15.6 Frame
+
+
+<!-- fragment -->
+```yaml
+style:
+  frame:
+    window: browser            # none | browser | plain (default none)
+    title: "Taskboard"         # title bar text
+    url: true                  # true: the page URL; false: hide the field; or fixed text
+    host: taskboard.app        # shown instead of base_url's host:port
+    theme: dark                # light | dark title bar (default light)
+    padding: 64                # px around the window, 0-400 (default 48 with a window, else 0)
+    radius: 12                 # window corner radius, 0-40 (default 12)
+    shadow: true               # drop shadow (default true)
+    background: ./brand/bg.png # a colour, or an image path (default #64748b with a window, else #000)
+```
+
+`browser` draws a title bar with traffic lights, title and address field;
+`plain` is the rounded page without a bar. The frame is video-wide (base or
+scenario, not per scene), with two exceptions chosen per scene: a phone or tablet scene is
+drawn in its device (see [Devices](#14-devices-frames-email-and-sms-scenes)) and a desktop email
+scene in a mail window (see [Email scenes](#144-email-scenes)), whatever `window` is, even
+`none`. Those frames take the window defaults for `padding` (48) and `background`
+(`#64748b`) when the keys are not set; `theme` and `shadow` apply to both, `url` and
+`host` to a device's address bar, `radius` to the mail window only (a device's corners are
+its own) and `title` to neither. A
+captioned framed scene also makes room for its caption (see [Captions](#151-captions)). The page is fitted inside the padding, cards fill the
+whole canvas with no window, and a still is shown in the window like a page
+(its address field shows the file name). Like card backgrounds, `background` is
+a colour if it parses as one and otherwise an image path. With `window: none`,
+padding 0 and the recorded canvas size nothing is drawn around the page and the
+build takes the same fast path as without the block.
+
+The address field starts at `base_url` plus the scene's `start` and changes at
+each `go` step. It shows the whole URL minus the scheme and any credentials
+(`user:pass@` is stripped), but query strings are shown: if one carries a token,
+set `url:` to fixed text so it never reaches the video.
+
+`host` is a display alias for recording against `localhost:8765` while the frame
+shows your production domain: a host name with an optional `:port` (no scheme or
+path). Where a shown URL's host and port are `base_url`'s (a missing port counts as the
+scheme's default, 80 or 443), they are replaced by `host` and the path, query and
+fragment are kept
+(`localhost:8765/tasks.html` shows as `taskboard.app/tasks.html`); other hosts are
+shown unchanged. `url: false` still hides the field and fixed `url:` text still
+wins. It can be set in a base file or the scenario, or per language, and changing
+it rebuilds without re-recording. The same rules drive the address bar of phone and
+tablet web scenes, which shows the host only (no path or query): see "Status and
+address bars" under Devices. There `url: false` hides the address bar and gives its
+height to the page, so it re-records those scenes.
+
+
+### 15.7 Zoom and pan
+
+
+<!-- fragment -->
+```yaml
+style:
+  zoom:
+    auto: true            # zoom on actions automatically (default false)
+    scale: 1.8            # zoom for an action, 1-max_scale (default 1.8)
+    max_scale: 2.5        # cap on fitted and explicit zooms, 1-4 (default 2.5)
+    ease: 0.6s            # length of each move, 0.1-3 s
+    easing: ease-in-out   # ease-in-out | ease-out | ease-in | linear
+    linger: 1.2s          # stay zoomed this long after an action, 0-10 s
+    on: [click, fill, select, highlight]   # any of click, fill, select, hover, drag, highlight
+scenes:
+  add_task:
+    steps:
+      - click: { role: button, name: "Add task" }
+        zoom: 2           # zoom to 2x and stay (sticky)
+      - fill: { css: "#title", value: "Water the plants" }   # pans to the field
+      - zoom: out         # a step of its own: ease back out
+      - highlight: ".col-todo .card"
+        zoom: 1.5
+```
+
+`style.zoom` is the automatic mode and the look of every move; it can be set per
+scene. With `auto: true` the camera eases to the element of each step whose verb
+is in `on`, holds for `linger` after the step, and eases back, unless the next
+target comes first. A step's `zoom:` key takes a number from 1 to the scene's
+`max_scale` (1 means out) or `out`; it is sticky: the camera stays there and
+later steps with a target pan to it, whether or not `auto` is on, until a
+`zoom: out`, another explicit zoom or the end of the scene. `zoom:` as the only
+key is a step of its own that does nothing in the browser; its target is the open
+highlight, else the cursor, else the page centre. `zoom: null` is an error. A
+pan is skipped when the target is already inside the middle 60% of the view,
+and the view never leaves the page.
+
+The default `scale` is capped at `max_scale` (set `max_scale: 1.5` and the
+default zoom is 1.5); a written `scale` above it is an error. A box target
+zooms to the smaller of `scale`, `max_scale` and the factor that makes the
+element plus a margin fill the page, never below 1.
+
+Where it points: new recordings log the bounding box of each element the cursor
+goes to (a focus box), and zoom fits those boxes. Clips recorded before this
+feature have none: they stay `ok`, and zoom falls back to a point (a click's
+position, or where the cursor stopped) at the fixed `scale`. Re-record to get
+boxes. Zoom is compose-side, so the pass-through fast path is lost only in
+scenes where the camera actually moves: `auto: true` on a scene with no
+matching targets, and no explicit zoom, still builds as fast as before. A frame
+or a resized canvas puts every scene on the staged path.
+
+When the camera moves, the page, spotlight, ring, ripple and cursor zoom
+together, while captions, the frame and the fades stay put.
+
+
+### 15.8 Which side a key is on
+
+Record-side (a change makes recorded scenes `stale`): `timing.glide_speed`, `glide_min`, `glide_max`, `click_pause`, `scroll_pause`, `settle`, `drag_pause`, `step_hold`; `output.scale`; and `style.caption.position` (only for a scene with a `highlight` or `run` step or a `setup`). `style.frame.url: false` also makes phone and tablet web scenes `stale`. Everything else is compose-side and gives `rebuild`: the rest of `timing`, `output.size`, `aspect`, `formats`, `gif_width`, `gif_fps`, all of `audio`, `style.caption`, `cursor`, `highlight`, `zoom` and `frame`, a step's `zoom:` key and a scene or card `voice:`. A standalone `- zoom:` step is a new step, so adding one is `stale`. Writing a key at its default changes nothing.
+
+---
+
+## 16. Audio, voice and text to speech
+
+### 16.1 Audio and voice
+
+
+<!-- unchecked -->
+```yaml
+audio:                        # base or scenario
+  music: brand/bed.ogg        # any file ffmpeg reads
+  music_volume: 0.25          # 0-1 (default 0.25)
+  music_fade: 1.5s            # in at the start, out at the end (default 1s)
+  music_loop: true            # repeat to the video length (default true)
+  duck: 0.35                  # music level while a voice plays, 0-1; 1 = no ducking
+  voice_volume: 1.0           # 0-2 (default 1)
+  voice: captions             # default for scenes and cards: captions | false
+  tts: piper:en_US-amy-medium # or espeak-ng:en-us, or an argv list (below)
+intro: { card: "Taskboard", voice: vo/intro.wav }
+scenes:
+  overview:
+    voice: vo/overview.wav    # this scene's voiceover file
+  add_task:
+    voice: captions           # speak this scene's captions with `tts`
+  board:
+    voice: false              # silent even if audio.voice says captions
+```
+
+One music track runs under the whole video, cards included, from 0 (looped to
+the length if `music_loop`), fading in and out over `music_fade` and ducked by
+`duck` (with short ramps) while any voice plays. Mono music and voice files are
+upmixed to stereo at -3 dB, so a mono file is 3 dB quieter than the same level
+in a stereo file. Music and voice files are read by ffmpeg, so a playlist file (HLS, concat) could fetch
+URLs: use plain audio files to stay offline. A scenario cannot switch off music a base file set: `null`
+does not override it, so set `music_volume: 0` instead. With any audio the mp4
+has AAC 160 kb/s and the webm Opus; without audio the mp4 has no audio track.
+
+A scene or card `voice:` is a file (must exist at load), `captions` or `false`;
+`audio.voice` is the default for those that set none. A file starts just after
+the scene's fade-in. `captions` speaks each caption of the scene from the later
+of its start and the end of the fade-in, using `audio.tts` (see below). A card
+has no captions, so `voice: captions` written on a card is an error
+(`audio.voice: captions` just leaves cards silent). A file literally named
+`captions` is written `./captions`.
+
+A voice is never cut off and never overlaps the next caption. Where it would, the
+picture freezes at the latest calm frame (no glide in progress, no ripple, no
+fade or camera move) at or before the point it must wait for, and the cursor,
+ring and captions freeze with it. Cards and stills just hold longer (at least
+fade, voice, 0.3 s and fade). When a scene's freezes add up to more than 1 s the
+build warns and names the fix:
+
+```
+scene 'add_task', step 3: voice overruns by 2.4 s (frozen picture); add 'hold: 2.4s' to step 3 for a live picture (needs a re-record)
+```
+
+The `hold:` makes the browser wait during recording, so the picture stays alive
+while the voice plays, at the price of a re-record.
+
+
+### 16.2 Text to speech
+
+
+annai runs nothing unless you configure `audio.tts`, and it ships no engine.
+`tts` is a preset or an argv list. A preset names an engine and a voice:
+
+<!-- fragment -->
+```yaml
+audio:
+  voice: captions
+  tts: piper:en_US-amy-medium        # a piper voice, found by name (below)
+  # tts: piper:en_US-arctic-medium@slt   # one speaker of a multi-speaker voice
+  # tts: hub:glados-english-us-high-quality   # a community voice from piperhub.org
+  # tts: piper:voices/amy.onnx       # or a .onnx path, relative to this file
+  # tts: espeak-ng:en-us             # an espeak-ng voice (espeak-ng alone: its default)
+```
+
+`piper:<voice>` runs `piper --model <voice>.onnx --output_file <wav>` with the
+text on stdin; `espeak-ng:<voice>` runs `espeak-ng -v <voice> -w <wav> --stdin`.
+Any other string is a load error. When captions are spoken (`voice: captions`
+in `audio` or on a scene), the scenario load checks that the engine is on PATH
+and finds a piper voice by name: the first `<voice>.onnx` with its
+`<voice>.onnx.json` beside it, searching each directory recursively, in this order:
+
+1. each directory in `ANNAI_VOICES` (separated by `:`, `;` on Windows);
+2. `$XDG_DATA_HOME/piper-voices` (default `~/.local/share/piper-voices`);
+3. `/usr/local/share/piper-voices`;
+4. `/usr/share/piper-voices`, where the AUR packages (`paru -S piper-voices-en-us`
+   and the like) install them, nested as `en/en_US/<voice>/<quality>/`; they
+   work as is.
+
+A voice that is not installed is downloaded the first time a build needs it
+(below). `annai voices` shows which engines are installed, every piper voice it
+finds (name, language, quality, speaker count, size and directory, by search
+directory), the PiperHub voices with their licences, where downloads go, and
+espeak-ng's voices when espeak-ng is installed. `annai voices NAME` (`NAME`,
+`piper:NAME` or `hub:SLUG`) shows one installed voice: its path, language,
+quality, size, licence for a hub voice, and its speakers as `id name` (the
+first 50, with the total).
+
+```sh
+uv tool install piper-tts                 # the engine
+annai voices --get en_US-amy-medium       # a voice, from Hugging Face
+annai voices                              # what annai can find
+```
+
+`annai voices --get NAME [NAME...]` downloads piper voices (the `.onnx` and
+`.onnx.json`) from the official `rhasspy/piper-voices` repository on Hugging
+Face into the first search directory: `ANNAI_VOICES`' first entry if set, else
+`~/.local/share/piper-voices`. It reads the repository's `voices.json`, follows
+redirects only to https, checks each file's length and md5 and moves it into
+place only once complete; voices already
+there are skipped, and a misspelt name lists close matches. `NAME` may also be
+`piper:NAME` or `hub:SLUG` (below); an `@speaker` is ignored.
+
+**Downloads on first use.** When a build speaks captions with a `piper:` or
+`hub:` voice that is not installed, `annai build` downloads it at load, the same
+way, into the same directory, printing one line per file with its progress.
+`annai status` and `annai record` never download: status prints
+`missing voice piper:NAME (downloads on build)` above the scenes (which show
+`rebuild` until the build has spoken them). A download that fails (unknown
+voice, no network, bad checksum) stops the build with exit 1 and says why. Network access
+is download-on-demand only: `annai voices --get`, and a build whose voice is
+missing. Set `ANNAI_OFFLINE=1` to turn it off: a missing voice is then a load
+error that lists the directories searched and says
+`run: annai voices --get NAME`, and `--get` refuses.
+
+**PiperHub voices: `hub:<slug>`.** [PiperHub](https://piperhub.org) indexes
+several hundred community piper voices (characters, other languages). The slug
+is the last part of a voice's page URL, `https://piperhub.org/model/<slug>/`:
+lowercase letters, digits and hyphens. annai reads PiperHub's own catalog,
+`models.json` in its GitHub repository `fox3000foxy/piper-bank` (no HTML is
+scraped), cached as `<voices dir>/hub/models.json` for a day. The files come
+from the voice's Hugging Face repository only (https, huggingface.co). Every
+download, catalog included, follows redirects only to https on Hugging Face
+(`huggingface.co`, `hf.co` and their subdomains, where its CDN lives) or
+`raw.githubusercontent.com`. PiperHub publishes no checksums, so annai asks
+Hugging Face for each file's checksum first (the sha256 of a large file, the
+git sha1 of a small one, and its size) and checks the download against it,
+never reading past that size; a file with no checksum or no size is refused,
+and so is a voice PiperHub flags unusable. If PiperHub cannot be reached, an
+older cached catalog is used, with a note. A hub voice is stored as
+`<voices dir>/hub/<slug>.onnx` and `<slug>.onnx.json` (whatever the source
+file was called), plus `<slug>.source.json` recording the page, the file URLs,
+their sha256s, the licence and the date; `hub:<slug>` is looked up only in the
+`hub/` folder of each search directory, and `piper:<name>` never looks there.
+
+Each hub voice keeps its own licence. `--get` and the first-use download print
+it, and warn (without failing) when PiperHub lists none or it is
+non-commercial (`NC`) or limited to research or personal use: check it before you publish a video made with that
+voice. Text that comes from a catalog or a voice file is shown with control
+characters removed.
+
+**Speakers: `@<speaker>`.** A multi-speaker voice takes a speaker after `@`:
+`piper:en_US-arctic-medium@slt` or `hub:<slug>@3`. A name is looked up in the
+voice's `speaker_id_map` (a name wins over a number that looks the same); a
+number is a speaker id below its `num_speakers`. annai passes it to piper as
+`--speaker <id>`; without `@`, a multi-speaker voice speaks as speaker 0. An
+unknown name or an id out of range is a load error listing the voice's
+speakers (up to 20, with the total). `annai voices NAME` lists them. The
+speaker is part of the preset string, so changing it means `rebuild`, never
+re-record, and the captions are spoken again.
+
+Some community voices claim several speakers in their `.onnx.json` although the
+model has only one; piper then fails with `Invalid input name: sid`. annai
+catches this at load: it reads the model's input names straight from the
+`.onnx` file (a few KB of its protobuf header, no onnxruntime needed) and, when
+the json says `num_speakers` is above 1 but the model has no `sid` input, the
+load error names the json and tells you to set `"num_speakers": 1` in it. A
+model it cannot read this way is not judged.
+
+To download a whole language at once, piper's own downloader prints the full
+voice list when run without a name; feed it back to fetch, say, every US
+English voice (29 voices, roughly 1.5-2 GB; voices already downloaded are
+skipped). The path assumes `uv tool install piper-tts`:
+
+```fish
+set P ~/.local/share/uv/tools/piper-tts/bin/python   # bash: P=~/.local/share/uv/tools/piper-tts/bin/python
+$P -m piper.download_voices | grep '^en_US' | xargs $P -m piper.download_voices --download-dir ~/.local/share/piper-voices
+```
+
+Add `| grep -v -- -low` before `xargs` to skip the low-quality duplicates.
+
+A spoken preset is hashed by its string, the bytes of the voice's
+`.onnx.json` and the size of its `.onnx` (not its bytes: hashing a 60 MB model
+on every `status` would be slow), never by where the voice is installed, so the
+same project builds the same on another machine. Naming another voice, editing
+its `.onnx.json`, or replacing its `.onnx` with one of a different size means
+`rebuild`, and the spoken captions are made again. A replacement `.onnx` of
+exactly the same size, with the same `.onnx.json`, is not noticed: delete
+`clips/<name>/voice/` after such a swap.
+
+**The escape hatch: an argv list.** Any other engine, or other flags, go in a
+raw argv list, run directly without a shell, once per distinct caption text:
+
+<!-- fragment -->
+```yaml
+audio:
+  voice: captions
+  tts: [piper, --model, ~/voices/en_US-amy-medium.onnx, --length_scale, "1.1", --output_file, "{out}"]
+  # tts: [espeak-ng, -w, "{out}", --stdin]
+  # tts: [espeak-ng, -w, "{out}", --, "{text}"]
+```
+
+`{out}` (required) is the wav the command must write. `{text}` is the caption
+text; without it the text is written to the command's stdin as UTF-8, which is
+the safe default: a caption that starts with `-` passed as `{text}` looks like an
+option, so when you do use `{text}` put it after `--`. Other `{...}` words are
+load errors. A leading `~` in an argument is expanded to your home directory
+(no shell does it), and only in the argv as written, never in the caption text.
+Line breaks and runs of spaces in a caption collapse to single
+spaces, and that is what is spoken. A relative first element such as
+`./voices/say.sh` resolves against the directory you run annai from, not the
+scenario's. A caption that is only whitespace is not spoken. Each call has 120 s;
+a non-zero exit or an empty file fails the build with the last lines of the
+command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv (or
+the preset) and the text, and pruned after a successful build, so a rebuild with
+unchanged captions runs no TTS. For an argv list only the argv is hashed, not
+the engine or its model: after upgrading the engine or changing the voice model,
+delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
+
+
+---
+
+## 17. Languages
+
+
+One scenario file can film the same tour in several languages: captions, cards
+and the spoken voice in each language, and the app itself in that language
+wherever it translates itself. The translations sit inline, next to the text
+they translate.
+
+<!-- fragment -->
+```yaml
+languages: [en-us, es-us]
+audio:
+  tts:
+    en-us: hub:hfc-male-english-us-medium
+    es-us: hub:claude-mexican-spanish-high-piper-voices
+scenes:
+  overview:
+    steps:
+      - caption:
+          en-us: "My tasks lists everything assigned to you."
+          es-us: "Mis tareas muestra todo lo que tienes asignado."
+```
+
+A complete two-language scenario is in `examples/demo/languages.yaml`.
+
+- `languages:` is a list of BCP 47 tags, matched case-insensitively (`en-us` is
+  `en-US`). There is no primary language: every command covers every listed
+  language, and list order is only the order they are processed and reported
+  in. Duplicates are an error. Quote tags YAML would read as something else
+  (`'no'` for Norwegian). Without `languages:` nothing changes: one video, the
+  same paths, outputs and fingerprints as before.
+- A per-language set is a mapping whose keys are every listed language. The keys
+  must be the full tags exactly as listed in `languages:` (`en-us`, not `en`).
+  A set with some of the languages, or with extra keys beside them, is an error
+  naming its YAML path (for example `scenes.overview.steps[0].caption: no value
+  for es-us`). A set cannot nest inside another set, and a set in a scenario
+  without `languages:` is an error.
+- A set can stand in for any value, at any depth, in the scenario and in base
+  files: captions, card text, `title`, `audio` settings and `tts:` argv lists,
+  `hold:` and other durations, locators and their fields, `fill` values, and
+  `go` / `start` paths. Each language gets the same pass of validation as a
+  plain value.
+- The browser is started with that language as its locale, so a site that
+  honours `Accept-Language` or `navigator.language` is filmed translated. A site
+  that ignores them is filmed as it is.
+- Outputs are `out/<name>.<lang>.<ext>` and `out/<name>.<lang>.json` (for
+  example `out/tour.es-us.mp4`), with the tag in lower case. Clips live under
+  `clips/<name>/<lang>/`.
+- `record`, `build` and `status` run every language; `record` and `status` print
+  one block per language. `--lang es-us` (repeatable) runs only the ones you name; a tag the
+  scenario does not list is a usage error. A failure in one language stops the
+  command with exit 1, and languages already finished keep their outputs. A
+  scenario error in any language exits 2 before anything runs.
+- Staleness is per language: editing the Spanish caption or Spanish voice
+  rebuilds Spanish only, and editing a Spanish locator re-records Spanish only.
+- Each language's captions are spoken by its own `tts:`. A voice that runs long
+  in one language is fixed with a per-language `hold:`.
+- Use full tags when a bare one is also a scenario key: Tongan `to` clashes with
+  `drag: {to: ...}` and fails to load, so write `to-TO`.
+- Hooks see the language as `ctx.lang` and `ANNAI_LANG` (see [Hooks](#8-hooks)).
+
+Non-Latin scripts: captions and cards are drawn by Chromium with the default
+font stack (Inter, Helvetica Neue, Arial, sans-serif), and Chromium falls back
+to whatever font the machine has for a character that stack lacks. CJK, Arabic
+and Devanagari render when a font for the script is installed; without one,
+expect empty boxes (not tested). Install a font for each script on the machine
+that runs `annai build`, or name one for that language with a set under
+`style:`, for example `style: {caption_font: {en-us: Inter, ja-jp: Noto Sans JP}}`.
+The caption and card pages set no `lang` attribute, so characters shared by
+Chinese, Japanese and Korean may be drawn with another language's regional
+glyph forms. Right-to-left layout is not supported: Arabic text is shaped
+correctly, but boxes, cards and captions are not mirrored. A caption beside a phone aligns
+its lines to the start of its own direction, though its box stays at the left; SMS
+bubbles, names and the composer hint follow their text's direction too (see
+[SMS scenes](#145-sms-scenes-sms)).
+
+Prefer finding elements by css or a test id (`css: "[data-testid=add-task]"`)
+over their visible text (`role` with `name`, or `text`). Text lookups break when
+the site is translated, and every one then needs a per-language set. Keep text
+lookups for sites that are only filmed in one language.
+
+

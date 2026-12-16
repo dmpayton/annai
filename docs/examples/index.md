@@ -2,13 +2,17 @@
 
 Short videos made with annai, each with the scenario that produced it. All of
 them record the small "Taskboard" demo app that ships in the repository
-(`examples/demo/site/`), and share its site file:
+(`examples/demo/site/`), and extend the same base file:
 
 ```yaml
-# examples/demo/sites/demo.yaml
+# examples/demo/base.yaml
+# Settings every demo scenario shares; each says extends: base.yaml.
+# Serve the demo app with: python -m http.server 8765 -d examples/demo/site
 base_url: http://localhost:8765
 style:
   accent: "#0f9d76"
+  # frame:
+  #   host: taskboard.app  # shown instead of localhost:8765 when a scenario turns the browser frame on
 blur: [".api-key"]
 ```
 
@@ -26,8 +30,9 @@ kill %1                                              # stop the server
 | --- | --- | --- |
 | [Task board tour](task-board.md) | every step verb, a setup hook, a run hook, an HTML still, styled cards | 50 s |
 | [Styled cards](cards.md) | a styled built-in intro, a still, an `html:` outro; nothing recorded | 9 s |
-| [Blurred fields](blur.md) | site and scenario `blur:` lists | 7.5 s |
+| [Blurred fields](blur.md) | base and scenario `blur:` lists | 7.5 s |
 | [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.4 s |
+| [Phones, tablets, email and SMS](devices.md) | desktop, phone and tablet scenes, two SMS looks, two email scenes, captions beside the phone | 32 s |
 
 <div class="grid cards" markdown>
 
@@ -62,5 +67,13 @@ kill %1                                              # stop the server
     <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/follow.mp4"></video>
 
     The highlight ring tracks its element through a scroll.
+
+-   **[Phones, tablets, email and SMS](devices.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/devices.mp4"></video>
+
+    Desktop, phone and tablet scenes in one video, with SMS and email screens.
 
 </div>
