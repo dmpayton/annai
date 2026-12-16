@@ -37,6 +37,8 @@ scenes:
       - fill: { css: "#title", value: "Water the office plants" }
         caption: "Add a task with a few taps."
       - click: { role: button, name: "Save task" }
+        hold: 0.5s
+      - highlight: ".card.just-added"                  # scrolls the new card into view and rings it
         hold: 2s
 
   text_alert:
