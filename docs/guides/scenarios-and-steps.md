@@ -1,7 +1,7 @@
 # Scenarios and steps
 
-A scenario is one YAML file that becomes one video. It names a site file, and
-lists scenes; each scene is a list of steps. This guide covers everything you
+A scenario is one YAML file that becomes one video. It gives the app's `base_url`
+(often through a base file, see [Sharing settings](extends.md)) and lists scenes; each scene is a list of steps. This guide covers everything you
 write inside a scenario except card styling ([Cards and style](cards-and-style.md))
 and hooks ([Hooks](hooks.md)). The [scenario format reference](../reference/scenario-format.md)
 has every rule and error message.
@@ -10,10 +10,11 @@ has every rule and error message.
 
 ```yaml
 title: Getting started
-site: demo                    # loads sites/demo.yaml next to this file
+base_url: http://localhost:8000   # required here or in a base file
+extends: base.yaml            # optional: base files merged under this one
 viewport: 1920x1080           # default; width and height must be even
 blur: [".api-key"]            # CSS selectors to blur (optional, see Blur and privacy)
-style: { accent: "#e8590c" }  # overrides the site's style (optional, see Cards and style)
+style: { accent: "#e8590c" }  # merges over the base's style (optional, see Cards and style)
 
 intro: { card: "Getting started", subtitle: "A two-minute tour" }
 outro: { card: "Questions?" }
@@ -51,16 +52,23 @@ Top-level keys:
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `site` | yes | Name of the site file: `site: demo` loads `sites/demo.yaml` next to the scenario. |
+| `base_url` | yes | The app's URL, written here or in a base file. `start` and `go` paths are relative to it. |
+| `extends` | no | A path, or a list of paths, of base files merged under this scenario. See [Sharing settings](extends.md). |
 | `scenes` | yes | The scenes, in build order. |
 | `title` | no | A title for your own reference. annai does not currently use it anywhere. |
-| `viewport` | no | `WIDTHxHEIGHT` (lowercase `x`), default `1920x1080`. Both numbers must be even (H.264 needs it). It is the browser size, the clip size and the video size. |
+| `viewport` | no | `WIDTHxHEIGHT` (lowercase `x`), default `1920x1080`. Both numbers must be even (H.264 needs it). It is the desktop browser size and, unless `output` says otherwise, the clip and video size. |
 | `intro`, `outro` | no | Title cards before and after the scenes. See [Cards and style](cards-and-style.md). |
-| `blur` | no | CSS selectors to blur, added to the site's. See [Blur and privacy](blur-and-privacy.md). |
-| `style` | no | Caption font, accent colour, logo, card template. See [Cards and style](cards-and-style.md). |
+| `blur` | no | CSS selectors to blur, added to the base's. See [Blur and privacy](blur-and-privacy.md). |
+| `style` | no | Caption font, accent colour, logo, card template, and the caption, cursor, highlight, zoom and frame blocks. See [Cards and style](cards-and-style.md) and [Customizing the video](customizing.md). |
+| `timing`, `output`, `audio` | no | Pauses and fades, the video's size and formats, music and voice. See [Customizing the video](customizing.md) and [Audio and voice](audio-and-voice.md). |
+| `languages` | no | Film the scenario in several languages. See [Languages](languages.md). |
+| `device`, `devices` | no | Phone and tablet scenes. See [Devices](devices.md). |
+| `auth`, `browser` | no | An auth hook and a browser executable. See [Hooks](hooks.md) and [Sharing settings](extends.md). |
 
 Any other key is an error, so a typo like `blurr:` fails at load instead of
-being ignored. Relative paths resolve against the scenario file's folder.
+being ignored. Relative paths resolve against the scenario file's folder (a
+base file's own paths resolve against that file). The old `site:` key is an
+error that says how to migrate; see [Sharing settings](extends.md#migrating-from-site-files).
 
 ## Scenes
 
@@ -69,21 +77,27 @@ stand on its own: it cannot rely on a page or login left behind by the scene
 before it. Scene names use letters, digits, `_`, `.` and `-`, and must not
 start with `.` or `-`. `_intro` and `_outro` are reserved for the cards.
 
-A scene has either `steps` or `still`, never both.
+A scene has exactly one of `steps`, `still` or `sms` (an SMS screen, see
+[SMS scenes](sms.md)).
 
 | Key | Applies to | Meaning |
 | --- | --- | --- |
 | `steps` | steps scenes | The list of steps. |
 | `start` | steps scenes | The first page to load, relative to `base_url` (or a full URL). |
 | `setup` | steps scenes | A Python hook that runs before filming. See [Hooks](hooks.md). |
-| `still` | still scenes | An image, `.svg` or local `.html` file shown full screen. |
-| `caption` | both | Steps scene: shown from the scene's start until a step replaces or clears it. Still: shown for the whole still. |
-| `hold` | both | Steps scene: a pause after the last step. Still: how long it shows (default 3s). |
+| `still` | still scenes | An image, `.svg`, local `.html` or `.eml` file shown full screen. |
+| `sms` | SMS scenes | A text-message screen drawn from YAML. See [SMS scenes](sms.md). |
+| `caption` | all | Steps scene: shown from the scene's start until a step replaces or clears it. Still or SMS: shown for the whole scene. |
+| `hold` | all | Steps scene: a pause after the last step. Still or SMS: how long it shows (default 3s). |
+| `device` | all | `desktop`, `phone` or `tablet`. See [Devices](devices.md). |
+| `email` | still scenes | Header fields that make a still an email scene. See [Email scenes](devices.md#email-scenes). |
+| `style` | all | This scene's `caption`, `cursor`, `highlight` and `zoom` settings. See [Customizing the video](customizing.md). |
+| `voice` | all | A voiceover file, `captions` or `false`. See [Audio and voice](audio-and-voice.md). |
 
 ### How a steps scene is filmed
 
 1. annai opens a fresh headless browser at the scenario's viewport.
-2. The site's auth hook and the scene's `setup` hook run, if any. This part is
+2. The auth hook and the scene's `setup` hook run, if any. This part is
    filmed but cut from the video.
 3. If `start` is set, annai loads it. The video begins once it has loaded,
    with a short fade in from black.
@@ -102,10 +116,13 @@ recorded: `annai build` renders it.
 - `.html` and `.htm` files are opened in headless Chromium and screenshotted
   at the viewport size. Relative CSS and images load from the file's folder.
 - `.svg` files are scaled to fit, on black.
+- `.eml` files, and any still with an `email:` key, are email scenes: see
+  [Email scenes](devices.md#email-scenes).
 - Anything else is treated as a raster image (PNG, JPEG, WebP, ...), scaled to
   fit and centred on black.
 
-`start` and `setup` are errors on a still.
+`start` and `setup` are errors on a still. A scene with `sms:` is also drawn at
+build time, from the YAML alone.
 
 ## Steps
 
@@ -157,6 +174,9 @@ Any step may also carry `caption:` and `hold:`:
   replaces it, across steps and page loads. `caption: ""` clears it.
 - `hold:` pauses after the step has finished.
 
+A step can also carry `zoom:`, which moves the camera: see
+[Zoom and pan](customizing.md#zoom-and-pan).
+
 A step with only `caption:`, only `hold:`, or just those two is valid:
 
 <!-- fragment -->
@@ -176,8 +196,11 @@ steps:
     As a modifier on another verb, `caption: null` leaves the current caption
     alone. Use `""` when you mean "clear".
 
-The caption bar is drawn over the bottom of the video, so it can cover the
-bottom of the page. `highlight` scrolls its element clear of it.
+By default the caption bar is drawn over the bottom of the video, so it can
+cover the bottom of the page; `highlight` scrolls its element clear of it. You
+can move, size and colour captions: see [Captions](customizing.md#captions).
+In a framed scene (a browser window, phone, tablet or mail window) the frame is
+laid out around the caption.
 
 Captions are drawn at build time from the scenario, so editing caption text
 never needs a re-record, only `annai build`.
@@ -229,7 +252,9 @@ steps:
 
 ## Highlight
 
-`highlight` draws a ring in the accent colour around an element:
+`highlight` draws a ring in the accent colour around an element (the ring's
+colour and padding, and an optional spotlight that dims the rest of the page,
+are set in [Highlight and spotlight](customizing.md#highlight-and-spotlight)):
 
 <!-- fragment -->
 ```yaml
@@ -262,14 +287,18 @@ annai draws an arrow cursor into the video. It starts each scene in the middle
 of the viewport and glides in a straight, eased line to each element that
 `click`, `hover`, `fill`, `select` or `drag` acts on (0.2 to 0.7 s, depending
 on distance). Between glides it stays still. A `click` pauses 0.4 s on the
-element, then shows a ripple in the accent colour as it clicks.
+element, then shows a ripple in the accent colour as it clicks. The pauses are
+the defaults of the [`timing` block](customizing.md#timing), and the cursor's
+look (arrow, hand, dot or none) is set in
+[Cursor](customizing.md#cursor). On a phone or tablet scene `click` is a tap
+and the cursor is a dot where the tap lands; see [Devices](devices.md).
 
 Only movement made through annai is drawn. A hook that moves Playwright's mouse
 directly does not move the drawn cursor; see [Hooks](hooks.md).
 
 ## URLs
 
-`start` and `go` take a path relative to the site's `base_url`, or a full URL:
+`start` and `go` take a path relative to the `base_url`, or a full URL:
 
 - a value starting with a scheme and `://` (`https://example.com/x`) is used as
   is;

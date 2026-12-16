@@ -1,13 +1,12 @@
 # Getting started
 
-This page takes you from nothing to a built mp4: install annai, write a site
+This page takes you from nothing to a built mp4: install annai, write a base
 file and a scenario, record, check status and build.
 
 ## Requirements
 
 - Python 3.12 or newer.
-- Playwright 1.61 or newer (installed with annai). The recorder reads video
-  frame timestamps that Playwright added in 1.61.
+- Playwright 1.66 or newer (installed with annai).
 - A Chromium for Playwright to drive, plus Playwright's own ffmpeg, which it
   uses to record video. `playwright install chromium` fetches both.
 - No system `ffmpeg` or `ffprobe`: the build encodes with the ffmpeg binary
@@ -45,8 +44,7 @@ file and a scenario, record, check status and build.
 
 Instead of `playwright install chromium` you can point annai at an existing
 Chromium or Chrome executable, with the `ANNAI_CHROMIUM` environment variable
-or the site setting `browser.executable`. If both are set, the site setting
-wins. In that case also run `playwright install ffmpeg`: Playwright still needs
+or the `browser.executable` setting. If both are set, the setting wins. In that case also run `playwright install ffmpeg`: Playwright still needs
 its own ffmpeg to record video.
 
 ```sh
@@ -62,29 +60,32 @@ annai --version
 
 ## Your first scenario
 
-A project is a folder with a scenario file and a `sites/` folder next to it:
+A project is a folder with a scenario file and, if you like, a base file next
+to it:
 
 ```
 project/
   tour.yaml
-  sites/demo.yaml
+  base.yaml
 ```
 
-The **site file** holds what is specific to the app you are recording. At
-minimum, its base URL:
+The **base file** holds what several scenarios share, such as the app's URL.
+It takes the same keys as a scenario. At minimum, the base URL:
 
 ```yaml
-# sites/demo.yaml
+# base.yaml
 base_url: http://localhost:8000
 ```
 
-The **scenario** describes the video. `site: demo` loads `sites/demo.yaml`.
+The **scenario** describes the video. `extends: base.yaml` merges the base
+file under it (see [Sharing settings](guides/extends.md); you can also write
+`base_url:` in the scenario itself and skip the base file).
 `scenes` are filmed one by one, in the order you write them:
 
 ```yaml
 # tour.yaml
 title: Tour
-site: demo
+extends: base.yaml
 viewport: 1280x720             # default 1920x1080; both numbers must be even
 
 intro:
@@ -135,6 +136,9 @@ To re-record only some scenes, name them:
 annai record tour.yaml home
 ```
 
+With a `languages:` list (see [Languages](guides/languages.md)) every
+command runs each language; `--lang es-us` limits it to one.
+
 ## Check status
 
 ```sh
@@ -177,6 +181,13 @@ with no re-recording.
 
 - Add more steps and scenes: [Scenarios and steps](guides/scenarios-and-steps.md).
 - Brand the cards: [Cards and style](guides/cards-and-style.md).
+- Share settings between scenarios: [Sharing settings](guides/extends.md).
+- Change how captions, the cursor, the camera and the output look:
+  [Customizing the video](guides/customizing.md).
+- Add music or a voiceover: [Audio and voice](guides/audio-and-voice.md).
+- Film phones and tablets, emails and text messages: [Devices](guides/devices.md)
+  and [SMS scenes](guides/sms.md).
+- Film in several languages: [Languages](guides/languages.md).
 - Log in or reset data before a scene: [Hooks](guides/hooks.md).
 - Hide secrets: [Blur and privacy](guides/blur-and-privacy.md).
 - See it all in one place: the [task board tour](examples/task-board.md).

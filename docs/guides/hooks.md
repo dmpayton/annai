@@ -8,10 +8,10 @@ annai loads them by path; there is nothing to install or register.
 | --- | --- | --- |
 | scene `setup:` | `def setup(ctx)` | before the scene is filmed (cut from the video) |
 | step `run:` | `def step(page, ctx)` | during recording, as a step |
-| site `auth.hook` | `def cookies(ctx) -> list[dict]` | at the start of every recorded scene, before `setup` (cut from the video) |
+| `auth.hook` (scenario or base file) | `def cookies(ctx) -> list[dict]` | at the start of every recorded scene, before `setup` (cut from the video) |
 
 Return values of `setup` and `step` are ignored. Hooks only run for recorded
-(steps) scenes, never for cards or stills.
+(steps) scenes, never for cards, stills, email or SMS scenes.
 
 ## Setup hooks
 
@@ -73,17 +73,18 @@ A `hold:` on the `run:` step still applies after the hook returns.
 
 ## The auth hook
 
-The site file can name a hook that returns cookies:
+The scenario, or more usefully a base file, can name a hook that returns
+cookies:
 
 ```yaml
-# sites/app.yaml
+# base.yaml
 base_url: http://localhost:8000
 auth:
   hook: ./auth.py
 ```
 
 ```python
-# sites/auth.py
+# auth.py
 import os
 
 def cookies(ctx):
@@ -101,7 +102,9 @@ with `name`, `value`, and either `url` or both `domain` and `path`. An empty
 result adds nothing. Like setup, it is not filmed. With no hook, no cookies are
 added.
 
-The path in `auth.hook` resolves against the site file's folder (`sites/`).
+The path in `auth.hook` resolves against the file that contains it (the base
+file's folder for a base file). It runs in every scene's own browser context,
+touch scenes included, so the cookies sign the user in on every device.
 
 ## The `ctx` object
 
@@ -113,7 +116,11 @@ step can, and the overlay sees it.
 | `ctx.page` | The Playwright `Page` being recorded. |
 | `ctx.scenario` | The loaded scenario. |
 | `ctx.scene` | The scene name. |
-| `ctx.base_url` | The site's `base_url`. |
+| `ctx.base_url` | The scenario's `base_url`. |
+| `ctx.lang` | The language being recorded as a tag such as `"es-US"`, or `None` without `languages:`. The environment variable `ANNAI_LANG` holds the same tag while a hook runs. |
+| `ctx.device` | `"desktop"`, `"phone"` or `"tablet"`. |
+| `ctx.touch` | True on a phone or tablet, where `ctx.click` taps. |
+| `ctx.timing` | The scene's resolved [`timing`](customizing.md#timing) block. |
 | `ctx.url(path)` | The absolute URL for a path, as `start` and `go` build it. |
 | `ctx.go(path)` | Like the `go` verb. |
 | `ctx.click(loc)` | Like the `click` verb: glide, pause, ripple, click. |

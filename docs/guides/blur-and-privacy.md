@@ -9,19 +9,21 @@ See the [blurred fields](../examples/blur.md) example for a video.
 
 ## Setting it
 
-`blur:` takes a list of CSS selectors. It can go in the site file, in the
-scenario, or both; the two lists are combined.
+`blur:` takes a list of CSS selectors. It can go in a base file, in the
+scenario, or both; the two lists are added together (the base's selectors
+first, duplicates dropped). A scenario cannot remove a selector its base file
+blurs.
 
 ```yaml
-# sites/demo.yaml
+# base.yaml
 base_url: http://localhost:8765
-blur: [".api-key"]                # every scenario that uses this site
+blur: [".api-key"]                # every scenario that extends this file
 ```
 
 ```yaml
 # privacy.yaml
-site: demo
-blur:                             # added to the site's list
+extends: base.yaml
+blur:                             # added to the base's list
   - ".task-list .who"
   - "input[type=email]"
   - "[data-private]"
@@ -35,7 +37,7 @@ scenes:
 ```
 
 Put selectors that should always be hidden (keys, tokens, account emails) in
-the site file, and scenario-specific ones in the scenario.
+the base file, and scenario-specific ones in the scenario.
 
 ## How it works
 
@@ -63,8 +65,10 @@ document the browser loads, with a rule per selector:
 | Recorded pages (steps scenes) | yes |
 | `screenshot` steps and `.fail.png` screenshots | yes (they show the page as filmed) |
 | HTML (`.html`, `.htm`) and SVG stills | yes, at build |
+| Email scene bodies (`.eml`, or HTML with `email:`) | yes, at build |
 | Raster stills (PNG, JPEG, ...) | **no** |
 | Cards, including `html:` cards | **no** |
+| SMS screens | **no** (every text on them is your own) |
 | Captions | **no** |
 
 Blur only covers what is on the page. Text you write into a caption, a card or

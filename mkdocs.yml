@@ -70,6 +70,12 @@ nav:
   - Guides:
       - Scenarios and steps: guides/scenarios-and-steps.md
       - Cards and style: guides/cards-and-style.md
+      - Sharing settings (extends): guides/extends.md
+      - Customizing the video: guides/customizing.md
+      - Audio and voice: guides/audio-and-voice.md
+      - Devices, email and mail windows: guides/devices.md
+      - SMS scenes: guides/sms.md
+      - Languages: guides/languages.md
       - Hooks: guides/hooks.md
       - Status and caching: guides/status-and-caching.md
       - Blur and privacy: guides/blur-and-privacy.md
@@ -82,3 +88,4 @@ nav:
       - Styled cards: examples/cards.md
       - Blurred fields: examples/blur.md
       - A ring that follows: examples/follow.md
+      - Phones, tablets, email and SMS: examples/devices.md

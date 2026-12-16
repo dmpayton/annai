@@ -26,7 +26,8 @@ _outro    ok
 | `missing` | There is no clip yet (or it was recorded by an older annai). | `annai record tour.yaml`. |
 
 The first that applies wins, in the order `missing`, `stale`, `rebuild`, `ok`.
-Cards and stills are never `missing` or `stale`: they are not recorded.
+Cards, stills, email scenes and SMS scenes are never `missing` or `stale`:
+they are not recorded.
 
 ### What makes a scene `stale`
 
@@ -36,9 +37,15 @@ Anything that changes what the browser does or shows while filming:
   `hold`; adding or removing a step, including a `caption:` step;
 - `start` and `setup`;
 - the contents of the `setup`, `run` and auth hook files;
-- `blur` (site or scenario);
+- `blur` (base file or scenario);
 - `base_url`;
-- `viewport`.
+- `viewport`;
+- a phone or tablet scene's `device:` and its page size (the device viewport less its
+  status and address bars; `style.frame.url: false` removes the address bar);
+- the record-side customization keys: `timing.glide_speed`, `glide_min`,
+  `glide_max`, `click_pause`, `scroll_pause`, `settle`, `drag_pause` and
+  `step_hold`, `output.scale`, and `style.caption.position` for a scene with a
+  `highlight` or `run` step or a `setup`.
 
 Writing the same thing differently does not count: `".x"` and `{css: ".x"}`,
 or `3s` and `3`, fingerprint the same.
@@ -49,7 +56,15 @@ Anything that only changes what the build draws:
 
 - caption *text*: of a scene `caption`, a `caption:` step or a `caption:`
   modifier;
-- the style: `caption_font`, `accent`, `logo`, `card_template`;
+- the style: `caption_font`, `accent`, `logo`, `card_template`, and the
+  `caption`, `cursor`, `highlight`, `zoom` and `frame` blocks (except
+  `frame.url: false` on a phone or tablet web scene, which is `stale`);
+- the rest of `timing`, `output.size`, `aspect`, `formats`, `gif_width` and
+  `gif_fps`, all of `audio`, a step's `zoom:` key and a scene or card `voice:`;
+- a device on a still, an email scene's header and `.eml`, and everything under
+  `sms:`;
+- giving a framed scene its first caption, or removing its last (the frame
+  moves or shrinks);
 - a card's text, styling or files (logo, background image, `html:` file,
   template);
 - a still's file, `hold` or `caption` (and `blur`, for HTML and SVG stills);
@@ -96,18 +111,27 @@ Everything lives next to the scenario file:
 
 ```
 tour.yaml
-sites/demo.yaml
+base.yaml
 clips/tour/
   overview.webm             the clean recording (no overlay)
   overview.timeline.json    what the overlay draws, and when
   overview.json             sidecar: record fingerprint and take id
   overview-list.png         from a `screenshot: list` step
   add_task.fail.png         page at the moment a scene failed
-  render/<hash>.png         cached captions, cards and HTML/SVG stills
+  render/<hash>.png         cached captions, cards, stills, email and SMS screens, frames
+  voice/<hash>.wav          cached spoken captions (text to speech)
 out/
-  tour.mp4                  the video
+  tour.mp4                  the video (and tour.webm, tour.gif if output.formats asks)
   tour.json                 manifest: what the video was built from
 ```
+
+Files you list in `base.yaml` and in `extends:` are read when the scenario
+loads, and fingerprints follow the merged result: editing a base file
+re-records or rebuilds exactly what the same edit in the scenario would.
+
+With `languages:` everything above lives per language, under
+`clips/tour/<lang>/`, and the outputs are `out/tour.<lang>.mp4`; editing one
+language never touches another's.
 
 - **Clip** (`<scene>.webm`): the whole recording of the page, including the
   setup and page load the build cuts off. Nothing of the overlay is in it.
@@ -116,8 +140,8 @@ out/
   the scenario are not in it; the build reads them from the scenario.
 - **Sidecar** (`<scene>.json`): the record fingerprint and a take id; each
   recording gets a new take.
-- **Render cache** (`render/`): captions, cards and HTML/SVG stills rendered
-  to PNG, named by a hash of their content. A build whose captions and cards
+- **Render cache** (`render/`): captions, cards, stills, email and SMS screens
+  and frames rendered to PNG, named by a hash of their content. A build whose captions and cards
   have not changed does not start Chromium at all. A successful build deletes
   the PNGs it did not use.
 - **Manifest** (`out/<scenario>.json`): for each scene, the record fingerprint

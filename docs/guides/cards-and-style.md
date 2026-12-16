@@ -10,7 +10,7 @@ See the [styled cards](../examples/cards.md) example for a video.
 ## A card
 
 ```yaml
-site: demo
+base_url: http://localhost:8000
 intro:
   card: "Getting started"      # the title
   subtitle: "A two-minute tour"
@@ -39,7 +39,7 @@ intro:
   background: "#101828"        # a colour, or an image path (default: the accent)
   text_color: "#ffffff"        # default white
   font: "Georgia, serif"       # default: the style's caption_font
-  logo: ./brand/logo.svg       # a path; false hides the scenario or site logo
+  logo: ./brand/logo.svg       # a path; false hides the scenario or base logo
   hold: 4s                     # default 3s; must be more than 0
 ```
 
@@ -94,7 +94,7 @@ an image file with no extension called `bg`, write `./bg`.
 
 `logo` is an image path shown above the title (any format Chromium shows, SVG
 included), or `false`. A card's `logo` overrides the style's; `logo: false` on
-a card hides a logo the scenario or site style would otherwise add.
+a card hides a logo the scenario or base style would otherwise add.
 
 ### HTML cards
 
@@ -121,7 +121,7 @@ An `html:` card is rendered as is. It cannot be combined with `card`,
 
 ## Style
 
-`style:` can appear in the site file and in the scenario. It has four keys:
+`style:` can appear in a base file and in the scenario. Its basic keys are:
 
 <!-- fragment -->
 ```yaml
@@ -133,7 +133,7 @@ style:
 ```
 
 The default accent is `#2563eb`. Paths in `style:` resolve against the file
-that contains it: the site file's folder for the site's style, the scenario's
+that contains it: the base file's folder for the base's style, the scenario's
 folder for the scenario's.
 
 ### Precedence
@@ -142,15 +142,15 @@ Each key is resolved on its own:
 
 1. the card's own key (cards only: `accent`, `font`, `logo`);
 2. the scenario's `style`;
-3. the site's `style`;
+3. the base file's `style`;
 4. the default.
 
-So a site can set a house accent and logo, a scenario can change just the
+So a base file can set a house accent and logo, a scenario can change just the
 accent, and one card can change just its font. `logo: false` at any level
 hides a logo set at the levels below it.
 
 ```yaml
-# sites/demo.yaml
+# base.yaml
 base_url: http://localhost:8765
 style:
   accent: "#0f9d76"
@@ -159,7 +159,7 @@ style:
 
 <!-- fragment -->
 ```yaml
-# tour.yaml: the accent stays #0f9d76; the logo is hidden on the outro only
+# tour.yaml (extends base.yaml): the accent stays #0f9d76; the logo is hidden on the outro only
 style:
   caption_font: "Georgia, serif"
 outro:
@@ -182,7 +182,7 @@ placeholders, written `{{name}}` (spaces inside the braces are fine):
 | `{{text_color}}` | the text colour |
 | `{{background}}` | a CSS `background` value: the colour, the sheen over the accent, or `url("data:...") center/cover no-repeat` for an image |
 | `{{font}}` | the font stack |
-| `{{width}}`, `{{height}}` | the viewport size, such as `1920px` |
+| `{{width}}`, `{{height}}` | the canvas size, such as `1920px` |
 
 ```html
 <!doctype html>
@@ -207,6 +207,14 @@ backgrounds is not applied to templates.
 
 ## Caption style
 
-Captions are a dark, rounded bar centred at the bottom of the video, with white
-semi-bold text. The bar's look is fixed; `caption_font` sets its font. The
-accent colour is not used for captions.
+By default captions are a dark, rounded bar centred at the bottom of the video,
+with white semi-bold text; `caption_font` sets its font and the accent colour
+is not used for them. The `style.caption` block changes the position, size,
+colours, width and margin, and `caption_template` replaces the caption page:
+see [Captions](customizing.md#captions). The same `style:` mapping also holds
+the cursor, highlight, zoom and frame blocks
+([Customizing the video](customizing.md)).
+
+A scene can set `caption`, `cursor`, `highlight` and `zoom` in its own
+`style:`, for that scene only. `caption_font` can be a per-language set (see
+[Languages](languages.md)).

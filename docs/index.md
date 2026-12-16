@@ -22,23 +22,28 @@ ripple, title cards and fades, and encodes one H.264 mp4.
   card needs only `annai build`, not a new recording.
 - **Scenes are cached.** Each scene is its own clip. `annai status` tells you
   which ones changed, and you re-record just those.
-- **Site-agnostic.** Everything specific to your app lives in a small site file
-  and, if you need them, Python hooks (log in, reset data, do something clever
-  in the middle of a scene).
+- **Site-agnostic.** Everything specific to your app lives in the scenario,
+  optionally sharing settings through a base file, and, if you need them,
+  Python hooks (log in, reset data, do something clever in the middle of a
+  scene).
+- **More than a desktop browser.** A video can mix desktop windows, phones and
+  tablets in generic device frames, email and SMS screens drawn from your YAML,
+  captions placed around the frame, music and a spoken voiceover, and one
+  scenario can be filmed in several languages.
 
 ## A 30-second example
 
 Two files, next to each other:
 
 ```yaml
-# sites/demo.yaml
+# base.yaml
 base_url: http://localhost:8000
 ```
 
 ```yaml
 # tour.yaml
 title: Tour
-site: demo                     # loads sites/demo.yaml
+extends: base.yaml             # shared settings: base_url, style, blur
 intro: { card: "A quick tour" }
 scenes:
   home:
@@ -58,7 +63,7 @@ annai build tour.yaml      # composites and encodes -> out/tour.mp4
 
 ## Install
 
-annai needs Python 3.12 or newer and Playwright 1.61 or newer. From a checkout
+annai needs Python 3.12 or newer and Playwright 1.66 or newer. From a checkout
 of the repository:
 
 ```sh
@@ -78,6 +83,13 @@ and your first recording.
   locators, captions and holds.
 - [Cards and style](guides/cards-and-style.md): intro and outro cards,
   colours, fonts, logos, templates.
+- [Sharing settings](guides/extends.md): base files and `extends:`.
+- [Customizing the video](guides/customizing.md): captions, timing, cursor,
+  highlight, output sizes and formats, frames, zoom.
+- [Audio and voice](guides/audio-and-voice.md): music, voiceover files and
+  text to speech.
+- [Devices](guides/devices.md), [SMS scenes](guides/sms.md) and
+  [Languages](guides/languages.md).
 - [Examples](examples/index.md): short videos with the YAML that made them.
 - [Scenario format](reference/scenario-format.md): the complete, normative
   reference.
