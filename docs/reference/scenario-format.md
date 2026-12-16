@@ -146,17 +146,17 @@ Keys are checked in this order, and the first failure is reported:
    (a `site:` key gets a migration message, §7.7);
 2. the base files, merged under the scenario (all of §7), and `languages` (§17);
 3. `scenes` (missing or empty);
-4. `base_url`;
+4. `base_url` is present (its value is validated later, with `viewport`);
 5. `auth` and `browser`, then the settings blocks (`timing`, `output`,
    `audio`, `style`, §15 and §16);
 6. `device`, then `devices` (§14.1);
 7. the flat `style` keys;
 8. `intro`, then `outro`;
 9. each scene in file order;
-10. `viewport`, then `title`;
+10. the `Site` model (`base_url` and `blur`), then `viewport`, then `title`;
 11. SMS scenes against their device (§14.5), then the cross-checks of the
-    settings (zoom factors against `max_scale`, `voice: captions` against
-    `audio.tts`).
+    settings: `voice: captions` against `audio.tts` (and on cards), then zoom
+    factors against `max_scale`.
 
 ### 2.2 `viewport`
 
@@ -2119,8 +2119,7 @@ fragment are kept
 shown unchanged. `url: false` still hides the field and fixed `url:` text still
 wins. It can be set in a base file or the scenario, or per language, and changing
 it rebuilds without re-recording. The same rules drive the address bar of phone and
-tablet web scenes, which shows the host only (no path or query): see "Status and
-address bars" in §14.3. There `url: false` hides the address bar and gives its
+tablet web scenes, which shows the host only (no path or query): see §14.3. There `url: false` hides the address bar and gives its
 height to the page, so it re-records those scenes.
 
 
