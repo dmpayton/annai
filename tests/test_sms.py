@@ -192,7 +192,11 @@ def test_sms_html_ios(tmp_path):
         assert banned not in page
 
 
-@pytest.mark.parametrize("name, initial", [("Émile", "É"), ("مهام", "م"), ("  sam", "S")])
+@pytest.mark.parametrize("name, initial", [
+    ("Émile", "É"), ("مهام", "م"), ("  sam", "S"),
+    ("\u200fمهام", "م"), ("\u200eדנה", "ד"), ("\ufeff\u200d sam", "S"),
+    ("e\u0301mile", "E\u0301"), ("ßeta", "ß"),
+])
 def test_ios_initial(tmp_path, name, initial):
     page = sms_html(load(tmp_path, {"scenes": {"t": sms_scene(look="ios", name=name)}}), "t")
     assert re.search(rf'id="initial"[^>]*>{initial}<', page)
@@ -564,3 +568,9 @@ def test_demo_text_alert_ios_builds(tmp_path):
     keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path))
     keep.mkdir(parents=True, exist_ok=True)
     Image.fromarray(frame).save(keep / "text_alert_ios.png")
+
+
+def test_ios_initial_only_invisible():
+    from annai.sms import _initial
+    assert _initial("\u200f \u200e") == ""
+    assert _initial("") == ""

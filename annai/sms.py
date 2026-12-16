@@ -148,13 +148,28 @@ def _messages(sms: Sms) -> str:
     return "".join(out)
 
 
+def _initial(name: str) -> str:
+    """The avatar initial: the first visible character with its combining marks."""
+    i = 0
+    while i < len(name) and (name[i].isspace() or unicodedata.category(name[i]) == "Cf"):
+        i += 1
+    if i == len(name):
+        return ""
+    j = i + 1
+    while j < len(name) and unicodedata.category(name[j]) in ("Mn", "Mc", "Me"):
+        j += 1
+    first = name[i:j]
+    upper = first.upper()
+    return upper if len(upper) == len(first) else first
+
+
 def sms_html(sc: Scenario, scene: str) -> str:
     """The scene's screen: ``assets/sms.html`` filled in, every text escaped."""
     from annai.render import _fill  # render imports cache, which imports devices
     sms = _sms(sc, scene)
     name = f'<div id="name" dir="auto">{_text(sms.name, sms.look)}</div>'
     if sms.look == "ios":
-        initial = html.escape(sms.name.strip()[:1].upper())
+        initial = html.escape(_initial(sms.name))
         header = (f'{_CHEVRON}<div id="avatar"><span id="initial">{initial}</span></div>'
                   f'{name}')
         send = _ARROW

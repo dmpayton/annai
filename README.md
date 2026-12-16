@@ -1014,6 +1014,12 @@ text_alert:
   `style.accent` is not used (set `sms.accent` to change it). The placeholder defaults to
   `Text Message`. The status bar stays light with dark clock and icons whatever
   `frame.theme` is.
+- **Languages.** The default placeholder is English whatever the language. When the
+  scenario lists `languages:`, give `placeholder` a per-language set:
+
+  ```yaml
+  placeholder: {en-us: "Text message", es-us: "Mensaje de texto"}
+  ```
 - **Rendering.** The screen is rendered offline with JavaScript off, like an email still;
   it loads nothing (the icons are inline SVG). Nothing is recorded: an edit to `sms:`
   shows `rebuild` in `annai status`, never `stale`.
