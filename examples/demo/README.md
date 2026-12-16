@@ -6,10 +6,10 @@ scenario, two hooks, an HTML email still and brand assets for the cards.
 
 ```
 demo.yaml              the scenario (every step verb, a setup hook, a run hook, a still, styled intro/outro cards)
-languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see "Languages" in the main README)
+languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see the Languages guide in docs/guides/languages.md)
 devices.yaml          desktop, phone and tablet scenes in one video, plus two phone SMS scenes (Android and iOS looks) and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
-base.yaml              shared settings, extended by the four scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
+base.yaml              shared settings, extended by the seven scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
 site/                  the app: index.html (task list), tasks.html (board + Add task form)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
@@ -21,9 +21,21 @@ brand/intro-bg.svg     the intro card's background image
 brand/bed.ogg          a 20 s quiet pad, the showcase's music bed (see below)
 ```
 
+Three shorter scenarios share the same app and base file; each is a page in
+the docs' examples gallery (`docs/examples/`):
+
+```
+cards.yaml             a styled intro card, a still and an html: outro (nothing recorded)
+blur.yaml              base and scenario blur: lists together
+follow.yaml            a highlight ring that follows its element through a scroll
+brand/outro.html       the html: outro card used by cards.yaml
+```
+
+Record and build them the same way, e.g. `annai build examples/demo/cards.yaml`.
+
 ## Run it
 
-Install first (see the main README):
+Install first (see docs/getting-started.md):
 
 ```sh
 uv tool install . --with-executables-from playwright
@@ -135,7 +147,7 @@ and built at 1080p:
 and `host: taskboard.app`, which the browser's address field and the phone and tablet
 address bars show in place of `localhost:8765`. Every scene has a caption: beside the
 phone on phone scenes, under the tablet, browser and mail windows, which are fitted clear
-of it (see "Captions" in the main README). Both emails end with a "Coming up this week"
+of it (see "Captions" in docs/guides/customizing.md). Both emails end with a "Coming up this week"
 list and a footer. The site has a viewport meta tag and one `@media (max-width: 700px)`
 block, so the phone shows the stacked board. Only `overview`, `phone_add` and
 `tablet_overview` are recorded; the SMS and email scenes are rendered at build.

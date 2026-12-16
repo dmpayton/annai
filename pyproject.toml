@@ -18,6 +18,9 @@ annai = "annai.cli:app"
 
 [dependency-groups]
 dev = ["pytest"]
+docs = [
+    "zensical>=0.1.6",
+]
 
 [build-system]
 requires = ["hatchling"]

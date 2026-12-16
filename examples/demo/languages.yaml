@@ -2,7 +2,7 @@
 # out/languages.es-us.mp4). Serve the app first: python -m http.server 8765 -d examples/demo/site
 #
 # Every element is found by css or id, never by its visible text, so the steps are the same in
-# both languages. See "Languages" in the README for why.
+# both languages. See docs/guides/languages.md (Languages) for why.
 title:
   en-us: Taskboard tour
   es-us: Recorrido por Taskboard

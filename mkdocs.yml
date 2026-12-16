@@ -1,0 +1,91 @@
+site_name: annai
+# Read the Docs sets READTHEDOCS_CANONICAL_URL; the GitHub Pages workflow sets SITE_URL from
+# actions/configure-pages. Local builds leave it empty (no canonical URL or sitemap host).
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, SITE_URL, ""]
+site_description: Record scripted browser scenes from a YAML scenario and build them into an mp4.
+docs_dir: docs
+strict: true
+
+# docs/specs/ and docs/plans/ hold internal design notes; they are never part of the site.
+exclude_docs: |
+  specs/
+  plans/
+  requirements.txt
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: deep orange
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: deep orange
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: info
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Scenarios and steps: guides/scenarios-and-steps.md
+      - Cards and style: guides/cards-and-style.md
+      - Sharing settings (extends): guides/extends.md
+      - Customizing the video: guides/customizing.md
+      - Audio and voice: guides/audio-and-voice.md
+      - Devices, email and mail windows: guides/devices.md
+      - SMS scenes: guides/sms.md
+      - Languages: guides/languages.md
+      - Hooks: guides/hooks.md
+      - Status and caching: guides/status-and-caching.md
+      - Blur and privacy: guides/blur-and-privacy.md
+  - Reference:
+      - Scenario format: reference/scenario-format.md
+      - CLI: reference/cli.md
+  - Examples:
+      - examples/index.md
+      - Task board tour: examples/task-board.md
+      - Styled cards: examples/cards.md
+      - Blurred fields: examples/blur.md
+      - A ring that follows: examples/follow.md
+      - Phones, tablets, email and SMS: examples/devices.md

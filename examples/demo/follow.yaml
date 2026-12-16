@@ -1,0 +1,18 @@
+# The highlight ring is re-measured every 40 ms, so it stays on its element while the page scrolls.
+title: A ring that follows
+extends: base.yaml
+viewport: 1280x720
+
+scenes:
+  follow:
+    start: /index.html
+    steps:
+      - highlight: { css: ".task-list li.is-overdue", nth: 1 }
+        caption: "Ring an overdue task."
+        hold: 1.5s
+      - scroll: 220
+        caption: "Scroll, and the ring stays on it."
+      - scroll: 0
+        hold: 1s
+      - highlight: ""
+        caption: ""
