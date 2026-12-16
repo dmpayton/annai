@@ -14,6 +14,7 @@ voice) is marked ``<!-- unchecked -->`` and only has to be valid YAML; there are
 
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -207,13 +208,16 @@ def test_docs_have_examples():
     assert {p.name for p, _, _ in SHOWN} >= {"task-board.md", "cards.md", "blur.md", "follow.md"}
 
 
-@pytest.mark.skipif(importlib.util.find_spec("mkdocs") is None,
-                    reason="mkdocs not installed (uv run --group docs ...)")
-def test_mkdocs_build_strict(tmp_path):
-    result = subprocess.run(
-        [sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", str(tmp_path / "site")],
-        cwd=ROOT, capture_output=True, text=True)
+@pytest.mark.skipif(importlib.util.find_spec("zensical") is None,
+                    reason="zensical not installed (uv run --group docs ...)")
+def test_zensical_build_strict():
+    # zensical keeps docs_dir and site_dir inside the project root and has no --site-dir flag,
+    # so this builds into the (gitignored) site/ directory.
+    site = ROOT / "site"
+    shutil.rmtree(site, ignore_errors=True)
+    result = subprocess.run([sys.executable, "-m", "zensical", "build", "--strict"],
+                            cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "site" / "index.html").is_file()
-    assert not (tmp_path / "site" / "specs").exists()
-    assert not (tmp_path / "site" / "plans").exists()
+    assert (site / "index.html").is_file()
+    assert not (site / "specs").exists()
+    assert not (site / "plans").exists()

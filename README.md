@@ -15,7 +15,7 @@ file (optionally sharing settings through base files with `extends:`) and
 optional Python hooks.
 
 **Documentation:** the full docs live in [`docs/`](docs/index.md) and are built
-with MkDocs: `uv run --group docs mkdocs serve`, then open
+with [Zensical](https://zensical.org): `uv run --group docs zensical serve`, then open
 http://127.0.0.1:8000.
 
 ## Install
