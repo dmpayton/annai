@@ -6,16 +6,21 @@
 <style>
   html, body { margin: 0; height: 100%; }
   body { background: #e9ecf2; font: 17px/1.5 "Inter", "Helvetica Neue", Arial, sans-serif; color: #1d2433;
-         display: flex; align-items: flex-start; justify-content: center; padding-top: 40px; }
+         display: flex; align-items: flex-start; justify-content: center; padding-top: 24px; }
   .mail { width: 640px; background: #fff; border-radius: 14px; box-shadow: 0 20px 50px rgba(20,30,50,.15); overflow: hidden; }
   .head { padding: 18px 28px; border-bottom: 1px solid #e3e6ee; font-size: 15px; color: #6b7385; }
   .head b { color: #1d2433; }
   .bar { background: #0f9d76; color: #fff; padding: 22px 28px; font-weight: 800; font-size: 22px; }
   .body { padding: 22px 28px 28px; }
-  ul { padding: 0; list-style: none; margin: 14px 0 20px; }
-  li { padding: 10px 14px; border: 1px solid #e3e6ee; border-radius: 9px; margin-bottom: 8px; display: flex; justify-content: space-between; }
+  ul { padding: 0; list-style: none; margin: 12px 0 16px; }
+  li { padding: 8px 14px; border: 1px solid #e3e6ee; border-radius: 9px; margin-bottom: 6px; display: flex; justify-content: space-between; }
   li span { color: #d64545; font-weight: 700; font-size: 15px; }
   .cta { display: inline-block; background: #0f9d76; color: #fff; padding: 11px 22px; border-radius: 9px; font-weight: 700; text-decoration: none; }
+  .soon { margin: 0 28px; padding: 18px 0 8px; border-top: 1px solid #e3e6ee; }
+  .soon h3 { margin: 0; font-size: 17px; }
+  .soon li span { color: #5b6478; }
+  .foot { background: #f4f6f9; padding: 14px 28px; font-size: 13px; color: #6b7385; }
+  .foot a { color: #0f9d76; font-weight: 700; text-decoration: none; }
 </style>
 </head>
 <body>
@@ -30,6 +35,16 @@
       </ul>
       <a class="cta" href="#">Open my tasks</a>
     </div>
+    <div class="soon">
+      <h3>Coming up this week</h3>
+      <ul>
+        <li>Draft the quarterly newsletter <span>Dec 18</span></li>
+        <li>Book the community room <span>Dec 20</span></li>
+        <li>Order new name badges <span>Dec 22</span></li>
+      </ul>
+    </div>
+    <div class="foot">You get this email because daily reminders are on.
+      <a href="#">Notification settings</a> &middot; <a href="#">Unsubscribe</a></div>
   </div>
 </body>
 </html>

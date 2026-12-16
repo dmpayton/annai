@@ -10,23 +10,40 @@ Content-Type: multipart/related;
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 
-<!doctype html><html><body style=3D"margin:0;background:#ffffff;font-family:H=
-elvetica,Arial,sans-serif;color:#1d2433">
-<div style=3D"padding:24px 28px;text-align:center"><img src=3D"cid:logo" widt=
-h=3D"64" height=3D"64" alt=3D"Taskboard"></div>
-<div style=3D"background:#0f9d76;color:#ffffff;padding:20px 28px;font-weight:=
-800;font-size:24px">Good morning, Sam</div>
+<!doctype html><html><body style=3D"margin:0;background:#ffffff;font-family=
+:Helvetica,Arial,sans-serif;color:#1d2433">
+<div style=3D"padding:24px 28px;text-align:center"><img src=3D"cid:logo" wi=
+dth=3D"64" height=3D"64" alt=3D"Taskboard"></div>
+<div style=3D"background:#0f9d76;color:#ffffff;padding:20px 28px;font-weigh=
+t:800;font-size:24px">Good morning, Sam</div>
 <div style=3D"padding:22px 28px">
-<p style=3D"font-size:20px;margin:0 0 14px">3 tasks slipped past their due da=
-te:</p>
-<p style=3D"font-size:19px;line-height:1.7;margin:0 0 20px">Renew the domain =
-name <b style=3D"color:#d64545">Dec 2</b><br>Reply to the venue about caterin=
-g <b style=3D"color:#d64545">Dec 5</b><br>Submit the expense report <b style=
-=3D"color:#d64545">Dec 9</b></p>
-<span style=3D"display:inline-block;background:#0f9d76;color:#ffffff;padding:=
-12px 24px;border-radius:9px;font-weight:700;font-size:19px">Open my tasks</sp=
-an>
-</div></body></html>
+<p style=3D"font-size:20px;margin:0 0 14px">3 tasks slipped past their due =
+date:</p>
+<p style=3D"font-size:19px;line-height:1.7;margin:0 0 20px">Renew the domai=
+n name <b style=3D"white-space:nowrap;color:#d64545">Dec 2</b><br>Reply to =
+the venue about catering <b style=3D"white-space:nowrap;color:#d64545">Dec =
+5</b><br>Submit the expense report <b style=3D"white-space:nowrap;color:#d6=
+4545">Dec 9</b></p>
+<span style=3D"display:inline-block;background:#0f9d76;color:#ffffff;paddin=
+g:12px 24px;border-radius:9px;font-weight:700;font-size:19px">Open my tasks=
+</span>
+</div>
+<div style=3D"margin:0 28px;padding:20px 0 4px;border-top:1px solid #e3e6ee=
+">
+<p style=3D"font-size:20px;font-weight:700;margin:0 0 10px">Coming up this =
+week</p>
+<p style=3D"font-size:19px;line-height:1.7;margin:0 0 18px">Draft the quart=
+erly newsletter <b style=3D"white-space:nowrap;color:#5b6478">Dec 18</b><br=
+>Book the community room <b style=3D"white-space:nowrap;color:#5b6478">Dec =
+20</b><br>Order new name badges <b style=3D"white-space:nowrap;color:#5b647=
+8">Dec 22</b></p>
+</div>
+<div style=3D"background:#f4f6f9;padding:18px 28px;font-size:14px;line-heig=
+ht:1.6;color:#6b7385">You get this email because daily reminders are on.<br=
+><span style=3D"color:#0f9d76;font-weight:700">Notification settings</span>=
+ &middot; <span style=3D"color:#0f9d76;font-weight:700">Unsubscribe</span><=
+br>Taskboard &middot; Sent to sam@example.com</div>
+</body></html>
 
 --===============1388108884508127164==
 Content-Type: image/svg+xml
