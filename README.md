@@ -33,7 +33,7 @@ run `playwright install ffmpeg`: Playwright needs its own ffmpeg to record video
 (`playwright install chromium` fetches it too).
 
 You do not need a system `ffmpeg` or `ffprobe`: MoviePy bundles the encoder
-(imageio-ffmpeg). annai requires Playwright 1.61 or newer.
+(imageio-ffmpeg). annai requires Playwright 1.66 or newer.
 
 
 ## Quick start
