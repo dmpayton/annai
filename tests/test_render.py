@@ -331,6 +331,24 @@ def test_caption_template_gets_the_side_width(tmp_path):
     assert "max-width:300px" in out
 
 
+def test_side_caption_honours_a_narrower_max_width():
+    narrow = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width=300), side=422)
+    assert "max-width:300px" in narrow and "422px" not in narrow
+    wide = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width=900), side=422)
+    assert "max-width:422px" in wide and "900px" not in wide
+    share = caption_html("Hi", Style(), VIEWPORT, CaptionLook(max_width="20%"), side=422)
+    assert "max-width:min(20vw, 422px)" in share
+    default = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "max-width:422px" in default
+
+
+def test_side_caption_wraps_long_words_and_default_captions_do_not_change():
+    side = caption_html("Hi", Style(), VIEWPORT, side=422)
+    assert "overflow-wrap:anywhere" in side
+    plain = caption_html("Hi", Style(), VIEWPORT)
+    assert "overflow-wrap" not in plain
+
+
 # --- RenderJob.key --------------------------------------------------------------
 
 def job(**kw) -> RenderJob:
@@ -546,6 +564,28 @@ def test_long_side_caption_wraps_inside_its_width(tmp_path, chromium):
     assert w - 2 * shadow <= round(420 * 1.5)  # the box fits its width
     one_line = (24 + 31 * 1.25) * 1.5
     assert h - 2 * shadow > 3 * one_line * 0.8  # several lines
+
+
+@pytest.mark.browser
+def test_side_caption_wraps_a_long_url_and_honours_max_width(tmp_path, chromium):
+    shadow = round(render.CAPTION_SHADOW * 1.5)
+    url = "Open https://taskboard.example/reminders/settings/notifications/daily-digest-preferences"
+    j = RenderJob(html=caption_html(url, Style(), (1280, 720), side=300), file=None,
+                  viewport=(1280, 720), element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([j], tmp_path, chromium)[j])
+    w, h = img.size
+    assert w - 2 * shadow <= round(300 * 1.5)  # nothing sticks out of the box
+    # the text stays inside the box: the column right of its padding has no white text
+    box = img.crop((shadow, shadow, w - shadow, h - shadow))
+    right_pad = box.crop((box.width - round(26 * 1.5), 0, box.width, box.height))
+    assert not any(p[:3] == (255, 255, 255) and p[3] == 255 for p in right_pad.getdata())
+    assert h - 2 * shadow > 2 * (24 + 31 * 1.25) * 1.5 * 0.8  # wrapped onto lines
+    text = "A caption beside the phone, narrower than the room because max_width says so."
+    k = RenderJob(html=caption_html(text, Style(), (1280, 720), CaptionLook(max_width=250),
+                                    side=420), file=None, viewport=(1280, 720),
+                  element="#wrap", transparent=True, scale=1.5)
+    img = read_png(render_all([k], tmp_path, chromium)[k])
+    assert img.size[0] - 2 * shadow <= round(250 * 1.5)
 
 
 @pytest.mark.browser

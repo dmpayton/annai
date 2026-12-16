@@ -157,6 +157,16 @@ def _caption_values(look: CaptionLook) -> dict[str, str]:
     }
 
 
+def _side_width(max_width: str, side: int) -> str:
+    """The caption's max width beside a phone: ``side`` px, or the user's ``max_width`` when
+    that is narrower (a px value is compared here, a vw share in CSS with ``min()``)."""
+    if max_width == _DEFAULT_MAX_WIDTH:
+        return f"{side}px"
+    if max_width.endswith("px"):
+        return f"{min(int(max_width[:-2]), side)}px"
+    return f"min({max_width}, {side}px)"
+
+
 def caption_html(text: str, style: Style, viewport: tuple[int, int],
                  look: CaptionLook = DEFAULT_SETTINGS.caption, side: int | None = None) -> str:
     """Transparent page whose ``#wrap`` holds the caption box plus room for its shadow.
@@ -172,8 +182,9 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     the default is one ``<style>#box{...}</style>`` block with just those properties inserted
     before ``</head>`` (with defaults the string is byte for byte what it always was).
 
-    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide, its text aligned
-    to the start of its direction (``dir="auto"``, ``text-align: start``). A template gets
+    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide (or the look's
+    ``max_width`` when narrower), its text aligned to the start of its direction
+    (``dir="auto"``, ``text-align: start``) and long words broken (``overflow-wrap``). A template gets
     the width as ``{{max_width}}``; its direction and alignment are its own."""
     values = {
         "width": f"{int(viewport[0])}px",
@@ -183,7 +194,7 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     }
     mine = _caption_values(look)
     if side is not None:
-        mine["max_width"] = f"{max(1, int(side))}px"
+        mine["max_width"] = _side_width(mine["max_width"], max(1, int(side)))
     if look.template is not None:
         values.update(mine, accent=safe_accent(style))
         try:
@@ -198,8 +209,8 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     props = [f"{css}:{mine[key]}" for css, key in (
         ("font-size", "size"), ("color", "color"), ("background", "background"),
         ("max-width", "max_width")) if mine[key] != default[key]]
-    if side is not None:  # the text follows its own direction (dir="auto")
-        props.append("text-align:start")
+    if side is not None:  # the text follows its own direction (dir="auto"); long words wrap
+        props += ["text-align:start", "overflow-wrap:anywhere"]
         page = page.replace('<div id="box">', '<div id="box" dir="auto">', 1)
     if not props:
         return page

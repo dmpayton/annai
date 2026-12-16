@@ -399,9 +399,10 @@ hook sets with `ctx.caption`), the caption and the frame share the canvas:
   to the lower left of the canvas (upper left with `position: top`): its left edge
   `margin` px from the canvas's left, and at most as wide as the room left of the
   phone less `margin` and a 32 px buffer (48 px at 1080p), whatever `frame.padding`
-  is. Its text aligns to the start of its own direction (left for English, right for
-  Arabic or Hebrew). A long caption wraps onto more lines inside that width and never
-  reaches the phone.
+  is (or `max_width`, when that is narrower). Its text aligns to the start of its own
+  direction (left for English, right for Arabic or Hebrew). A long caption wraps onto
+  more lines inside that width, a long unbroken word such as a URL is broken to fit, and
+  the caption never reaches the phone.
   Where there is not 160 px of room (a portrait canvas), the phone is treated like a
   tablet.
 - **Tablet, desktop window and mail window:** the frame is fitted into the canvas
