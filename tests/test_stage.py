@@ -1185,3 +1185,18 @@ def test_has_caption():
     assert has_caption(Scene(steps=[Step(verb="caption", arg="Hi")]))
     assert not has_caption(Scene(steps=[Step(verb="caption", arg="  "),
                                         Step(verb="go", arg="/", caption="")]))
+
+
+@pytest.mark.parametrize("padding", [0, 48, 120, 200])
+def test_captioned_phone_goes_beside_whatever_the_padding(padding):
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"padding": padding}})
+    plain = framed_kinds(look, captioned=False)["phone"]
+    geo = framed_kinds(look)["phone"]
+    assert geo.window == plain.window  # full size, in place
+    assert geo.caption_side == geo.window[0] - round(22 * geo.u) - round(SIDE_BUFFER * geo.u)
+    assert geo.caption_side > 0
+
+
+def test_captioned_tablet_with_padding_over_the_band_keeps_its_layout():
+    look = resolve({"output": {"size": "1080p"}, "style.frame": {"padding": 120}})
+    assert framed_kinds(look)["tablet"] == framed_kinds(look, captioned=False)["tablet"]

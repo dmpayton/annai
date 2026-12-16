@@ -1144,7 +1144,7 @@ def _band_marker_matters(sc, scene, monkeypatch):
     """Whether the compose fingerprint of ``scene`` depends on the caption band."""
     import annai.cache as cache
     with_band = compose_fingerprint(sc, scene)
-    monkeypatch.setattr(cache, "captioned_frame", lambda look, s: False)
+    monkeypatch.setattr(cache, "scene_captioned", lambda sc, name, look: False)
     without = compose_fingerprint(sc, scene)
     monkeypatch.undo()
     return with_band != without
@@ -1177,3 +1177,37 @@ def test_caption_band_never_touches_record_fingerprints(tmp_path):
     plain = build(_sub(tmp_path, "p"), scenes)
     framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
     assert record_fingerprint(plain, "a") == record_fingerprint(framed, "a")
+
+
+def _hook_timeline(sc, scene, captions):
+    """A timeline whose only captions came from a hook (``ctx.caption``)."""
+    path = timeline_path(sc, scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_timeline(Timeline(viewport=(390, 772), start=0.0, end=2.0, steps=[],
+                           captions=list(captions), cursor=[], clicks=[], highlights=[],
+                           device="phone"), path)
+
+
+def test_hook_captions_count_for_the_caption_layout(tmp_path, monkeypatch):
+    from annai.cache import scene_captioned
+    from annai.settings import effective_settings
+    scenes = {"p": {"device": "phone", "steps": [{"go": "/p"}]},
+              "t": {"device": "tablet", "steps": [{"go": "/t"}]},
+              "d": {"steps": [{"go": "/d"}]}}
+    framed = build(_sub(tmp_path, "f"), scenes, style={"frame": {"window": "browser"}})
+    plain = build(_sub(tmp_path, "p"), scenes)
+    for sc in (framed, plain):
+        for name in "ptd":
+            assert not scene_captioned(sc, name, effective_settings(sc, name))
+            _hook_timeline(sc, name, [(0.5, "  "), (1.0, "")])  # blank: still none
+            assert not scene_captioned(sc, name, effective_settings(sc, name))
+            assert not _band_marker_matters(sc, name, monkeypatch)
+            _hook_timeline(sc, name, [(0.5, "From a hook")])
+    for name in "ptd":
+        assert scene_captioned(framed, name, effective_settings(framed, name))
+        assert _band_marker_matters(framed, name, monkeypatch)
+    for name in "pt":  # devices frame even without a window
+        assert scene_captioned(plain, name, effective_settings(plain, name))
+        assert _band_marker_matters(plain, name, monkeypatch)
+    assert not scene_captioned(plain, "d", effective_settings(plain, "d"))  # unframed
+    assert not _band_marker_matters(plain, "d", monkeypatch)

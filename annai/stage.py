@@ -9,7 +9,7 @@ import html
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from email.utils import parseaddr
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -128,18 +128,22 @@ def caption_band(look: CaptionLook) -> float:
 
 def has_caption(scene: "Scene") -> bool:
     """Whether the scenario gives the scene a caption with some text: its own ``caption``, a
-    step's ``caption:`` or a ``caption`` step. (Captions a hook sets with ``ctx.caption`` are
-    not known before the build and reserve no band.)"""
+    step's ``caption:`` or a ``caption`` step. Captions a hook sets with ``ctx.caption`` are
+    in the recorded timeline: ``cache.scene_captioned`` adds them."""
     texts = [scene.caption, *(step.arg if step.verb == "caption" else step.caption
                               for step in scene.steps)]
     return any(isinstance(text, str) and text.strip() for text in texts)
 
 
-def captioned_frame(settings: Settings, scene: "Scene | None") -> bool:
+def captioned_frame(settings: Settings, scene: "Scene | None",
+                    hook_captions: "Iterable[str]" = ()) -> bool:
     """Whether a scene's caption is laid out around its frame (``layout(captioned=True)``):
-    it draws a frame (any window: browser, plain, mail or a device) and has a caption. Cards
-    (``None``) never do."""
-    return scene is not None and settings.frame.window != "none" and has_caption(scene)
+    it draws a frame (any window: browser, plain, mail or a device) and has a caption, from
+    the scenario or among ``hook_captions`` (the texts its timeline logged from hooks).
+    Cards (``None``) never do."""
+    if scene is None or settings.frame.window == "none":
+        return False
+    return has_caption(scene) or any(text.strip() for text in hook_captions)
 
 
 def _insets(settings: Settings, u: float, captioned: bool) -> tuple[int, int]:
@@ -196,7 +200,7 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     if frame.window in DEVICE_WINDOWS:
         if screen is None:
             raise ValueError(f"the {frame.window} window needs the screen size")
-        if banded and frame.window == "phone":  # the caption beside the phone, if it fits
+        if captioned and frame.window == "phone":  # the caption beside the phone, if it fits
             geo = _device_layout(frame, (width, height), u, screen, strips, scale)
             side = (geo.window[0] - round(settings.caption.margin * u)
                     - round(SIDE_BUFFER * u))

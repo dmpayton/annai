@@ -172,8 +172,9 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     the default is one ``<style>#box{...}</style>`` block with just those properties inserted
     before ``</head>`` (with defaults the string is byte for byte what it always was).
 
-    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide and its text
-    left-aligned (a template gets the width as ``{{max_width}}``; its alignment is its own)."""
+    ``side``: the caption sits beside a phone, at most ``side`` CSS px wide, its text aligned
+    to the start of its direction (``dir="auto"``, ``text-align: start``). A template gets
+    the width as ``{{max_width}}``; its direction and alignment are its own."""
     values = {
         "width": f"{int(viewport[0])}px",
         "shadow": str(CAPTION_SHADOW),
@@ -197,8 +198,9 @@ def caption_html(text: str, style: Style, viewport: tuple[int, int],
     props = [f"{css}:{mine[key]}" for css, key in (
         ("font-size", "size"), ("color", "color"), ("background", "background"),
         ("max-width", "max_width")) if mine[key] != default[key]]
-    if side is not None:
-        props.append("text-align:left")
+    if side is not None:  # the text follows its own direction (dir="auto")
+        props.append("text-align:start")
+        page = page.replace('<div id="box">', '<div id="box" dir="auto">', 1)
     if not props:
         return page
     return page.replace("</head>", f"<style>#box{{{';'.join(props)}}}</style></head>", 1)

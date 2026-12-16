@@ -317,7 +317,9 @@ def test_caption_html_side_width_is_left_aligned_and_narrow():
     plain = caption_html("Hi", Style(), VIEWPORT)
     assert caption_html("Hi", Style(), VIEWPORT, side=None) == plain  # default: unchanged
     side = caption_html("Hi", Style(), VIEWPORT, side=422)
-    assert "max-width:422px" in side and "text-align:left" in side
+    assert "max-width:422px" in side and "text-align:start" in side
+    assert 'id="box" dir="auto"' in side and "text-align:left" not in side
+    assert 'dir="auto"' not in plain
     styled = caption_html("Hi", Style(), VIEWPORT, CaptionLook(size=40), side=300)
     assert "font-size:40px" in styled and "max-width:300px" in styled
 

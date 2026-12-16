@@ -21,9 +21,10 @@ from annai.devices import (
 from annai.languages import tag_slug
 from annai.models import Scenario, effective_style, is_image_background
 from annai.settings import (
-    DEFAULT_SETTINGS, Side, effective_settings, fingerprint_inputs, gif_size_for, scene_voice,
+    DEFAULT_SETTINGS, Settings, Side, effective_settings, fingerprint_inputs, gif_size_for,
+    scene_voice,
 )
-from annai.stage import address_segments, canvas_size, frame_asset, captioned_frame
+from annai.stage import address_segments, canvas_size, captioned_frame, frame_asset
 from annai.timeline import load_timeline
 
 Status = Literal["ok", "rebuild", "stale", "missing"]
@@ -192,6 +193,22 @@ def record_fingerprint(sc: Scenario, scene: str) -> str | None:
     return _digest(parts, files)
 
 
+def scene_captioned(sc: Scenario, scene: str, look: Settings) -> bool:
+    """Whether scene ``scene`` (``look``: its settings) lays its caption out around its
+    frame (``stage.captioned_frame``): framed, with a caption from the scenario or, for a
+    recorded scene, one a hook logged in its timeline (``ctx.caption``). The builder and the
+    compose fingerprint both decide with this. An unframed scene reads no file."""
+    if scene in ("_intro", "_outro") or look.frame.window == "none":
+        return False
+    s = sc.scenes[scene]
+    if captioned_frame(look, s):
+        return True
+    if not recorded(sc, scene):
+        return False
+    tl = load_timeline(timeline_path(sc, scene))
+    return tl is not None and captioned_frame(look, s, (text for _, text in tl.captions))
+
+
 def _card_inputs(sc: Scenario, scene: str) -> tuple[list[bytes], list[Path | None]]:
     card = sc.intro if scene == "_intro" else sc.outro
     style = effective_style(sc)
@@ -264,9 +281,9 @@ def compose_fingerprint(sc: Scenario, scene: str) -> str:
     asset = frame_asset(look, sc.viewport)  # the frame template draws every page's background
     if asset is not None:
         files.append(_ASSETS / asset)
-    # A framed scene with a caption is fitted clear of the caption band (stage.layout): only
-    # those scenes hash it, so unframed and uncaptioned scenes hash as before.
-    if scene not in ("_intro", "_outro") and captioned_frame(look, sc.scenes[scene]):
+    # A framed scene with a caption (a hook's too) is laid out around it (stage.layout):
+    # only those scenes hash it, so unframed and uncaptioned scenes hash as before.
+    if scene_captioned(sc, scene, look):
         parts.append(_json(["caption_band", CAPTION_BAND_FORMAT]))
     if recorded(sc, scene) and look.cursor.style == "hand":  # the hand sprite is drawn from it
         files.append(_ASSETS / HAND_ASSET)

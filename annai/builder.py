@@ -17,8 +17,8 @@ from annai.audio import (
 )
 from annai.browser import executable
 from annai.cache import (
-    clip_path, manifest_entry, output_path, output_paths, recorded, status, timeline_path,
-    voice_dir, write_manifest,
+    clip_path, manifest_entry, output_path, output_paths, recorded, scene_captioned, status,
+    timeline_path, voice_dir, write_manifest,
 )
 from annai.compose import (
     FrameSizeError, StageInputs, caption_array, caption_spans, clip_duration, close_clip,
@@ -39,8 +39,7 @@ from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
 from annai.stage import (
     Geometry, address_segments, device_html, draws_frame, frame_html, full_canvas, layout,
-    mail_header_height, mail_html, captioned_frame, scene_plan, upscale_warning,
-    url_segments,
+    mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -164,7 +163,7 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
     address bar or an email scene's header strip), which leave the page its
     ``page_viewport``; a raster still has no bars and its screen is the image's own px size,
     the page then being the screen as shown (the image is filled to it, never resized
-    again). A framed scene with a caption (``stage.captioned_frame``) is fitted clear
+    again). A framed scene with a caption (``cache.scene_captioned``: hook captions count) is fitted clear
     of the caption band, a desktop one in its own geometry. The canvas and ``u`` stay the
     scenario's. Raises ValueError (no room for the
     page) or OSError (an unreadable image)."""
@@ -172,7 +171,7 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
         return video_geo
     scale = look.output.scale
     scene = sc.scenes[name]
-    captioned = captioned_frame(look, scene)  # framed and captioned: clear of the band
+    captioned = scene_captioned(sc, name, look)  # framed and captioned (hooks too)
     if not is_touch(scene_device(sc, name)):
         if not is_email(scene):
             return layout(look, sc.viewport, scale, captioned=True) if captioned else video_geo

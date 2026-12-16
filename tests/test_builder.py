@@ -2053,15 +2053,37 @@ def test_build_renders_a_phone_caption_narrow_and_left_aligned(tmp_path, device_
                          "scenes": {"p": {"device": "phone", "still": "s.html", "hold": 1,
                                           "caption": "Beside the phone"},
                                     "d": {"still": "s.html", "hold": 1, "caption": "Centred"}}})
-    try:
+    # the fake renderer writes no PNGs: the build stops reading the first one, after
+    # every job (the caption pages included) has been planned
+    with pytest.raises(BuildError, match=r"FileNotFoundError: .*\.png"):
         build(sc)
-    except Exception:
-        pass  # only the render jobs matter here
     pages = {j.html for j in device_frames["jobs"] if j.element == "#wrap"}
     side = [p for p in pages if "Beside the phone" in p]
     centred = [p for p in pages if "Centred" in p]
     geo = scene_geometry(sc, "p", effective_settings(sc, "p"),
                          layout(effective_settings(sc), sc.viewport, 1))
-    assert len(side) == 1 and "text-align:left" in side[0]
+    assert len(side) == 1 and "text-align:start" in side[0]
     assert f"max-width:{int(geo.caption_side / geo.u)}px" in side[0]
-    assert len(centred) == 1 and "text-align:left" not in centred[0]
+    assert len(centred) == 1 and "text-align:start" not in centred[0]
+
+
+def test_scene_geometry_counts_hook_captions(tmp_path):
+    sc = load(tmp_path, {"output": {"size": "1080p"},
+                         "style": {"frame": {"window": "browser"}},
+                         "scenes": {"p": {**REC, "device": "phone"},
+                                    "t": {**REC, "device": "tablet"},
+                                    "d": REC}})
+    video = layout(effective_settings(sc), sc.viewport, 1)
+    before = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in "ptd"}
+    assert before["p"].caption_side == 0 and before["d"] is video
+    record_touch(sc, "p", PHONE_PAGE)
+    record_touch(sc, "t", (820, 1112), device="tablet")
+    record(sc, "d", captions=[(0.5, "From a hook")])
+    for name in "pt":
+        tl = load_timeline(timeline_path(sc, name))
+        save_timeline(tl.model_copy(update={"captions": [(0.5, "From a hook")]}),
+                      timeline_path(sc, name))
+    after = {n: scene_geometry(sc, n, effective_settings(sc, n), video) for n in "ptd"}
+    assert after["p"].window == before["p"].window and after["p"].caption_side > 0
+    assert after["t"].window[3] < before["t"].window[3]  # clear of the band
+    assert after["d"] == layout(effective_settings(sc, "d"), sc.viewport, 1, captioned=True)

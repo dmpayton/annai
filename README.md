@@ -392,14 +392,16 @@ those are not offline and not fingerprinted; the template's own bytes are.
 
 The caption is centred on the video canvas, `margin` px from its top or
 bottom edge. In a framed scene (a `browser` or `plain` window, a mail window, a
-phone or a tablet) with at least one caption, the caption and the frame share the
-canvas:
+phone or a tablet) with at least one caption (a `caption:` in the scenario, or one a
+hook sets with `ctx.caption`), the caption and the frame share the canvas:
 
 - **Phone:** the phone keeps its size and place, and the caption moves beside it,
   to the lower left of the canvas (upper left with `position: top`): its left edge
-  `margin` px from the canvas's left, its text left-aligned, and at most as wide as
-  the room left of the phone less `margin` and a 32 px buffer (48 px at 1080p). A
-  long caption wraps onto more lines inside that width and never reaches the phone.
+  `margin` px from the canvas's left, and at most as wide as the room left of the
+  phone less `margin` and a 32 px buffer (48 px at 1080p), whatever `frame.padding`
+  is. Its text aligns to the start of its own direction (left for English, right for
+  Arabic or Hebrew). A long caption wraps onto more lines inside that width and never
+  reaches the phone.
   Where there is not 160 px of room (a portrait canvas), the phone is treated like a
   tablet.
 - **Tablet, desktop window and mail window:** the frame is fitted into the canvas
@@ -408,7 +410,9 @@ canvas:
   `size` (12 px padding above and below, line height 1.25) + a 16 px gap; it replaces
   `frame.padding` on that edge when it is larger. With the defaults that is
   22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption of two or more lines
-  is taller than the band and may still overlap the frame's edge a little.
+  is taller than the band and may still overlap the frame's edge a little. Because
+  only captioned scenes take the band, the desktop window changes size at a cut between
+  a captioned and an uncaptioned desktop scene (the scene fade covers it).
 
 Scenes without a caption, and unframed scenes, keep the frame's usual layout. This is
 compose-side only: the page and the recordings do not change, so a framed scene with
@@ -909,7 +913,7 @@ scenes:
   both work, with no cropping. `frame.theme` (`dark` or `light`) sets the body colour;
   `background`, `padding` and `shadow` apply as for any frame; `title` does not. Zoom,
   highlight, spotlight and blur act inside the page. A captioned phone scene puts its
-  caption beside the phone, left-aligned at the lower left; a captioned tablet is fitted
+  caption beside the phone, at the lower left; a captioned tablet is fitted
   above (or below) the caption band. See [Captions](#captions).
 - **Status and address bars.** Every phone and tablet scene has a status bar at the top of
   the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
@@ -1245,8 +1249,7 @@ itself.
 - In an unframed scene the caption bar is drawn over the bottom of the video and can
   cover the bottom of the page. `highlight` scrolls its target clear of the bar. Framed
   scenes keep a one-line caption clear of the frame; a caption of two or more lines
-  may still overlap a tablet, desktop or mail frame a little. Captions set from a hook
-  (`ctx.caption`) are not known before the build and move no frame.
+  may still overlap a tablet, desktop or mail frame a little.
 - Waits outside `ctx` (raw `page.wait_for_timeout` and friends) freeze the
   highlight ring at its last box.
 - Blur is the one thing annai injects into recorded pages (a `<style>` element
