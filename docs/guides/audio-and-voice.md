@@ -212,3 +212,4 @@ unchanged captions runs no TTS. For an argv list only the argv is hashed, not
 the engine or its model: after upgrading the engine or changing the voice model,
 delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
 
+See it and hear it in the [Music and voice example](../examples/showcase.md): a music bed ducked under a spoken voice, with the scenario and the voice credit.

@@ -33,6 +33,7 @@ kill %1                                              # stop the server
 | [Blurred fields](blur.md) | base and scenario `blur:` lists | 7.5 s |
 | [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.4 s |
 | [Phones, tablets, email and SMS](devices.md) | desktop, phone and tablet scenes, two SMS looks, two email scenes, captions beside the phone | 32 s |
+| [Music and voice](showcase.md) | a music bed ducked under a spoken voice, a styled frame, spotlight and auto zoom | 50 s |
 
 <div class="grid cards" markdown>
 
@@ -75,5 +76,13 @@ kill %1                                              # stop the server
     <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/devices.mp4"></video>
 
     Desktop, phone and tablet scenes in one video, with SMS and email screens.
+
+-   **[Music and voice](showcase.md)**
+
+    ---
+
+    <video controls playsinline preload="metadata" width="100%" src="../assets/video/showcase.mp4"></video>
+
+    A narrated tour with a music bed under the voice. Turn the sound on.
 
 </div>
