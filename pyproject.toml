@@ -17,8 +17,12 @@ dependencies = [
 
 [project.optional-dependencies]
 kokoro = ["kokoro-onnx>=0.4"]
-# The spaCy en_core_web_sm pin is settled with the runner (Task 3).
-kokoro-torch = ["kokoro>=0.9", "misaki[en]"]
+# misaki pip-downloads en_core_web_sm at runtime, which fails in a `uv tool` environment: ship it.
+kokoro-torch = [
+    "kokoro>=0.9",
+    "misaki[en]",
+    "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+]
 
 [project.scripts]
 annai = "annai.cli:app"
@@ -32,6 +36,9 @@ docs = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true  # the en_core_web_sm wheel in the kokoro-torch extra
 
 [tool.hatch.build.targets.wheel]
 packages = ["annai"]
