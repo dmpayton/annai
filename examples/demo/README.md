@@ -9,8 +9,9 @@ demo.yaml              the scenario (every step verb, a setup hook, a run hook, 
 languages.yaml        a short two-language (en-us, es-us) tour with per-language captions, cards, voices and hold (see the Languages guide in docs/guides/languages.md)
 devices.yaml          desktop, phone and tablet scenes in one video, plus two phone SMS scenes (Android and iOS looks) and two email scenes (see "Devices" below)
 showcase.yaml         the same tour with the customization blocks on (see "The showcase" below)
-base.yaml              shared settings, extended by the seven scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
-site/                  the app: index.html (task list), tasks.html (board + Add task form)
+base.yaml              shared settings, extended by the ten scenarios: base_url http://localhost:8765, accent colour, blur: [".api-key"]
+site/                  the app: index.html (task list), tasks.html (board + Add task form), account.html (a fake "Sign in" wall, open with the demo_session cookie)
+steps/login.py         auth hook: returns the demo_session cookie that account.html checks (login.yaml)
 steps/reset_board.py   setup hook: clears the board's localStorage before a scene
 steps/summarize_board.py  run hook: captions progress and highlights the Done column
 emails/reminder.html   still shown as its own scene
@@ -21,13 +22,16 @@ brand/intro-bg.svg     the intro card's background image
 brand/bed.ogg          a 14.8 s CC0 loop, the showcase's music bed (see "Music provenance")
 ```
 
-Three shorter scenarios share the same app and base file; each is a page in
+Six shorter scenarios share the same app and base file; each is a page in
 the docs' examples gallery (`docs/examples/`):
 
 ```
 cards.yaml             a styled intro card, a still and an html: outro (nothing recorded)
 blur.yaml              base and scenario blur: lists together
 follow.yaml            a highlight ring that follows its element through a scroll
+vertical.yaml          a 9:16 (1080x1920) cut: output.aspect, a portrait viewport, phone-sized captions
+login.yaml             the auth hook (steps/login.py) signs in, so site/account.html opens past its "Sign in" wall
+zoom.yaml              a sticky zoom in, a pan with the cursor, a zoom out
 brand/outro.html       the html: outro card used by cards.yaml
 ```
 

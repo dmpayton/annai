@@ -1,0 +1,20 @@
+# The auth hook signs in before filming, so the gated page opens already signed in.
+title: Logging in with the auth hook
+extends: base.yaml
+viewport: 1280x720
+output:
+  scale: 2                       # film at 2x so the 1080p canvas stays sharp
+  size: 1080p                    # build a 1920x1080 canvas
+auth:
+  hook: ./steps/login.py         # def cookies(ctx): returns the demo_session cookie
+
+scenes:
+  signed_in:
+    start: /account.html         # shows a "Sign in" wall without the cookie
+    steps:
+      - highlight: ".profile"
+        caption: "The auth hook set a session cookie, so the page opens signed in."
+        hold: 3.5s
+      - highlight: { css: ".profile .row", nth: 1 }
+        caption: "No login steps are filmed; the hook runs before the first frame."
+        hold: 3s

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taskboard - Account</title>
+<link rel="stylesheet" href="style.css">
+<script>
+  // Demo only, and obviously fake: "signed in" just means the demo_session cookie is set.
+  const signedIn = document.cookie.split('; ').some((c) => c.startsWith('demo_session='));
+  document.documentElement.classList.add(signedIn ? 'signed-in' : 'signed-out');
+</script>
+<style>
+  .signed-in .wall, .signed-out .private { display: none; }
+  .wall { max-width: 420px; margin: 60px auto; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 28px; text-align: center; }
+  .wall h1 { font-size: 26px; }
+  .wall .btn { margin-top: 8px; }
+  .profile { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px 22px; }
+  .profile .row { display: flex; justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .profile .row:last-child { border-bottom: 0; }
+  .profile .k { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Task<span>board</span></div>
+  <div class="spacer"></div>
+  <span class="sub private" style="margin:0">Sam Rivera</span>
+</header>
+<main>
+  <section class="wall">
+    <h1>Sign in</h1>
+    <p class="sub">You need to sign in to see your account.</p>
+    <button class="btn primary" type="button" disabled>Sign in</button>
+  </section>
+  <section class="private">
+    <h1>Account</h1>
+    <p class="sub">Signed in as Sam Rivera.</p>
+    <div class="profile">
+      <div class="row"><span class="k">Name</span><span>Sam Rivera</span></div>
+      <div class="row"><span class="k">Email</span><span>sam@example.com</span></div>
+      <div class="row"><span class="k">Plan</span><span class="tag low">Team</span></div>
+      <div class="row"><span class="k">Open tasks</span><span>19</span></div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -89,5 +89,8 @@ nav:
       - Styled cards: examples/cards.md
       - Blurred fields: examples/blur.md
       - A ring that follows: examples/follow.md
+      - Vertical social cut: examples/vertical.md
+      - Logging in with the auth hook: examples/login.md
+      - Zoom and pan: examples/zoom.md
       - Phones, tablets, email and SMS: examples/devices.md
       - Music and voice: examples/showcase.md

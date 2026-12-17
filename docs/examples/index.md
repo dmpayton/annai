@@ -32,6 +32,9 @@ kill %1                                              # stop the server
 | [Styled cards](cards.md) | a styled built-in intro, a still, an `html:` outro; nothing recorded | 9 s |
 | [Blurred fields](blur.md) | base and scenario `blur:` lists | 7.5 s |
 | [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.4 s |
+| [Vertical social cut](vertical.md) | a 9:16 canvas, a portrait viewport, phone-sized captions | 14 s |
+| [Logging in with the auth hook](login.md) | an `auth.hook` cookie that opens a gated page already signed in | 8 s |
+| [Zoom and pan](zoom.md) | an explicit zoom in, a pan with the cursor, a zoom out | 9.9 s |
 | [Phones, tablets, email and SMS](devices.md) | desktop, phone and tablet scenes, two SMS looks, two email scenes, captions beside the phone | 32 s |
 | [Music and voice](showcase.md) | a music bed ducked under a spoken voice, a styled frame, spotlight and auto zoom | 50 s |
 
@@ -68,6 +71,30 @@ kill %1                                              # stop the server
     <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/follow.mp4"></video>
 
     The highlight ring tracks its element through a scroll.
+
+-   **[Vertical social cut](vertical.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/vertical.mp4"></video>
+
+    A 9:16 cut for phones.
+
+-   **[Logging in with the auth hook](login.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/login.mp4"></video>
+
+    A gated page that opens already signed in.
+
+-   **[Zoom and pan](zoom.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/zoom.mp4"></video>
+
+    Zoom in on a detail, pan with the cursor, zoom out.
 
 -   **[Phones, tablets, email and SMS](devices.md)**
 
