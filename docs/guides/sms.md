@@ -21,6 +21,11 @@ scenes:
     hold: 3s
 ```
 
+<figure markdown="span">
+  ![An Android-style text thread on a phone, with a green app bar named Taskboard, grey incoming bubbles and green outgoing ones, and the caption "A text message tells you when tasks are overdue."](../assets/img/sms/android.webp){ loading=lazy }
+  <figcaption>The default Android look, built from the YAML above.</figcaption>
+</figure>
+
 | Key | Default | |
 |---|---|---|
 | `look` | `android` | `android` or `ios` |
@@ -29,6 +34,29 @@ scenes:
 | `accent` | Android: the scenario's `style.accent` when it is a hex colour, else `#0f9d76`; iOS: `#0a84ff` | a `#rgb` or `#rrggbb` colour: the app bar (iOS: the avatar, the chevron and the send button) and your bubbles |
 | `placeholder` | `Text message` (iOS: `Text Message`) | the composer's hint |
 | `messages` | required | a list, each `them: text` (left, grey) or `me: text` (right, accent) |
+
+Set `accent` to change the colour. This scene differs from the one above only in its
+`accent` and `placeholder`:
+
+<!-- fragment -->
+```yaml
+scenes:
+  text_alert:
+    device: phone
+    sms:
+      name: Taskboard
+      accent: "#7c3aed"                # app bar, status bar tint and your bubbles
+      placeholder: "Reply to Taskboard"
+      messages:
+        - them: "3 tasks are overdue: Renew the domain name, Reply to the venue about catering, Submit the expense report"
+        - me: "Snooze the domain one to Friday"
+        - them: "Done. ‘Renew the domain name’ is now due Fri Dec 19."
+```
+
+<figure markdown="span">
+  ![The Android-style thread again, now with a purple app bar, a purple outgoing bubble and the composer hint "Reply to Taskboard".](../assets/img/sms/accent.webp){ loading=lazy }
+  <figcaption>A custom accent and placeholder (the time separator is also set in the full scene).</figcaption>
+</figure>
 
 - **Where.** An SMS scene needs `device: phone` or `tablet`, from the scene, the scenario
   or a base file; anything else is an error naming the scene.
@@ -56,6 +84,12 @@ scenes:
   wrap at about 74% of a phone's width (60% on a tablet), long words and URLs included,
   and keep their line breaks (runs of spaces collapse to one); a bubble that wraps is as
   wide as its longest line.
+
+    <figure markdown="span">
+      ![The same Android-style conversation on a tablet: the app bar and the composer span the wider screen and the bubbles are short, wide pills.](../assets/img/sms/tablet.webp){ loading=lazy }
+      <figcaption>The same conversation with <code>device: tablet</code>.</figcaption>
+    </figure>
+
 - **The `ios` look.** An iMessage-like thread: a pale header in one band with the status
   bar, a back chevron, a round avatar with the name's initial on the accent and the name
   centred under it, no call or menu icons; grey incoming and accent outgoing bubbles, with
@@ -64,6 +98,12 @@ scenes:
   `style.accent` is not used (set `sms.accent` to change it). The placeholder defaults to
   `Text Message`. The status bar stays light with dark clock and icons whatever
   `frame.theme` is.
+
+    <figure markdown="span">
+      ![An iMessage-style thread on a phone: a pale header with a blue avatar showing the letter T and the name Taskboard, grey incoming and blue outgoing bubbles with tails, and a rounded composer with a blue send arrow.](../assets/img/sms/ios.webp){ loading=lazy }
+      <figcaption>The <code>ios</code> look: the same messages with <code>look: ios</code>.</figcaption>
+    </figure>
+
 - **Languages.** The default placeholder is English whatever the language. When the
   scenario lists `languages:`, give `placeholder` a per-language set:
 
