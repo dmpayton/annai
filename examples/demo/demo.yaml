@@ -3,6 +3,9 @@
 title: Taskboard tour
 extends: base.yaml               # base_url, accent, blur
 viewport: 1280x720
+output:
+  scale: 2                       # film at 2x so the 1080p canvas stays sharp
+  size: 1080p                    # build a 1920x1080 canvas
 
 style:                          # merges over base.yaml's style, key by key
   logo: brand/logo.svg          # shown above the title on both cards

@@ -12,6 +12,9 @@ moves the ring between those samples.
 title: A ring that follows
 extends: base.yaml
 viewport: 1280x720
+output:
+  scale: 2                       # film at 2x so the 1080p canvas stays sharp
+  size: 1080p                    # build a 1920x1080 canvas
 
 scenes:
   follow:

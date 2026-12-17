@@ -12,6 +12,9 @@ blur is applied in the page before anything is filmed.
 title: Blurred fields
 extends: base.yaml               # base.yaml sets blur: [".api-key"]
 viewport: 1280x720
+output:
+  scale: 2                       # film at 2x so the 1080p canvas stays sharp
+  size: 1080p                    # build a 1920x1080 canvas
 blur: [".task-list .who"]       # added to the base's list
 
 scenes:

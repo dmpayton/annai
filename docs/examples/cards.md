@@ -14,6 +14,9 @@ scenes as "rendered at build").
 title: Card styles
 extends: base.yaml
 viewport: 1280x720
+output:
+  scale: 2                       # film at 2x so the 1080p canvas stays sharp
+  size: 1080p                    # build a 1920x1080 canvas
 
 intro:
   card: "Release notes"
