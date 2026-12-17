@@ -237,7 +237,8 @@ _PLACEHOLDER = re.compile(r"\{(\w*)\}")
 
 def tts() -> Parser:
     """``audio.tts``: an argv list (``argv``), or a preset string (``voices.parse_preset``:
-    ``piper:<voice>``, ``espeak-ng``, ``espeak-ng:<voice>``)."""
+    ``piper:<voice>``, ``espeak-ng``, ``espeak-ng:<voice>``, ``kokoro:<voice>``,
+    ``kokoro-torch:<voice>``)."""
     as_argv = argv(("out", "text"), ("out",))
 
     def parse(value: Any, dotted: str, base: Path) -> "tuple[str, ...] | TtsPreset":

@@ -95,7 +95,8 @@ def test_parse_a_piper_voice_path_resolves_against_the_file():
 def test_parse_bad_presets(value):
     with pytest.raises(ScenarioError, match=re.escape("key 'tts': must be an argv list or a "
                                                       "preset (piper:<voice>, hub:<slug>, "
-                                                      "espeak-ng, espeak-ng:<voice>)")):
+                                                      "espeak-ng, espeak-ng:<voice>, "
+                                                      "kokoro:<voice>, kokoro-torch:<voice>)")):
         parse_preset(value, "tts", BASE)
 
 

@@ -15,6 +15,7 @@ from rhasspy/piper-voices on Hugging Face (md5-checked), hub voices via PiperHub
 import difflib
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
@@ -29,14 +30,19 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from annai import kokoro_voices
 from annai.models import ScenarioError
 
+KOKORO = tuple(kokoro_voices.ENGINE_MODULE)  # kokoro, kokoro-torch
 ENGINES = ("piper", "espeak-ng")
 SYSTEM_DIRS = (Path("/usr/local/share/piper-voices"), Path("/usr/share/piper-voices"))
 VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 INSTALL = {"piper": "uv tool install piper-tts",
-           "espeak-ng": "install espeak-ng with your package manager"}
-_PRESETS = "piper:<voice>, hub:<slug>, espeak-ng, espeak-ng:<voice>"
+           "espeak-ng": "install espeak-ng with your package manager",
+           "kokoro": "uv tool install 'annai[kokoro]'",
+           "kokoro-torch": "uv tool install 'annai[kokoro-torch]'"}
+_PRESETS = ("piper:<voice>, hub:<slug>, espeak-ng, espeak-ng:<voice>, kokoro:<voice>, "
+            "kokoro-torch:<voice>")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # a PiperHub slug
 HUB = "hub"  # PiperHub voices live in <voices dir>/hub/<slug>.onnx
 SHOW_SPEAKERS = 20  # speakers listed in a load error
@@ -64,6 +70,8 @@ class TtsPreset:
     @property
     def get_name(self) -> str:
         """The voice as ``annai voices --get`` takes it."""
+        if self.engine in KOKORO:
+            return self.engine
         return f"hub:{self.voice}" if self.hub else str(self.voice)
 
     @property
@@ -73,6 +81,12 @@ class TtsPreset:
 
     def argv(self) -> tuple[str, ...]:
         """The command the preset stands for. A piper preset must be resolved first."""
+        if self.engine in KOKORO:
+            if self.model is None:
+                raise ValueError(f"{self.spec}: the model is not resolved")
+            return (sys.executable, "-m", "annai.kokoro", "--engine",
+                    "torch" if self.engine == "kokoro-torch" else "onnx", "--voice",
+                    str(self.voice), "--model-dir", str(self.model), "--out", "{out}")
         if self.engine == "espeak-ng":
             voice = ("-v", self.voice) if self.voice else ()
             return ("espeak-ng", *voice, "-w", "{out}", "--stdin")
@@ -91,15 +105,28 @@ class TtsPreset:
         except OSError:
             return -1
 
+    def model_sizes(self) -> str | None:
+        """A Kokoro preset's model file sizes (``kokoro_voices.sizes``), None unresolved."""
+        if self.model is None:
+            return None
+        return kokoro_voices.sizes(self.engine, str(self.voice), self.model)
+
     def fingerprint(self) -> "str | list[str | int]":
         """The preset's fingerprint input (the ``.onnx.json`` bytes are hashed as a file):
-        the string as written, plus the ``.onnx`` size once resolved."""
+        the string as written, plus the ``.onnx`` size (Kokoro: the model files' sizes)
+        once resolved."""
+        if self.engine in KOKORO:
+            sizes = self.model_sizes()
+            return self.spec if sizes is None else [self.spec, sizes]
         size = self.onnx_size()
         return self.spec if size is None else [self.spec, size]
 
     def ident(self) -> list[str]:
         """What names the spoken wavs in the voice cache: the preset as written, the digest
-        of the voice's ``.onnx.json`` and the ``.onnx`` size, never a machine's path."""
+        of the voice's ``.onnx.json`` and the ``.onnx`` size, never a machine's path. A Kokoro
+        preset has no json: its model files' sizes take the last place."""
+        if self.engine in KOKORO:
+            return ["preset", self.spec, "", self.model_sizes() or ""]
         digest = ""
         if self.config is not None:
             try:
@@ -114,6 +141,8 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
     spec = value.strip()
     engine, sep, voice = spec.partition(":")
     voice = voice.strip()
+    if engine in KOKORO:
+        return _parse_kokoro(spec, engine, voice, sep, dotted, value)
     hub = engine == "hub"
     speaker = None
     if engine in ("piper", "hub") and "@" in voice:
@@ -132,6 +161,19 @@ def parse_preset(value: str, dotted: str, base: Path) -> TtsPreset:
         path = (base / Path(voice).expanduser()).resolve()
     return TtsPreset(spec=spec, engine="piper" if hub else engine, voice=voice or None,
                      path=path, speaker=speaker, hub=hub)
+
+
+def _parse_kokoro(spec: str, engine: str, voice: str, sep: str, dotted: str,
+                  value: str) -> TtsPreset:
+    if not sep or not voice or "@" in voice or any(c.isspace() for c in spec):
+        raise ScenarioError(f"key {dotted!r}: must be an argv list or a preset ({_PRESETS}), "
+                            f"got {value!r}")
+    if voice not in kokoro_voices.VOICES:
+        close = kokoro_voices.close_voices(voice)
+        raise ScenarioError(f"key {dotted!r}: unknown Kokoro voice {clean(voice, 60)!r}"
+                            + (f" (close: {', '.join(close)})" if close else
+                               " (see: annai voices)"))
+    return TtsPreset(spec=spec, engine=engine, voice=voice)
 
 
 def clean(text: Any, limit: int = 200) -> str:
@@ -215,6 +257,8 @@ def resolve_preset(preset: TtsPreset, fetch: bool = False,
     ``missing`` for the build to download; with ``ANNAI_OFFLINE`` it is an error. Raises
     ScenarioError."""
     where = "audio: key 'tts'"
+    if preset.engine in KOKORO:
+        return _resolve_kokoro(preset, fetch, out)
     if shutil.which(preset.engine) is None:
         raise ScenarioError(f"{where}: {preset.engine!r} not found on PATH "
                             f"(install it: {INSTALL[preset.engine]})")
@@ -250,6 +294,40 @@ def resolve_preset(preset: TtsPreset, fetch: bool = False,
             raise ScenarioError(f"{where}: {preset.spec} was downloaded to {download_dir()} "
                                 f"but is not found there")
     return _with_speaker(replace(preset, model=model, missing=False))
+
+
+def kokoro_installed(engine: str) -> bool:
+    """The engine's library imports in this environment (not a program on PATH)."""
+    return importlib.util.find_spec(kokoro_voices.ENGINE_MODULE[engine]) is not None
+
+
+def _resolve_kokoro(preset: TtsPreset, fetch: bool, out: "Progress | None") -> TtsPreset:
+    """A Kokoro preset: the library must import, and the model dir (``<voices
+    dir>/<engine>``) must hold its files; else as for piper (error offline, downloaded with
+    ``fetch``, else left ``missing``)."""
+    where = "audio: key 'tts'"
+    engine, voice = preset.engine, str(preset.voice)
+    if not kokoro_installed(engine):
+        raise ScenarioError(f"{where}: {engine!r} is not installed "
+                            f"(install it: {INSTALL[engine]})")
+    dirs = search_dirs()
+    model = kokoro_voices.find_model(engine, voice, dirs)
+    if model is None and offline():
+        raise ScenarioError(f"{where}: {engine} model files not found in "
+                            f"{', '.join(str(kokoro_voices.model_dir(engine, d)) for d in dirs)} "
+                            f"(run: annai voices --get {engine})")
+    if model is None and not fetch:
+        return replace(preset, missing=True)
+    if model is None:
+        try:
+            get([preset.get_name], download_dir(), out or Progress(sys.stderr), hint=False)
+        except VoiceError as exc:
+            raise VoiceDownloadError(f"{where}: cannot download {preset.spec}: {exc}") from None
+        model = kokoro_voices.find_model(engine, voice, dirs)
+        if model is None:
+            raise ScenarioError(f"{where}: {preset.spec} was downloaded to {download_dir()} "
+                                f"but is not found there")
+    return replace(preset, model=model, missing=False)
 
 
 # --- speakers --------------------------------------------------------------------------------

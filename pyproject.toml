@@ -15,6 +15,11 @@ dependencies = [
     "pillow>=11.3.0",
 ]
 
+[project.optional-dependencies]
+kokoro = ["kokoro-onnx>=0.4"]
+# The spaCy en_core_web_sm pin is settled with the runner (Task 3).
+kokoro-torch = ["kokoro>=0.9", "misaki[en]"]
+
 [project.scripts]
 annai = "annai.cli:app"
 
