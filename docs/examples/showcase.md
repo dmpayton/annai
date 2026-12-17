@@ -18,7 +18,7 @@ the picture waits for the voice, so the pace follows the narration.
 <!-- unchecked -->
 ```yaml
 audio:
-  music: brand/bed.ogg          # a quiet pad; looped, ducked under any voice
+  music: brand/bed.ogg          # Plasma Grid (SFXMint, CC0); looped, ducked under any voice
   music_volume: 0.2
   music_fade: 1.5s
   voice: captions
@@ -67,5 +67,7 @@ No piper? Swap the `tts:` line for `espeak-ng:en-us`.
   attribution, non-commercial use only, share alike. The voice files are not part
   of annai; they are downloaded with `annai voices --get`. Check the licence of any
   voice before using a video you make with it commercially.
-* **Music.** The bed, `brand/bed.ogg`, is this project's own: a pad generated from
-  sine tones. It needs no credit.
+* **Music.** The bed, `brand/bed.ogg`, is "Plasma Grid (Protocol)" from
+  [SFXMint](https://sfxmint.com/free-music/scifi-cyberpunk), released under
+  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (public domain). It needs no
+  credit; it is given here anyway.

@@ -19,7 +19,7 @@ output:
   gif_fps: 10
 
 audio:
-  music: brand/bed.ogg          # a quiet pad; looped, ducked under any voice
+  music: brand/bed.ogg          # Plasma Grid (SFXMint, CC0); looped, ducked under any voice
   music_volume: 0.2
   music_fade: 1.5s
   # Narrate the captions with a text-to-speech command (annai runs nothing unless this is set).

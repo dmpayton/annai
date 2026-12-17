@@ -18,7 +18,7 @@ emails/reminder-body.html  the reminder without its own header block, for the em
 emails/overdue.eml     an email still for the phone: an HTML body with the logo inline through cid:
 brand/logo.svg         logo shown on both cards (style: logo)
 brand/intro-bg.svg     the intro card's background image
-brand/bed.ogg          a 20 s quiet pad, the showcase's music bed (see below)
+brand/bed.ogg          a 14.8 s CC0 loop, the showcase's music bed (see "Music provenance")
 ```
 
 Three shorter scenarios share the same app and base file; each is a page in
@@ -99,7 +99,7 @@ on, to try them side by side with `demo.yaml`:
 - `zoom: {auto: true}`, plus one explicit sticky `zoom: 2` on the Add task click and a
   `zoom: out` step;
 - a dark browser frame on the intro card's background image;
-- music from `brand/bed.ogg` (a generated pad), ducked under any voice;
+- music from `brand/bed.ogg` (a CC0 loop), ducked under any voice;
 - a still scene with `style: {cursor: {style: none}}`;
 - a spoken voiceover: `voice: captions` with the `piper:en_US-hfc_male-medium` preset, so
   every caption is spoken and the picture waits for the voice (annai runs nothing unless you
@@ -161,10 +161,7 @@ kill %1
 
 ## Music provenance
 
-`brand/bed.ogg` is generated, with no third-party material, and has the same licence as the
-repository. It is a quiet pad; an equivalent can be regenerated with ffmpeg (three sine tones, A2, E3, A3):
-
-```sh
-ffmpeg -f lavfi -i "sine=f=110:d=20" -f lavfi -i "sine=f=164.81:d=20" -f lavfi -i "sine=f=220:d=20" \
-  -filter_complex "amix=inputs=3,volume=0.3" -ar 22050 -ac 2 -c:a libvorbis brand/bed.ogg
-```
+`brand/bed.ogg` is "Plasma Grid (Protocol)" from [SFXMint](https://sfxmint.com/free-music/scifi-cyberpunk), released under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (public domain; no credit
+required). It is a 14.8 s seamless loop, re-encoded from the site's loop WAV to Ogg Vorbis
+(48 kHz stereo, `-q:a 5`) with no level change; annai loops it under the video.
