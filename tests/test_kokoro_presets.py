@@ -96,3 +96,105 @@ def test_base_import_stays_light():
             "assert not {'kokoro','kokoro_onnx','torch','misaki'} & set(sys.modules)")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+# --- downloads and `annai voices` --------------------------------------------------------------
+
+import yaml  # noqa: E402
+from typer.testing import CliRunner  # noqa: E402
+
+import annai.cli as cli  # noqa: E402
+
+runner = CliRunner()
+
+
+def fake_fetch(monkeypatch, calls):
+    def fetch(url, dest, size, check, out):
+        calls.append((url, dest, size, check))
+        dest.write_bytes(b"x")  # small: the real files are hundreds of MB
+    monkeypatch.setattr(voices, "fetch_file", fetch)
+
+
+def test_get_kokoro_fetches_pinned_files(home, monkeypatch):
+    calls = []
+    fake_fetch(monkeypatch, calls)
+    dest = home / "dest"
+    got = voices.get(["kokoro"], dest, voices.Progress(sys.stderr))
+    assert got == [dest / "kokoro"]
+    assert [(u.rsplit("/", 1)[1], d, s) for u, d, s, _ in calls] == [
+        ("kokoro-v1.0.onnx", dest / "kokoro" / "kokoro-v1.0.onnx", 325532387),
+        ("voices-v1.0.bin", dest / "kokoro" / "voices-v1.0.bin", 28214398)]
+    assert all(u.startswith("https://github.com/thewh1teagle/kokoro-onnx/releases/download/"
+                            "model-files-v1.0/") for u, *_ in calls)
+    bad = home / "bad"
+    bad.write_bytes(b"not the model")
+    for *_, check in calls:  # a sha256 check: wrong bytes are refused
+        with pytest.raises(voices.VoiceError, match="sha256 mismatch"):
+            check(bad)
+    assert all(f.sha256 and len(f.sha256) == 64 for f in kokoro_voices.MODEL_FILES["kokoro"])
+
+
+def test_get_kokoro_torch_fetches_pinned_commit_and_all_voices(home, monkeypatch):
+    calls = []
+    fake_fetch(monkeypatch, calls)
+    voices.get(["kokoro-torch"], home / "dest", voices.Progress(sys.stderr))
+    urls = [u for u, *_ in calls]
+    assert all(f"/resolve/{kokoro_voices.TORCH_COMMIT}/" in u for u in urls)
+    assert len(urls) == 2 + 54
+    assert any(u.endswith("/kokoro-v1_0.pth") for u in urls)
+    assert (home / "dest" / "kokoro-torch" / "voices" / "zm_yunyang.pt").is_file()
+    calls.clear()
+    voices.get(["kokoro-torch"], home / "dest", voices.Progress(sys.stderr))
+    # the voices are present and kept; the sized files fail their size check (fake stubs)
+    assert not any("/voices/" in u for u, *_ in calls)
+
+
+def test_kokoro_offline_missing(home, monkeypatch):
+    monkeypatch.setenv("ANNAI_OFFLINE", "1")
+    with pytest.raises(ScenarioError, match="annai voices --get kokoro"):
+        resolve_preset(parse_preset("kokoro:af_heart", "audio.tts", home), fetch=True)
+
+
+def test_kokoro_missing_left_for_build(home):
+    preset = resolve_preset(parse_preset("kokoro:af_heart", "audio.tts", home), fetch=False)
+    assert preset.missing and preset.model is None
+
+
+def test_kokoro_fetch_downloads_then_resolves(home, monkeypatch):
+    calls = []
+    fake_fetch(monkeypatch, calls)
+    preset = resolve_preset(parse_preset("kokoro:af_heart", "audio.tts", home), fetch=True)
+    assert not preset.missing
+    assert preset.model == home / "xdg" / "piper-voices" / "kokoro"
+    assert len(calls) == 2
+
+
+def test_status_reports_kokoro_download(home):
+    path = home / "t.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://x", "audio": {"voice": "captions", "tts": "kokoro:af_heart"},
+        "scenes": {"a": {"steps": [{"go": "/a"}, {"caption": "Hi"}]}}}))
+    result = runner.invoke(cli.app, ["status", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "missing voice kokoro:af_heart (downloads on build)" in result.output
+    assert not (home / "xdg").exists()
+
+
+def test_voices_report_lists_kokoro(home, monkeypatch):
+    result = runner.invoke(cli.app, ["voices"])
+    assert result.exit_code == 0, result.output
+    assert "American English: af_alloy, af_aoede" in result.output
+    assert "annai voices --get kokoro" in result.output
+    monkeypatch.setattr(voices, "kokoro_installed", lambda engine: False)
+    out = runner.invoke(cli.app, ["voices"]).output
+    assert "uv tool install 'annai[kokoro]'" in out
+    assert "uv tool install 'annai[kokoro-torch]'" in out
+
+
+def test_allowed_github_release_hosts():
+    for host in ("github.com", "objects.githubusercontent.com",
+                 "release-assets.githubusercontent.com", "huggingface.co"):
+        assert voices.allowed_host(host)
+    for host in ("evil.github.com", "githubusercontent.com", "gist.githubusercontent.com",
+                 "notgithub.com"):
+        assert not voices.allowed_host(host)

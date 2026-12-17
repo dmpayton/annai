@@ -228,7 +228,8 @@ def voices_cmd(
              "piper:en_US-amy-medium or hub:<slug>.")] = None,
     get: Annotated[bool, typer.Option(
         "--get", help="Download the named voices: piper voices from Hugging Face "
-                      "(rhasspy/piper-voices), hub:<slug> voices via piperhub.org. "
+                      "(rhasspy/piper-voices), hub:<slug> voices via piperhub.org, "
+                      "and the model files of kokoro or kokoro-torch. "
                       "ANNAI_OFFLINE=1 refuses.")] = False,
 ) -> None:
     """List the installed TTS engines and voices, show the named voices, or download them

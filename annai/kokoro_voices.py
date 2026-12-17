@@ -42,7 +42,34 @@ class ModelFile:
     sha256: str | None
 
 
-MODEL_FILES: dict[str, tuple[ModelFile, ...]] = {"kokoro": (), "kokoro-torch": ()}
+ONNX_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+# hexgrad/Kokoro-82M at a pinned commit: the files cannot change under the pin.
+TORCH_COMMIT = "f3ff3571791e39611d31c381e3a41a3af07b4987"
+TORCH_URL = f"https://huggingface.co/hexgrad/Kokoro-82M/resolve/{TORCH_COMMIT}/"
+
+# sha256s of the real files, hashed 2026-12-17. config.json is a plain git file (no sha256
+# published beside it): checked by size only. The 54 voices/<name>.pt are accepted when the
+# download completes, since the pinned commit makes them immutable.
+MODEL_FILES: dict[str, tuple[ModelFile, ...]] = {
+    "kokoro": (
+        ModelFile("kokoro-v1.0.onnx", ONNX_URL + "kokoro-v1.0.onnx", 325532387,
+                  "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),
+        ModelFile("voices-v1.0.bin", ONNX_URL + "voices-v1.0.bin", 28214398,
+                  "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d")),
+    "kokoro-torch": (
+        ModelFile("config.json", TORCH_URL + "config.json", 2351, None),
+        ModelFile("kokoro-v1_0.pth", TORCH_URL + "kokoro-v1_0.pth", 327212226,
+                  "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4")),
+}
+
+
+def download_files(engine: str) -> tuple[ModelFile, ...]:
+    """Everything ``annai voices --get <engine>`` fetches: ``MODEL_FILES``, and for torch
+    all the voices (``voices/<name>.pt``)."""
+    if engine != "kokoro-torch":
+        return MODEL_FILES[engine]
+    return MODEL_FILES[engine] + tuple(
+        ModelFile(f"voices/{v}.pt", f"{TORCH_URL}voices/{v}.pt", None, None) for v in VOICES)
 
 
 def model_dir(engine: str, root: Path) -> Path:

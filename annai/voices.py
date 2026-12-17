@@ -582,6 +582,10 @@ def report(echo: Callable[[str], None]) -> None:
         path = shutil.which(engine)
         state = f"installed ({path})" if path else f"not found (install it: {INSTALL[engine]})"
         echo(f"  {engine:<10} {state}")
+    for engine in KOKORO:
+        state = ("installed" if kokoro_installed(engine)
+                 else f"not installed (install it: {INSTALL[engine]})")
+        echo(f"  {engine:<12} {state}")
     echo("")
     echo("Piper voices (audio.tts: piper:<name>[@<speaker>]), searched in this order:")
     mine = {Path(d).expanduser() for d in os.environ.get("ANNAI_VOICES", "").split(os.pathsep) if d}
@@ -617,6 +621,9 @@ def report(echo: Callable[[str], None]) -> None:
         seen.update(v.name for v in found)
     if not hubs:
         echo("  None. Browse https://piperhub.org, then: annai voices --get hub:<slug>")
+    for engine in KOKORO:
+        echo("")
+        _kokoro_report(engine, echo)
     echo("")
     echo(f"annai voices --get NAME (or hub:SLUG) downloads to {download_dir()}; "
          f"annai voices NAME shows one voice")
@@ -626,6 +633,18 @@ def report(echo: Callable[[str], None]) -> None:
         echo("espeak-ng voices (audio.tts: espeak-ng:<name>, the Language column):")
         for line in listing.rstrip("\n").splitlines():
             echo(f"  {line}")
+
+
+def _kokoro_report(engine: str, echo: Callable[[str], None]) -> None:
+    """One Kokoro engine: where its model files are, and the voices by language."""
+    echo(f"Kokoro, engine {engine} (audio.tts: {engine}:<voice>):")
+    found = next((kokoro_voices.model_dir(engine, d) for d in search_dirs()
+                  if all((kokoro_voices.model_dir(engine, d) / f.name).is_file()
+                         for f in kokoro_voices.MODEL_FILES[engine])), None)
+    echo(f"  model files: {found if found else f'not downloaded (annai voices --get {engine})'}")
+    for letter, language in kokoro_voices.LANG_NAME.items():
+        names = [v for v in kokoro_voices.VOICES if v[0] == letter]
+        echo(f"  {language}: {', '.join(names)}")
 
 
 SHOW_DETAIL_SPEAKERS = 50  # speakers listed by annai voices NAME
@@ -689,12 +708,15 @@ _AGENT = {"User-Agent": "annai"}
 # Where a download may be redirected: Hugging Face (huggingface.co redirects LFS/xet files to
 # its CDN, e.g. us.aws.cdn.hf.co or cas-bridge.xethub.hf.co, and small files to
 # huggingface.co/api/resolve-cache/...) and GitHub's raw host (the PiperHub catalog).
-REDIRECT_HOSTS = ("huggingface.co", "hf.co", "raw.githubusercontent.com")
+# Kokoro's ONNX files are GitHub release assets (github.com redirects to one of its asset hosts).
+EXACT_HOSTS = ("raw.githubusercontent.com", "github.com", "objects.githubusercontent.com",
+               "release-assets.githubusercontent.com")
+REDIRECT_HOSTS = ("huggingface.co", "hf.co", *EXACT_HOSTS)
 
 
 def allowed_host(host: str) -> bool:
     host = host.lower().rstrip(".")
-    return any(host == h or (h != "raw.githubusercontent.com" and host.endswith("." + h))
+    return any(host == h or (h not in EXACT_HOSTS and host.endswith("." + h))
                for h in REDIRECT_HOSTS)
 
 
@@ -901,17 +923,66 @@ def get_piper(plans: list[PiperPlan], dest_dir: Path, out: Progress,
     return got
 
 
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(CHUNK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _sha256_check(name: str, sha256: str | None) -> Callable[[Path], str]:
+    def check(part: Path) -> str:
+        if sha256 is None:
+            return "complete"
+        got = _sha256(part)
+        if got != sha256:
+            raise VoiceError(f"{name}: sha256 mismatch (got {got}, want {sha256})")
+        return "sha256 ok"
+    return check
+
+
+def get_kokoro(engine: str, dest_dir: Path, out: Progress) -> Path:
+    """Download a Kokoro engine's model files into ``dest_dir/<engine>`` (sha256-checked
+    where one is pinned; a file already there that passes its check is kept). Returns the
+    model dir."""
+    here = kokoro_voices.model_dir(engine, dest_dir)
+    out.line(f"{engine} -> {here}")
+    for item in kokoro_voices.download_files(engine):
+        dest = here / item.name
+        check = _sha256_check(item.name, item.sha256)
+        if dest.is_file() and item.size is not None and dest.stat().st_size == item.size:
+            try:
+                check(dest)
+            except VoiceError:
+                pass
+            else:
+                out.line(f"  {item.name}  already present")
+                continue
+        elif dest.is_file() and item.size is None:
+            out.line(f"  {item.name}  already present")
+            continue
+        make_dir(dest.parent)
+        fetch_file(item.url, dest, item.size, check, out)
+    return here
+
+
 def get(names: list[str], dest_dir: Path, out: Progress, hint: bool = True) -> list[Path]:
     """``annai voices --get``: piper voices (``NAME`` or ``piper:NAME``) into ``dest_dir``,
-    PiperHub voices (``hub:SLUG``) into ``dest_dir/hub``; an ``@speaker`` is ignored. Every
+    PiperHub voices (``hub:SLUG``) into ``dest_dir/hub``, Kokoro model files (``kokoro`` or
+    ``kokoro-torch``) into ``dest_dir/<engine>``; an ``@speaker`` is ignored. Every
     name is checked (catalogs, and for hub voices Hugging Face's checksums) before anything
-    is written. Returns the ``.onnx`` paths."""
+    is written. Returns the ``.onnx`` paths (a Kokoro engine's model dir)."""
     from annai import piperhub  # it imports this module
 
     if offline():
         raise VoiceError("ANNAI_OFFLINE is set: not downloading anything")
-    piper, hub = [], []
+    piper, hub, kokoro = [], [], []
     for raw in names:
+        if raw in KOKORO:
+            if raw not in kokoro:
+                kokoro.append(raw)
+            continue
         kind, sep, name = raw.partition(":")
         if not sep:
             kind, name = "piper", raw
@@ -929,4 +1000,6 @@ def get(names: list[str], dest_dir: Path, out: Progress, hint: bool = True) -> l
     if hub_plans:
         make_dir(dest_dir / HUB)
         got += piperhub.get(hub_plans, dest_dir / HUB, out, hint)
+    for engine in kokoro:
+        got.append(get_kokoro(engine, dest_dir, out))
     return got
