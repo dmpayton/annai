@@ -193,6 +193,23 @@ def test_build_passes_title_to_the_mp4_only_when_set(tmp_path, fakes, monkeypatc
     assert seen == ["Tour", None]
 
 
+def test_build_with_missing_bare_executable_only_fails_when_rendering(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANNAI_CHROMIUM", raising=False)
+    Image.new("RGB", (64, 48)).save(tmp_path / "a.png")
+    plain = {"a": {"still": "a.png", "hold": 1}}
+    sc = make(tmp_path, plain, browser={"executable": "no-such-chromium-xyz"})
+    monkeypatch.setattr(builder, "write_video", lambda clips, out, *, bitrate, title=None: (out.parent.mkdir(parents=True, exist_ok=True), out.write_bytes(b"mp4")))
+    monkeypatch.setattr(builder, "image_clip", lambda *a, **k: FakeClip(1.0))
+    assert build(sc).exists()  # nothing to render: no browser, no lookup
+    sub = tmp_path / "r"
+    sub.mkdir()
+    Image.new("RGB", (64, 48)).save(sub / "a.png")
+    sc2 = make(sub, {"a": {"still": "a.png", "caption": "Hi"}},
+               browser={"executable": "no-such-chromium-xyz"})
+    with pytest.raises(BuildError, match=r"t\.yaml: key 'browser.executable': 'no-such-chromium-xyz'.*PATH"):
+        build(sc2)
+
+
 def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
     sc = make(tmp_path, {"a": {"steps": [{"go": "/a", "caption": "Hi"}]}, "b": {"steps": [{"go": "/b"}]}})
     record(sc, "a")

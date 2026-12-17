@@ -475,7 +475,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
             raise BuildError(
                 f"scenes recorded at another scale than output.scale {scale}: {found}. "
                 f"Re-record them: annai record {sc.path.name} {' '.join(n for n, _ in rescaled)}{_lang_flag(sc)}")
-        pngs = render_all(list(jobs.values()), render_dir(sc), executable(sc.site))
+        pngs = render_all(list(jobs.values()), render_dir(sc),
+                         lambda: executable(sc.site, sc.path))
         for key, job in jobs.items():
             if key[0] == "frame" and pngs[job] not in frames:
                 frames[pngs[job]] = _canvas_array(pngs[job], geo.canvas)

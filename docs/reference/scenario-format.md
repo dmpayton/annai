@@ -811,7 +811,9 @@ The browser is chosen in this order, and the first one set wins:
    the browser is launched (record, or a build that renders); loading, `status`
    and builds with nothing to render do not need it. If it is not found the
    launch fails with `key 'browser.executable': 'x' was not found on PATH`. An
-   empty value is rejected at load. Any value with a `/` or a leading `~` is a path, resolved as in
+   empty value (or `.` or `..`) is rejected at load. A value written as a bare
+   name that meant a file next to the scenario (`executable: chrome`) must now be
+   written `./chrome`. Any value with a `/` or a leading `~` is a path, resolved as in
    §1;
 2. the `ANNAI_CHROMIUM` environment variable (if it is non-empty);
 3. Playwright's bundled Chromium.

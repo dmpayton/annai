@@ -398,7 +398,10 @@ class Ctx:
         except PlaywrightTimeout as exc:
             found = [v for v in (step.arg.values() if isinstance(step.arg, dict) else [step.arg])
                      if isinstance(v, Locator)]
-            message = nth_timeout_message(self.page, found)
+            try:
+                message = nth_timeout_message(self.page, found)
+            except Exception:
+                message = None  # counting failed: the timeout is the real error
             if message is None:
                 raise
             raise RuntimeError(message) from exc
@@ -623,7 +626,7 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
         with _lang_env(sc.lang), sync_playwright() as pw:
             args = _launch_args(effective_settings(sc, scene).output.scale)
             browser = phase("browser", pw.chromium.launch,
-                            headless=True, executable_path=executable(sc.site),
+                            headless=True, executable_path=executable(sc.site, sc.path),
                             **({"args": args} if args else {}))
             try:
                 target = _record(sc, scene, browser, tmp, snapshot, phase)

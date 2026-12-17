@@ -407,8 +407,8 @@ def _executable(value: Any, base: Path) -> Path | None:
     if value is None:
         return None
     text = str(value)
-    if not text.strip():
-        raise ScenarioError("key 'browser.executable': must not be empty")
+    if text.strip() in ("", ".", ".."):
+        raise ScenarioError("key 'browser.executable': must be a program name or file path")
     if not text.startswith("~") and not any(c in text for c in ("/", "\\", os.sep)):
         return Path(text)  # a bare name: looked up on PATH at launch (annai.browser)
     return _resolve(value, base)

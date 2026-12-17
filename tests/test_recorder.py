@@ -675,7 +675,7 @@ def fake_playwright(monkeypatch):
         yield _Pw()
 
     monkeypatch.setattr(recorder, "sync_playwright", sync_playwright)
-    monkeypatch.setattr(recorder, "executable", lambda site: None)
+    monkeypatch.setattr(recorder, "executable", lambda site, *a: None)
 
 
 class _StopBrowser:

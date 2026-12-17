@@ -395,14 +395,15 @@ def test_bare_executable_not_on_path_errors_at_launch(tmp_path, monkeypatch):
     monkeypatch.setattr(browser.shutil, "which", lambda name: None)
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
                                       "browser": {"executable": "nochrome"}})
-    with pytest.raises(ScenarioError, match="'nochrome'.*PATH"):
-        browser.executable(load_scenario(path).site)
+    with pytest.raises(ScenarioError, match=r"t\.yaml: key 'browser.executable': 'nochrome'.*PATH"):
+        browser.executable(load_scenario(path).site, path)
 
 
-def test_empty_executable_is_rejected(tmp_path):
+@pytest.mark.parametrize("value", ["", ".", ".."])
+def test_empty_executable_is_rejected(tmp_path, value):
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
-                                      "browser": {"executable": ""}})
-    with pytest.raises(ScenarioError, match="browser.executable.*empty"):
+                                      "browser": {"executable": value}})
+    with pytest.raises(ScenarioError, match="browser.executable.*program name"):
         load_scenario(path)
 
 
