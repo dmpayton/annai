@@ -25,8 +25,8 @@ GOLDEN_COMPOSE: dict[str, str] = {'_intro': '7e8e8d61ef6dbb624a729adad1d6b1c0a2b
  '_outro': 'bc3acbf3bc6df6bed5fead62962142cbaca29f5fb0aad556c04908775d11e3d8'}
 GOLDEN_RENDER: dict[str, str] = {'caption': '5cc981883166f8a230281b49eebb88b0ed12dd88a98518e8fcaf4747428c6d99',
  'intro': '8f1c8dc14b873fe276e8b8b0c4f3e23b70527150584833d140ad614a85d730f2'}
-GOLDEN_FRAMES: dict[str, list[str]] = {'scene': ['afb6a4a54b6e392a0de1b9a111916585be1ab44832ec5988152f23dc313e36bb',
-           '356f57ad22f446fe59827abcdf7de96a70f0660b864fd36049f3b97fa4e6fcef',
+GOLDEN_FRAMES: dict[str, list[str]] = {'scene': ['8732b21349ac1022ef33ff5b9639ea6af9977e8fdb81ff31f33c676018d88a92',
+           '2aaab1fea1c3d20d0325b708908bb1dd10b292ba0429bc529f16eccaa9a5fdc8',
            '3f33b4deb76082df7025f747280e47be9173be5b4ba6058e77a64fb06dfad324'],
  'card': ['7756182b59fbbaed42faaee214b872e3586195ef37c273f650d1210e387b90fb',
           '9ffae0011b5828959cd7500f23f9b1ebc6645a63eb223e5e7d7019cd064977e7',

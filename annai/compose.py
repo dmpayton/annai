@@ -128,6 +128,8 @@ class RingRun:
     w: int
     h: int
     points: list[Sample] = field(default_factory=list)
+    # The element's corner radius (px of the timeline it came from); None: the fixed ring radius.
+    radius: float | None = None
     # (start, end) of the stretch of runs of the same highlight that abut this one (the
     # element changed size, not the target): the spotlight fades only at its ends.
     chain: tuple[float, float] | None = field(default=None, compare=False)
@@ -142,7 +144,8 @@ def ring_runs(h: Highlight, offset: float, length: float) -> list[RingRun]:
         if runs and (runs[-1].w, runs[-1].h) == size:
             runs[-1].points.append(point)
         else:
-            runs.append(RingRun(start=point[0], end=point[0], w=size[0], h=size[1], points=[point]))
+            runs.append(RingRun(start=point[0], end=point[0], w=size[0], h=size[1], points=[point],
+                                radius=h.radius))
     until = round(h.until - offset, 3)
     for run, nxt in zip(runs, runs[1:] + [None]):
         run.end = nxt.start if nxt is not None else until
@@ -178,7 +181,7 @@ def scaled(tl: Timeline) -> Timeline:
         "clicks": [(t, x * k, y * k) for t, x, y in tl.clicks],
         "highlights": [
             Highlight(boxes=[(t, x * k, y * k, w * k, h * k) for t, x, y, w, h in hl.boxes],
-                      until=hl.until)
+                      until=hl.until, radius=None if hl.radius is None else hl.radius * k)
             for hl in tl.highlights
         ],
         "focus": [(t, x * k, y * k, w * k, h * k) for t, x, y, w, h in tl.focus],
@@ -361,7 +364,7 @@ def _scene_clip(source: VideoFileClip, video: Path, tl: Timeline, captions: list
         ring_rgb = parse_color(hl.color) if hl.color else accent
         margin = ring_margin(hl.padding, scale)
         for run in runs:
-            layers.append(_moving(ring_sprite(run.w, run.h, ring_rgb, hl.padding, scale),
+            layers.append(_moving(ring_sprite(run.w, run.h, ring_rgb, hl.padding, scale, run.radius),
                                   run.points, run.start, run.end, margin, margin))
 
     timing = look.timing

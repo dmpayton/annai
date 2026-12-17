@@ -1166,3 +1166,49 @@ def test_no_freezes_is_the_same_clip_graph(grey_mp4):
         assert np.array_equal(a.get_frame(1.0), b.get_frame(1.0))
     finally:
         compose.close_clip(a), compose.close_clip(b)
+
+
+def test_ring_runs_carry_the_element_radius_and_scaled_multiplies_it():
+    h = Highlight(boxes=[(1.0, 0, 0, 20, 10), (1.5, 10, 0, 30, 10)], until=3.0, radius=4.0)
+    assert [r.radius for r in ring_runs(h, 0.0, 10.0)] == [4.0, 4.0]  # per element, every run
+    old = Highlight(boxes=[(1.0, 0, 0, 20, 10)], until=3.0)  # a timeline from before the radius
+    assert old.radius is None and ring_runs(old, 0.0, 10.0)[0].radius is None
+    tl = Timeline(viewport=(100, 50), start=0.0, end=3.0, steps=[], captions=[], cursor=[],
+                  clicks=[], highlights=[h, old], scale=2)
+    got = scaled(tl).highlights
+    assert [g.radius for g in got] == [8.0, None]
+
+
+def test_the_recorded_radius_reaches_the_ring(grey_mp4):
+    frames = {}
+    for radius in (0.0, 9.0, None):
+        h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0, radius=radius)
+        clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(accent="#0000ff"))
+        try:
+            frames[radius] = clip.get_frame(1.0)
+        finally:
+            compose.close_clip(clip)
+    # a square ring (radius 0) and a rounded one paint the top-left corner differently
+    cx, cy = 22 - 6, 19 - 6
+    corner = lambda f: f[cy - 2:cy + 3, cx - 2:cx + 3].astype(int)  # noqa: E731
+    assert np.abs(corner(frames[0.0]) - corner(frames[9.0])).max() > 20
+    assert not (frames[9.0] == frames[None]).all()
+
+
+def test_the_recorded_radius_reaches_the_spotlight(grey_mp4, monkeypatch):
+    from annai import spotlight
+    from annai.settings import HighlightLook
+    look = Settings(highlight=HighlightLook(spotlight=True))
+    seen = []
+    real = spotlight.apply_spotlight
+    monkeypatch.setattr(spotlight, "apply_spotlight",
+                        lambda *a, **k: (seen.append(a[4]), real(*a, **k))[1])
+    for radius in (0.0, 9.0, None):
+        h = Highlight(boxes=[(0.0, 22, 19, 20, 10)], until=2.0, radius=radius)
+        clip = scene_clip(grey_mp4, tl(highlights=[h]), [], Style(), look)
+        try:
+            clip.get_frame(1.0)
+        finally:
+            compose.close_clip(clip)
+    pad = look.highlight.padding
+    assert seen == [pad, 9 + pad, 10]  # the element's radius plus padding, or the fixed one

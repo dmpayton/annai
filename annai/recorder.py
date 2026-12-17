@@ -56,6 +56,19 @@ _CENTRE_IF_HIDDEN = """(el, clear) => {
   return true;
 }"""
 _BOX = "e => e.isConnected ? (r => [r.x, r.y, r.width, r.height])(e.getBoundingClientRect()) : null"
+# The element's corner radius in CSS px: the largest of the four corners (a % resolves against
+# the short side, an elliptical "10px 20px" uses its first value), clamped to half the short side.
+_RADIUS = """e => {
+  const s = getComputedStyle(e), r = e.getBoundingClientRect(), m = Math.min(r.width, r.height);
+  let best = 0;
+  for (const k of ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius',
+                   'borderBottomLeftRadius']) {
+    const v = (s[k] || '').trim().split(/\\s+/)[0];
+    const px = v.endsWith('%') ? parseFloat(v) / 100 * m : parseFloat(v);
+    if (isFinite(px) && px > best) best = px;
+  }
+  return Math.min(best, m / 2);
+}"""
 
 
 class RecordError(Exception):
@@ -329,8 +342,14 @@ class Ctx:
         if self.log.in_setup:  # not filmed: nothing to follow
             _quietly(handle.dispose)
             return
+        try:
+            radius = handle.evaluate(_RADIUS)
+        except Exception:
+            radius = None
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+            radius = None
         self._ring = handle
-        self.log.highlight_begin(tuple(box))
+        self.log.highlight_begin(tuple(box), radius)
 
     # -- verbs ------------------------------------------------------------
     def _box(self, target: PwLocator) -> tuple[float, float, float, float]:

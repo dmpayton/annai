@@ -177,3 +177,21 @@ def test_caption_beside_a_phone_is_placed_at_the_left_margin():
     (still,) = plan.captions
     assert (still.x, still.y) == caption_position((500, 120), geo.canvas, u=geo.u, align="left")
     assert still.x + 500 - round(24 * geo.u) < geo.window[0]
+
+
+def test_the_recorded_radius_reaches_the_ring_and_the_spotlight():
+    """The element's radius (CSS px) is scaled with the timeline, then used, plus the padding,
+    by both the ring sprite and the spotlight; a timeline without one keeps the fixed radius."""
+    from annai.sprites import ring_sprite
+    box = [(0.3, 60.0, 40.0, 40.0, 20.0)]
+    on = Settings(highlight=HighlightLook(spotlight=True))
+    pad = on.highlight.padding
+    tl = timeline(scale=2, viewport=VP, highlights=[Highlight(boxes=box, until=1.5, radius=4.0)])
+    geo = layout(on, (VP[0] * 2, VP[1] * 2), 1)
+    plan = plan_overlay(scaled(tl), [], on, ACCENT, geo)
+    assert plan.rings[0].sprite is ring_sprite(80, 40, ACCENT, pad, 2, 8.0)
+    assert plan.spot_radius_at(1.0) == 8 + round(pad * 2)
+    old = timeline(scale=2, highlights=[Highlight(boxes=box, until=1.5)])
+    plan = plan_overlay(scaled(old), [], on, ACCENT, geo)
+    assert plan.rings[0].sprite is ring_sprite(80, 40, ACCENT, pad, 2, None)
+    assert plan.spot_radius_at(1.0) == plan.spot_radius == round(10 * 2)

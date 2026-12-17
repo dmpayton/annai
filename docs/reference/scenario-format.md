@@ -609,7 +609,10 @@ tick after the change. `highlight: ""` with no open ring does nothing.
 caption, ripple and cursor:
 
 - 6 px outside the element's box on every side;
-- a 4 px border, 10 px corner radius;
+- a 4 px border whose corner radius follows the element's own `border-radius`
+  (its largest corner, as measured when the ring began) plus the padding, so the ring
+  hugs a rounded element like a focus outline; the spotlight's corners (§15.4) match
+  the ring's. A recording made before the radius was logged keeps a fixed 10 px;
 - a 4 px white halo at 55% opacity just outside the border, and a soft accent
   glow (12 px) around it.
 
@@ -1304,7 +1307,7 @@ A JSON object (written compactly), `version` 1:
   "captions": [[12.004, "3 of 8 tasks done."]],
   "cursor":   [[1.920, 640, 360], [1.960, 655, 352]],
   "clicks":   [[2.731, 812, 344]],
-  "highlights": [{"boxes": [[4.120, 300, 250, 500, 120]], "until": 7.500}]
+  "highlights": [{"boxes": [[4.120, 300, 250, 500, 120]], "until": 7.500, "radius": 8.0}]
 }
 ```
 
@@ -1316,11 +1319,11 @@ A JSON object (written compactly), `version` 1:
 | `captions` | `[t, text]`: captions set by hooks with `ctx.caption`; `""` clears. Scenario captions are not logged. |
 | `cursor` | `[t, x, y]`: pointer samples (§4.3.2). |
 | `clicks` | `[t, x, y]`: presses, drawn as ripples (§4.3.3). |
-| `highlights` | One entry per ring: `boxes` are `[t, x, y, w, h]` samples, `until` is when it ended (§4.3.9). |
+| `highlights` | One entry per ring: `boxes` are `[t, x, y, w, h]` samples, `until` is when it ended (§4.3.9). `radius` (optional) is the element's corner radius in CSS px: the largest of its four corners, a percentage resolved against the short side, clamped to half the short side. Absent or `null` in files recorded before it was logged (the ring then keeps a fixed 10 px); a negative or non-finite value makes the timeline unreadable. |
 
 **Clock.** Times are seconds, rounded to 3 decimals, on a monotonic clock.
 t = 0 is the video's first frame (§3.6), so a time in the timeline is a time
-in the clip. Positions and boxes are viewport CSS pixels. A constant
+in the clip. Positions, boxes and the highlight radius are viewport CSS pixels. A constant
 `VIDEO_OFFSET` (in `annai/timeline.py`, now 0.0) would absorb any measured
 constant bias; a browser test checks that a page change caused by a logged
 click shows in the video within 80 ms of the logged time (measured: 0 to

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 TIMELINE_VERSION = 1
 FPS = 25  # frames per second of every clip and of the output
@@ -28,6 +28,9 @@ Box = tuple[float, float, float, float]
 class Highlight(BaseModel):
     boxes: list[tuple[float, float, float, float, float]]  # [t, x, y, w, h]
     until: float
+    # The element's corner radius in CSS px (the largest corner, clamped to half its short
+    # side); None in files written before it was logged: the ring keeps its fixed radius.
+    radius: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class Timeline(BaseModel):
@@ -92,7 +95,8 @@ def shift_timeline(tl: Timeline, dt: float) -> Timeline:
         "cursor": [(r(t), x, y) for t, x, y in tl.cursor],
         "clicks": [(r(t), x, y) for t, x, y in tl.clicks],
         "highlights": [
-            Highlight(boxes=[(r(t), *box) for t, *box in h.boxes], until=r(h.until))
+            Highlight(boxes=[(r(t), *box) for t, *box in h.boxes], until=r(h.until),
+                      radius=h.radius)
             for h in tl.highlights
         ],
         "focus": [(r(t), *box) for t, *box in tl.focus],
@@ -189,13 +193,13 @@ class TimelineLog:
         if self.highlight_open:
             self._rings[-1]["until"] = t
 
-    def highlight_begin(self, box: Box) -> None:
+    def highlight_begin(self, box: Box, radius: float | None = None) -> None:
         _finite(*box)
         if self.in_setup or self._frozen:
             return
         t = self.now()
         self._close_ring(t)
-        self._rings.append({"boxes": [(t, *box)], "until": None})
+        self._rings.append({"boxes": [(t, *box)], "until": None, "radius": radius})
 
     def highlight_sample(self, box: Box) -> None:
         _finite(*box)
@@ -224,6 +228,7 @@ class TimelineLog:
                 Highlight(
                     boxes=[tuple(r(v) for v in b) for b in ring["boxes"]],
                     until=r(end if ring["until"] is None else ring["until"]),
+                    radius=None if ring.get("radius") is None else r(ring["radius"]),
                 )
                 for ring in self._rings
             ],

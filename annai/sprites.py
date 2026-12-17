@@ -252,16 +252,25 @@ def _rrect_layer(size, box, radius, width, rgba):
     return layer
 
 
+def ring_radius(element_radius: float | None, pad_px: int, scale: float = 1.0) -> int:
+    """The ring's corner radius in px: the element's own radius plus the padding (``pad_px``,
+    already scaled), so the ring follows the element's corners like a CSS focus outline; the
+    fixed ``RING_RADIUS`` times ``scale`` when the element's radius was not recorded."""
+    if element_radius is None:
+        return round(RING_RADIUS * scale)
+    return round(element_radius) + pad_px
+
+
 @cache
 def ring_sprite(w: int, h: int, accent: tuple[int, int, int], pad: int = RING_PAD,
-                scale: float = 1.0) -> np.ndarray:
+                scale: float = 1.0, element_radius: float | None = None) -> np.ndarray:
     """The ring around a ``w``x``h`` element, ``pad`` px out from it; every length (padding,
     radius, border, halo, glow) is multiplied by ``scale``. The element's top-left sits at
     (``ring_margin(pad, scale)``, same) in the sprite."""
     k = _SS
     margin = ring_margin(pad, scale)
     p = round(pad * scale)
-    r = round(RING_RADIUS * scale)
+    r = ring_radius(element_radius, p, scale)
     hl = round(RING_HALO * scale)
     border_w = max(1, round(RING_BORDER * scale))
     size = (w + 2 * margin, h + 2 * margin)
@@ -279,8 +288,18 @@ def ring_sprite(w: int, h: int, accent: tuple[int, int, int], pad: int = RING_PA
     border = _rrect_layer(big, box(0), r * k, border_w * k, (*accent, 255))
     img = Image.alpha_composite(Image.alpha_composite(glow, halo), border)
     arr = np.asarray(img.resize(size, Image.LANCZOS), dtype=np.uint8).copy()
-    # Keep the interior fully transparent (glow bleeds inward otherwise).
-    arr[y0 + border_w : y1 - border_w, x0 + border_w : x1 - border_w, 3] = 0
+    # Keep the interior fully transparent (glow bleeds inward otherwise): clear a rounded
+    # rectangle that follows the border's inner edge, so the border keeps its width round the
+    # corners. Its antialiased mask multiplies the alpha.
+    iw, ih = x1 - x0 - 2 * border_w, y1 - y0 - 2 * border_w
+    if iw > 0 and ih > 0:
+        ri = max(0, r - border_w)
+        keep = Image.new("L", (iw * k, ih * k), 255)
+        ImageDraw.Draw(keep).rounded_rectangle((0, 0, iw * k - 1, ih * k - 1), radius=ri * k, fill=0)
+        keep = np.asarray(keep.resize((iw, ih), Image.BOX), dtype=np.float32) / 255
+        ya, xa = y0 + border_w, x0 + border_w
+        region = arr[ya:ya + ih, xa:xa + iw, 3]
+        arr[ya:ya + ih, xa:xa + iw, 3] = np.rint(region * keep).astype(np.uint8)
     return _ro(arr)
 
 

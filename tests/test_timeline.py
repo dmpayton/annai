@@ -342,3 +342,29 @@ def test_timeline_device_is_desktop_phone_or_tablet(tmp_path):
     data = json.loads(make_tl().model_dump_json())
     (tmp_path / "w.json").write_text(json.dumps({**data, "device": "watch"}))
     assert load_timeline(tmp_path / "w.json") is None
+
+
+def test_highlight_radius_is_logged_and_optional():
+    log = make(0.0, 1.0, 2.0, 3.0, 4.0)
+    log.begin()
+    log.highlight_begin((1, 2, 3, 4), 6.0)
+    log.highlight_begin((1, 2, 3, 4))
+    tl = log.result()
+    assert [h.radius for h in tl.highlights] == [6.0, None]
+    old = json.loads(tl.model_dump_json())
+    for h in old["highlights"]:
+        h.pop("radius")  # a file written before the radius was logged
+    assert [h.radius for h in Timeline.model_validate(old).highlights] == [None, None]
+
+
+@pytest.mark.parametrize("radius", [-1, float("nan"), float("inf")])
+def test_a_corrupt_highlight_radius_makes_the_timeline_unreadable(tmp_path, radius):
+    """A hand-edited negative or non-finite radius is refused at load (timeline absent), not
+    left to crash the build."""
+    data = json.loads(make_tl().model_dump_json())
+    data["highlights"] = [{"boxes": [[0.5, 1, 2, 30, 20]], "until": 1.0, "radius": radius}]
+    (tmp_path / "r.json").write_text(json.dumps(data))
+    assert load_timeline(tmp_path / "r.json") is None
+    data["highlights"][0]["radius"] = 4.5
+    (tmp_path / "ok.json").write_text(json.dumps(data))
+    assert load_timeline(tmp_path / "ok.json").highlights[0].radius == 4.5

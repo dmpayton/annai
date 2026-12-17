@@ -114,6 +114,11 @@ class OverlayPlan:
             out.append(c.blit(t))
         return out
 
+    def spot_radius_at(self, t: float) -> int:
+        """The spotlight's corner radius at ``t``: the ring's, so the two line up."""
+        from annai.spotlight import spot_radius_at
+        return spot_radius_at(self.spot_runs, self.spot_pad, t, self.spot_radius)
+
     def spot(self, t: float) -> tuple[Box, int] | None:
         """The spotlight's box and fade level, or None when nothing is dimmed."""
         if not self.spot_runs:
@@ -163,7 +168,8 @@ def plan_overlay(tl: Timeline, captions: list[tuple[float, float, np.ndarray]], 
     if hl.ring:
         ring_rgb = parse_color(hl.color) if hl.color else accent
         margin = ring_margin(hl.padding, scale)
-        plan.rings = [_Moving(ring_sprite(run.w, run.h, ring_rgb, hl.padding, scale), run.points,
+        plan.rings = [_Moving(ring_sprite(run.w, run.h, ring_rgb, hl.padding, scale, run.radius),
+                              run.points,
                               run.start, run.end, margin, margin) for run in runs]
     ripple_rgb = parse_color(cursor.ripple_color) if cursor.ripple_color else accent
     frames = ripple_sprites(ripple_rgb, scale) if cursor.ripple else ()

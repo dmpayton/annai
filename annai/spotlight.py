@@ -19,10 +19,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from annai.compose import RingRun, cursor_at
-from annai.sprites import RING_HALO, RING_GLOW
+from annai.sprites import RING_HALO, RING_GLOW, ring_radius
 
 SPOT_FADE = 0.25  # s, at the start and end of a highlight
-SPOT_RADIUS = 10  # px, the box's corner radius (the ring's inner radius)
+SPOT_RADIUS = 10  # px, the corner radius when the element's own was not recorded (the ring's fallback)
 FADE_LEVELS = 16
 _SS = 4  # mask supersampling
 # Pillow's private encoder factory, for ``_raw_bytes``; None falls back to ``tobytes``.
@@ -124,6 +124,16 @@ def spotlight_at(runs: list[RingRun], pad: int, t: float,
     return (x, y, run.w + 2 * pad, run.h + 2 * pad), level
 
 
+def spot_radius_at(runs: list[RingRun], pad: int, t: float, default: int) -> int:
+    """The corner radius of the spotlight box at ``t``: the ring's (the element's radius plus
+    ``pad``), or ``default`` for a run with no recorded radius (timelines from before it was
+    logged)."""
+    i = bisect.bisect_right(runs, t, key=lambda r: r.start) - 1
+    if i < 0 or runs[i].radius is None:
+        return default
+    return ring_radius(runs[i].radius, pad)
+
+
 def spotlight_transform(runs: list[RingRun], pad: int, dim: float, radius: int,
                         length: float) -> Callable[[Callable[[float], np.ndarray], float], np.ndarray]:
     """A ``clip.transform`` function: the source frame dimmed while a run is open, the source
@@ -137,6 +147,7 @@ def spotlight_transform(runs: list[RingRun], pad: int, dim: float, radius: int,
             return frame
         if not buf or buf[0].shape != frame.shape[:2] + (3,):
             buf[:] = [np.empty(frame.shape[:2] + (3,), np.uint8)]
-        return apply_spotlight(frame, spot[0], dim, spot[1], radius, out_buf=buf[0])
+        return apply_spotlight(frame, spot[0], dim, spot[1], spot_radius_at(runs, pad, t, radius),
+                               out_buf=buf[0])
 
     return apply

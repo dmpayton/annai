@@ -734,7 +734,8 @@ class Stage:
         if spot is None:
             np.copyto(page, src[..., :3])
         else:  # dimmed straight from the source into the page buffer (one pass, no copy first)
-            self._apply_spotlight(src, spot[0], plan.dim, spot[1], plan.spot_radius, out_buf=page)
+            self._apply_spotlight(src, spot[0], plan.dim, spot[1], plan.spot_radius_at(t),
+                                  out_buf=page)
         for b in plan.page_blits(t):
             blend(page, b)
         background = self._backgrounds[max(0, bisect.bisect_right(self._starts, t) - 1)]

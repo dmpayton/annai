@@ -184,3 +184,15 @@ def test_export_fallback_matches_the_fast_path(monkeypatch, encoder):
     monkeypatch.setattr(spotlight, "_getencoder", None if encoder == "missing" else lambda *a: Short())
     slow = _spot(frame)
     assert np.array_equal(slow, fast) and slow.flags.writeable
+
+
+def test_spot_radius_follows_the_element_and_falls_back_for_old_timelines():
+    from annai.spotlight import spot_radius_at
+    runs = [RingRun(start=0.0, end=1.0, w=20, h=10, points=[(0.0, 0, 0)], radius=8.0),
+            RingRun(start=1.0, end=2.0, w=20, h=10, points=[(1.0, 0, 0)], radius=0.0),
+            RingRun(start=2.0, end=3.0, w=20, h=10, points=[(2.0, 0, 0)])]
+    assert spot_radius_at(runs, 12, 0.5, 20) == 20  # element radius + padding
+    assert spot_radius_at(runs, 12, 1.5, 20) == 12  # a square element: the padding alone
+    assert spot_radius_at(runs, 12, 2.5, 20) == 20  # no radius logged: the fixed one
+    assert spot_radius_at(runs, 12, -1.0, 20) == 20
+    assert spot_radius_at([], 12, 0.0, 20) == 20

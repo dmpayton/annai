@@ -640,3 +640,20 @@ def test_desktop_timeline_file_has_no_device(tmp_path, base_url):
     record_scene(sc, "d")
     data = json.loads(timeline_path(sc, "d").read_text())
     assert "device" not in data and data["cursor"] and data["viewport"] == [640, 360]
+
+
+@pytest.mark.parametrize("sel, want", [
+    ("#px", 8.0),        # px as is
+    ("#pct", 10.0),      # 25% of the short side (40)
+    ("#ellipse", 12.0),  # elliptical: the first value of the larger corner
+    ("#clamp", 20.0),    # clamped to half the short side
+    ("#mixed", 14.0),    # the largest of the four corners
+    ("#square", 0.0),
+])
+def test_highlight_logs_the_element_corner_radius(tmp_path, base_url, sel, want):
+    sc = make(tmp_path, base_url, {"x": {"start": "/radius.html", "steps": [
+        {"highlight": sel}, {"hold": "0.3s"},
+    ]}})
+    record_scene(sc, "x")
+    tl = load_timeline(timeline_path(sc, "x"))
+    assert tl.highlights[0].radius == pytest.approx(want, abs=0.01)

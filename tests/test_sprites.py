@@ -7,6 +7,7 @@ from annai import sprites
 from annai.sprites import (
     CURSOR_HOTSPOT,
     RING_MARGIN,
+    RING_BORDER,
     RING_PAD,
     ripple_sprites,
     tap_sprites,
@@ -231,10 +232,10 @@ def test_ripple_scale():
     assert sum(1 for x in range(c, len(row)) if row[x, 3] > 30) >= 5
 
 
-RING_SHA256 = "57a0e3179f3c2ef16e31e46307eb91aca4f7d316f2964eb584cc54ffe82d3599"
+RING_SHA256 = "db81eb769e913527613566629a6e67907caadad02cd78a4eb16501eb6cdc8da3"
 
 
-def test_default_ring_sprite_is_byte_identical_to_before():
+def test_default_ring_sprite_pinned():
     arr = ring_sprite(100, 40, (255, 0, 0))
     assert hashlib.sha256(arr.tobytes()).hexdigest() == RING_SHA256
     assert np.array_equal(ring_sprite(100, 40, (255, 0, 0), RING_PAD, 1.0), arr)
@@ -281,3 +282,74 @@ def test_tap_sprites_press_then_fade():
 def test_tap_sprites_scale_with_size_and_scale():
     assert abs(tap_sprites(2.0)[0].shape[0] - 2 * tap_sprites()[0].shape[0]) <= 2
     assert tap_sprites(1.0, 2.0)[0].shape == tap_sprites(2.0, 1.0)[0].shape
+
+
+def _ring_alpha(w=100, h=40, pad=RING_PAD, scale=1.0, element_radius=None):
+    return ring_sprite(w, h, (255, 0, 0), pad, scale, element_radius)[..., 3]
+
+
+def _corner_geometry(scale, element_radius):
+    pad = RING_PAD
+    m, p = ring_margin(pad, scale), round(pad * scale)
+    bw = max(1, round(RING_BORDER * scale))
+    r = round(element_radius * scale) + p
+    x0 = y0 = m - p
+    return x0, y0, r, bw
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_ring_border_is_as_thick_at_the_corner_as_mid_edge(scale):
+    a = _ring_alpha(120, 60, RING_PAD, scale, 6 * scale)
+    x0, y0, r, bw = _corner_geometry(scale, 6)
+    x0, y0, r, bw = x0, y0, round(6 * scale) + round(RING_PAD * scale), bw
+    # mid-edge: the border's rows are opaque
+    mid = x0 + 60 + round(RING_PAD * scale)
+    assert all(a[y0 + i, mid] >= 240 for i in range(bw))
+    # corner: along the diagonal through the arc's centre, every pixel whose distance from the
+    # centre lies inside the border (a pixel's margin from either edge) is opaque
+    cx = cy = x0 + r - 0.5
+    inside_border = []
+    for d in range(r + 2):
+        yy, xx = y0 + r - 1 - d, x0 + r - 1 - d
+        dist = ((yy - cy) ** 2 + (xx - cx) ** 2) ** 0.5
+        if r - bw + 1 <= dist <= r - 1:
+            inside_border.append(a[yy, xx])
+    assert len(inside_border) >= 1 and min(inside_border) >= 240, inside_border
+    # and it is as long as the border is thick (a square cut left ~a third of it)
+    assert len(inside_border) * 2 ** 0.5 >= bw - 3 - 1
+
+
+def test_ring_interior_inside_the_corner_arc_is_transparent():
+    a = _ring_alpha(120, 60, RING_PAD, 2.0, 12)
+    x0, y0, r, bw = _corner_geometry(2.0, 6)
+    r = 12 + round(RING_PAD * 2.0)
+    cx = cy = x0 + r - 0.5
+    for d in range(r):
+        yy, xx = y0 + r - 1 - d, x0 + r - 1 - d
+        dist = ((yy - cy) ** 2 + (xx - cx) ** 2) ** 0.5
+        if dist < r - bw - 1.5:
+            assert a[yy, xx] == 0, (d, dist)
+    # in the square-cut corner of the old code the pixel just inside the box corner was
+    # transparent although the border is there: with the round cut it is not cleared by a box
+    ri = r - bw
+    yy = xx = y0 + bw + 1
+    assert ((yy - cy) ** 2 + (xx - cx) ** 2) ** 0.5 > ri  # outside the inner arc
+    # the interior well away from the border is transparent
+    assert (a[y0 + bw + ri: a.shape[0] - (y0 + bw + ri), x0 + bw + ri: a.shape[1] - (x0 + bw + ri)] == 0).all()
+
+
+def test_ring_radius_is_element_radius_plus_padding():
+    from annai.sprites import RING_RADIUS, ring_radius
+    assert ring_radius(8, 6) == 14
+    assert ring_radius(0, 6) == 6  # a square element: the padding alone
+    assert ring_radius(8.4, 12) == 20  # the element's radius is already scaled
+    assert ring_radius(None, 6) == RING_RADIUS
+    assert ring_radius(None, 12, 2.0) == RING_RADIUS * 2  # old behaviour: fixed, times scale
+
+
+def test_ring_sprite_without_a_radius_keeps_the_fixed_radius():
+    from annai.sprites import RING_RADIUS
+    assert np.array_equal(_ring_alpha(100, 40, RING_PAD, 1.0, None),
+                          _ring_alpha(100, 40, RING_PAD, 1.0, RING_RADIUS - RING_PAD))
+    assert not np.array_equal(_ring_alpha(100, 40, RING_PAD, 1.0, 0),
+                              _ring_alpha(100, 40, RING_PAD, 1.0, None))

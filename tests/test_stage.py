@@ -1200,3 +1200,18 @@ def test_captioned_phone_goes_beside_whatever_the_padding(padding):
 def test_captioned_tablet_with_padding_over_the_band_keeps_its_layout():
     look = resolve({"output": {"size": "1080p"}, "style.frame": {"padding": 120}})
     assert framed_kinds(look)["tablet"] == framed_kinds(look, captioned=False)["tablet"]
+
+
+def test_stage_dims_with_the_spotlight_radius_of_the_moment():
+    from annai.settings import HighlightLook
+    calls = []
+    geo = layout(at(size="1080p"), VP, 1)
+    on = Settings(highlight=HighlightLook(spotlight=True))
+    tl = Timeline(viewport=VP, start=0.0, end=2.0, steps=[], captions=[], cursor=[], clicks=[],
+                  highlights=[Highlight(boxes=[(0.2, 50.0, 50.0, 40.0, 20.0)], until=1.0, radius=5.0)])
+    plan = plan_overlay(tl, [], on, (1, 2, 3), geo)
+    stage = Stage(geo, [(0.0, black(geo))], plan)
+    real = stage._apply_spotlight
+    stage._apply_spotlight = lambda *a, **k: (calls.append(a[4]), real(*a, **k))[1]
+    stage.frame(red_page(), 0.5)
+    assert calls == [5 + on.highlight.padding]

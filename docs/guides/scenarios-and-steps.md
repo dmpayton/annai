@@ -277,6 +277,11 @@ steps:
   annai waits (holds, cursor glides, scrolls), so it tracks scrolling and
   animation. See the [ring that follows](../examples/follow.md) example.
 - The cursor does not move for a highlight.
+- The ring follows the element's corners, like a CSS focus outline: its corner radius is the
+  element's own `border-radius` (the largest of its four corners) plus the padding, so a
+  square element gets a ring with the padding as its radius. The spotlight's box matches.
+  Clips recorded before annai logged the radius keep the old fixed 10 px corners until they
+  are re-recorded.
 
 The ring is drawn over everything in the frame, including sticky headers the
 element scrolls under.
