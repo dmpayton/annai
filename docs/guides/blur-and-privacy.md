@@ -45,7 +45,7 @@ Put selectors that should always be hidden (keys, tokens, account emails) in
 the base file, and scenario-specific ones in the scenario.
 
 <figure markdown="span">
-  ![Two crops of the same part of the task list stacked one above the other. In the top one the sync key tbk_live_7f3a9c21e84d4b0a9e55c1d2 and the assignee name Sam are readable. In the bottom one both are blurred and unreadable.](../assets/img/blur/before-after.webp){ loading=lazy }
+  ![Two crops of the same part of the task list stacked one above the other, separated by a grey band and labelled "Without blur" and "With blur". In the top one the sync key tbk_live_7f3a9c21e84d4b0a9e55c1d2 and the assignee name Sam are readable. In the bottom one both are blurred and unreadable.](../assets/img/blur/before-after.webp){ loading=lazy }
   <figcaption>The same frame without <code>blur:</code> (top) and with it (bottom).</figcaption>
 </figure>
 
