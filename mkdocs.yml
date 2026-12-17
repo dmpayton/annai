@@ -3,6 +3,8 @@ site_name: annai
 # actions/configure-pages. Local builds leave it empty (no canonical URL or sitemap host).
 site_url: !ENV [READTHEDOCS_CANONICAL_URL, SITE_URL, ""]
 site_description: Record scripted browser scenes from a YAML scenario and build them into an mp4.
+repo_url: https://github.com/dmpayton/annai
+repo_name: dmpayton/annai
 docs_dir: docs
 strict: true
 
