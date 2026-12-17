@@ -57,8 +57,8 @@ def test_voice_list_has_54_voices():
 
 
 @pytest.mark.parametrize("spec,module,hint", [
-    ("kokoro:af_heart", "kokoro_onnx", "uv tool install 'annai[kokoro]'"),
-    ("kokoro-torch:af_heart", "kokoro", "uv tool install 'annai[kokoro-torch]'")])
+    ("kokoro:af_heart", "kokoro_onnx", kokoro_voices.INSTALL["kokoro"]),
+    ("kokoro-torch:af_heart", "kokoro", kokoro_voices.INSTALL["kokoro-torch"])])
 def test_kokoro_not_installed(tmp_path, monkeypatch, spec, module, hint):
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec",
@@ -71,11 +71,11 @@ def test_kokoro_not_installed(tmp_path, monkeypatch, spec, module, hint):
 def test_kokoro_argv(home):
     here = put_model(home / "xdg" / "piper-voices", "kokoro")
     preset = resolve_preset(parse_preset("kokoro:af_heart", "audio.tts", home))
-    assert preset.argv() == (sys.executable, "-m", "annai.kokoro", "--engine", "onnx",
+    assert preset.argv() == (sys.executable, "-P", "-m", "annai.kokoro", "--engine", "onnx",
                              "--voice", "af_heart", "--model-dir", str(here), "--out", "{out}")
     torch = put_model(home / "xdg" / "piper-voices", "kokoro-torch")
     preset = resolve_preset(parse_preset("kokoro-torch:af_heart", "audio.tts", home))
-    assert preset.argv()[3:5] == ("--engine", "torch")
+    assert preset.argv()[4:6] == ("--engine", "torch")
     assert preset.model == torch
 
 
@@ -187,8 +187,8 @@ def test_voices_report_lists_kokoro(home, monkeypatch):
     assert "annai voices --get kokoro" in result.output
     monkeypatch.setattr(voices, "kokoro_installed", lambda engine: False)
     out = runner.invoke(cli.app, ["voices"]).output
-    assert "uv tool install 'annai[kokoro]'" in out
-    assert "uv tool install 'annai[kokoro-torch]'" in out
+    assert "uv tool install --reinstall '.[kokoro]' --with-executables-from playwright" in out
+    assert "uv tool install --reinstall '.[kokoro-torch]' --with-executables-from playwright" in out
 
 
 def test_allowed_github_release_hosts():
@@ -198,3 +198,10 @@ def test_allowed_github_release_hosts():
     for host in ("evil.github.com", "githubusercontent.com", "gist.githubusercontent.com",
                  "notgithub.com"):
         assert not voices.allowed_host(host)
+
+
+def test_kokoro_ident_ignores_argv_and_has_no_config(home):
+    put_model(home / "xdg" / "piper-voices", "kokoro")
+    preset = resolve_preset(parse_preset("kokoro:af_heart", "audio.tts", home))
+    assert preset.config is None
+    assert not any("annai.kokoro" in str(x) or "-P" == x for x in preset.ident())

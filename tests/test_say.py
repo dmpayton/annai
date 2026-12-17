@@ -56,7 +56,8 @@ def write(root, name="t.yaml", **data):
 
 @pytest.mark.parametrize("say", [
     ["a"], "x", {"": "x"}, {" a": "x"}, {"a ": "x"}, {"a": ""}, {"a": "  "}, {"a": "/"},
-    {"a": "//"}, {"a": "/abc"}, {"a": "abc/"}, {"a": True}, {"a": ["x"]},
+    {"a": "//"}, {"a": "/ /"}, {"a": "/a/b/"}, {"a": " /x/"}, {"a": "x "}, {"a": "/abc"},
+    {"a": "abc/"}, {"a[": "/x/"}, {"a": True}, {"a": ["x"]},
 ])
 def test_say_parse_errors(tmp_path, say):
     with pytest.raises(ScenarioError, match="audio: key 'say'"):
@@ -98,3 +99,38 @@ def test_say_is_compose_input(tmp_path):
     assert compose_fingerprint(empty, "a") == compose_fingerprint(plain, "a")
     assert compose_fingerprint(said, "a") != compose_fingerprint(plain, "a")
     assert record_fingerprint(said, "a") == record_fingerprint(plain, "a")
+
+
+def test_phoneme_entry_needs_an_english_torch_voice(tmp_path, monkeypatch):
+    from annai import voices
+    monkeypatch.setattr(voices, "kokoro_installed", lambda engine: True)
+    monkeypatch.setenv("ANNAI_VOICES", str(tmp_path / "v"))
+    for engine, voice in (("kokoro-torch", "af_heart"), ("kokoro-torch", "bf_emma"),
+                          ("kokoro", "ef_dora")):
+        from annai import kokoro_voices
+        here = tmp_path / "v" / engine
+        for name in kokoro_voices.required(engine, voice):
+            (here / name).parent.mkdir(parents=True, exist_ok=True)
+            (here / name).write_bytes(b"x")
+        load_scenario(write(tmp_path, audio={"tts": f"{engine}:{voice}", "voice": "captions",
+                                             "say": {"Visalia": "/vaɪˈsɛɪljə/"}}))
+    here = tmp_path / "v" / "kokoro-torch"
+    for name in kokoro_voices.required("kokoro-torch", "ef_dora"):
+        (here / name).parent.mkdir(parents=True, exist_ok=True)
+        (here / name).write_bytes(b"x")
+    with pytest.raises(ScenarioError, match=r"Visalia.*English kokoro-torch voice.*kokoro:"):
+        load_scenario(write(tmp_path, audio={"tts": "kokoro-torch:ef_dora", "voice": "captions",
+                                             "say": {"Visalia": "/vaɪˈsɛɪljə/"}}))
+
+
+def test_phoneme_entry_per_language_only_counts_the_resolved_tts(tmp_path):
+    path = write(tmp_path, languages=["en-us", "es-us"],
+                 audio={"tts": {"en-us": ["tts", "--out", "{out}"], "es-us": ["tts", "--out", "{out}"]},
+                        "say": {"Visalia": {"en-us": "Visalia", "es-us": "Visalia"}}})
+    load_scenario(path, lang="es-us")
+
+
+def test_whitespace_in_a_caption_is_collapsed_before_respelling():
+    from annai.say import respell
+    assert respell(" ".join("San\nJoaquin  Valley".split()), (("San Joaquin", "sahn wah-keen"),)) \
+        == "sahn wah-keen Valley"

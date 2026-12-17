@@ -247,11 +247,22 @@ def say_map() -> Parser:
             if isinstance(spoken, bool) or not isinstance(spoken, (str, int, float)):
                 raise _fail(dotted, f"{word!r}: the spoken form must be text")
             spoken = str(spoken)
-            if not spoken.strip():
+            if spoken != spoken.strip():
+                raise _fail(dotted, f"{word!r}: the spoken form must not start or end with "
+                                    f"spaces, got {spoken!r}")
+            if not spoken:
                 raise _fail(dotted, f"{word!r}: the spoken form must not be empty")
             if (spoken.startswith("/") or spoken.endswith("/")) and not is_phonemes(spoken):
                 raise _fail(dotted, f"{word!r}: phonemes are written /…/ with at least one "
                                     f"character between the slashes, got {spoken!r}")
+            if is_phonemes(spoken):
+                inner = spoken[1:-1]
+                if "/" in inner or not inner.strip():
+                    raise _fail(dotted, f"{word!r}: phonemes are written /…/ with no / "
+                                        f"inside, got {spoken!r}")
+                if "[" in word or "]" in word:
+                    raise _fail(dotted, f"{word!r}: a word with a phoneme value cannot "
+                                        f"contain [ or ]")
             pairs.append((word, spoken))
         return tuple(sorted(pairs))
     return parse

@@ -1077,12 +1077,17 @@ def _check_say(audio: Any) -> None:
     from annai.voices import KOKORO, TtsPreset
 
     tts = audio.tts
-    if isinstance(tts, TtsPreset) and tts.engine in KOKORO:
-        return
+    kokoro = isinstance(tts, TtsPreset) and tts.engine in KOKORO
     for word, spoken in audio.say:
-        if is_phonemes(spoken):
+        if not is_phonemes(spoken):
+            continue
+        if not kokoro:
             raise ScenarioError(f"audio: key 'say': {word!r} uses phonemes ({spoken}), which "
                                 f"only kokoro: and kokoro-torch: voices read")
+        if tts.engine == "kokoro-torch" and str(tts.voice)[:1] not in "ab":
+            raise ScenarioError(f"audio: key 'say': {word!r} uses phonemes ({spoken}), which "
+                                f"{tts.spec} cannot read: phonemes need an English kokoro-torch "
+                                f"voice (a_ or b_) or a kokoro: voice")
 
 
 def _resolve_tts(sc: Scenario, fetch: bool) -> None:

@@ -424,8 +424,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         def say(text: str) -> tuple[Path, float]:
             """A caption spoken by ``audio.tts`` (cached), once per distinct text per build."""
             if text not in spoken:
-                wav = speak(tts_argv, respell(text, video_look.audio.say), voice_dir(sc),
-                            ident=tts_ident)
+                wav = speak(tts_argv, respell(" ".join(text.split()), video_look.audio.say),
+                            voice_dir(sc), ident=tts_ident)
                 spoken[text] = (wav, voice_duration(wav))
             return spoken[text]
 

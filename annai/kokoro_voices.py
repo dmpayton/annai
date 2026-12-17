@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ENGINE_MODULE: dict[str, str] = {"kokoro": "kokoro_onnx", "kokoro-torch": "kokoro"}
+# annai is installed from a checkout, so the extra is added by reinstalling it
+INSTALL: dict[str, str] = {e: (f"install annai with the {e} extra (from a checkout: uv tool "
+                               f"install --reinstall '.[{e}]' --with-executables-from playwright)")
+                           for e in ENGINE_MODULE}
 
 # The 54 Kokoro v1.0 voices: the keys of voices-v1.0.bin and the voices/ folder of
 # hexgrad/Kokoro-82M agree. The first letter is the language, the second the gender.

@@ -2384,15 +2384,25 @@ exactly the same size, with the same `.onnx.json`, is not noticed: delete
 **Kokoro voices: `kokoro:<voice>` and `kokoro-torch:<voice>`.** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
 is a small open (Apache-2.0) model that sounds more natural than piper. Two
 presets run it with annai's own runner (`python -m annai.kokoro`, text on stdin,
-a wav out), and both are optional installs:
+a wav out), and both are optional installs, added as extras to the annai install.
+annai is installed from a checkout, so from the checkout run
+`uv tool install --reinstall '.[kokoro]' --with-executables-from playwright`
+(or `'.[kokoro-torch]'`; `--python 3.12` if your installer refuses a newer Python:
+both extras were tested on Python 3.12 and 3.13, and `kokoro`'s own metadata
+says `<3.13`). The load error names these commands when the library is missing.
+`kokoro-torch` caps `torch<2.16`: torch 2.16 removed `torch.jit.script`, which
+spaCy's curated transformers (a dependency of misaki's English front end) need
+at import, so every English caption would fail. Lift the cap only after that is
+fixed upstream. The extra also pins spaCy's `en_core_web_sm` wheel (by sha256),
+which misaki would otherwise try to download at run time:
 
 <!-- fragment -->
 ```yaml
 audio:
   voice: captions
   tts: piper:en_US-amy-medium
-  # tts: kokoro:af_heart        # ONNX runtime: uv tool install 'annai[kokoro]'
-  # tts: kokoro-torch:af_heart  # official PyTorch library: uv tool install 'annai[kokoro-torch]'
+  # tts: kokoro:af_heart        # ONNX runtime, installed with the kokoro extra
+  # tts: kokoro-torch:af_heart  # official PyTorch library, kokoro-torch extra
 ```
 
 `<voice>` is a Kokoro v1.0 voice name (`af_heart`, `am_adam`, `bf_emma`,
@@ -2412,7 +2422,9 @@ error gives the install command.
   `hexgrad/Kokoro-82M` (pinned commit) from Hugging Face, in `kokoro-torch/`
   (about 0.4 GB with all 54 voices). Its install is large (PyTorch) and slow on a
   CPU. Its Spanish front end is misaki's `es` (Castilian sounds); use `kokoro:`
-  for Spanish. The extra includes spaCy's `en_core_web_sm`, which misaki would
+  for Spanish. Japanese (`j`) and Mandarin (`z`) voices need `misaki[ja]` or
+  `misaki[zh]`, which the extra does not install; install them yourself
+  into the tool environment, or use `kokoro:` for those languages. The extra includes spaCy's `en_core_web_sm`, which misaki would
   otherwise try to install at run time.
 
 The files download the first time a build speaks captions with the preset, the
@@ -2448,7 +2460,17 @@ the runner as `[Visalia](/vaɪˈsɛɪljə/)` and converted for each library, so 
 entry works in both Kokoro presets (stress and length marks are kept; `eɪ aɪ oʊ
 aʊ ɔɪ dʒ tʃ` become misaki's single symbols for `kokoro-torch:`). A phoneme entry
 with any other engine (piper, hub, espeak-ng or an argv list) is a load error
-naming the word. The spoken (respelled) text is what is cached, so editing an
+naming the word. So is a phoneme entry with a `kokoro-torch:` voice that is not
+English (its first letter is not `a` or `b`): misaki reads the inline phonemes
+only in its English front end, so use an English `kokoro-torch:` voice or
+`kokoro:`. With `kokoro:` a phoneme word may carry attached punctuation and a
+possessive `'s` (spoken `z`, `s` after a voiceless sound, `ɪz` after a sibilant).
+Only the `tts` of the language being built counts, so with a per-language `tts`
+that mixes Kokoro and another engine (English Kokoro, Spanish piper), write the
+entry per language and name every language:
+`Visalia: { en-us: /vaɪˈsɛɪljə/, es-us: Visalia }`. Quote a key YAML reads as a
+boolean (`"NO"`, `"ON"`, `"Y"`). A caption that already contains `[text](/x/)`
+is read as phonemes; avoid that form in captions. The spoken (respelled) text is what is cached, so editing an
 entry speaks again only the captions that contain it; the whole map is a
 compose input, so any edit marks every scene `rebuild` (the voice cache makes it
 cheap). Durations in `status` and the overrun warnings use the spoken text.

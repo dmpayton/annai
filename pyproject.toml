@@ -16,12 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-kokoro = ["kokoro-onnx>=0.4"]
+kokoro = ["kokoro-onnx>=0.6.1"]
 # misaki pip-downloads en_core_web_sm at runtime, which fails in a `uv tool` environment: ship it.
 kokoro-torch = [
-    "kokoro>=0.9",
-    "misaki[en]",
-    "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+    "kokoro>=0.9.4",
+    "misaki[en]>=0.9.4",
+    # torch 2.16 has no torch.jit.script, which spacy-curated-transformers (misaki[en]) needs
+    "torch<2.16",
+    "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85",
 ]
 
 [project.scripts]

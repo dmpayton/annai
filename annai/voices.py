@@ -39,8 +39,7 @@ SYSTEM_DIRS = (Path("/usr/local/share/piper-voices"), Path("/usr/share/piper-voi
 VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 INSTALL = {"piper": "uv tool install piper-tts",
            "espeak-ng": "install espeak-ng with your package manager",
-           "kokoro": "uv tool install 'annai[kokoro]'",
-           "kokoro-torch": "uv tool install 'annai[kokoro-torch]'"}
+           **kokoro_voices.INSTALL}
 _PRESETS = ("piper:<voice>, hub:<slug>, espeak-ng, espeak-ng:<voice>, kokoro:<voice>, "
             "kokoro-torch:<voice>")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # a PiperHub slug
@@ -77,14 +76,16 @@ class TtsPreset:
     @property
     def config(self) -> Path | None:
         """The resolved voice's ``.onnx.json`` (piper only)."""
-        return self.model.with_name(self.model.name + ".json") if self.model else None
+        if self.engine in KOKORO or not self.model:
+            return None
+        return self.model.with_name(self.model.name + ".json")
 
     def argv(self) -> tuple[str, ...]:
         """The command the preset stands for. A piper preset must be resolved first."""
         if self.engine in KOKORO:
             if self.model is None:
                 raise ValueError(f"{self.spec}: the model is not resolved")
-            return (sys.executable, "-m", "annai.kokoro", "--engine",
+            return (sys.executable, "-P", "-m", "annai.kokoro", "--engine",
                     "torch" if self.engine == "kokoro-torch" else "onnx", "--voice",
                     str(self.voice), "--model-dir", str(self.model), "--out", "{out}")
         if self.engine == "espeak-ng":
