@@ -26,6 +26,21 @@ scenes:
     steps: [{ caption: "And on a tablet." }]
 ```
 
+<figure markdown="span">
+  ![A desktop scene: the Taskboard task list in a browser window with traffic lights and a taskboard.app address bar, over a slate background, with the caption "The Taskboard web app on a laptop."](../assets/img/devices/desktop-window.webp){ loading=lazy }
+  <figcaption>A desktop scene, in a browser window.</figcaption>
+</figure>
+
+<figure markdown="span">
+  ![The same Taskboard site recorded on a phone: a Board page with task cards inside a phone frame with a status bar and address bar, and the caption "The same site on a phone." at the lower left.](../assets/img/devices/phone-recorded.webp){ loading=lazy }
+  <figcaption><code>device: phone</code>: the page is recorded at the phone's size and filmed inside the frame, with the caption beside it.</figcaption>
+</figure>
+
+<figure markdown="span">
+  ![The Taskboard task list on a landscape tablet frame with a camera dot, a status bar and the address bar taskboard.app, captioned "And on a tablet."](../assets/img/devices/tablet.webp){ loading=lazy }
+  <figcaption><code>device: tablet</code>, here with <code>devices.tablet.viewport: 1180x820</code>.</figcaption>
+</figure>
+
 - **Precedence.** `device:` may be set in a base file (via `extends`), the scenario or a
   scene; the most specific wins (base, then scenario, then scene). With no `device:`
   anywhere, every scene is a desktop scene.
@@ -67,8 +82,8 @@ scenes:
   body colour; `background` (default `#64748b`), `padding` and `shadow` apply as for any
   frame; `title` and `radius` do not. Zoom,
   highlight, spotlight and blur act inside the page. A captioned phone scene puts its
-  caption beside the phone, at the lower left; a captioned tablet is fitted
-  above (or below) the caption band. See [Captions](customizing.md#captions).
+  caption beside the phone, at the lower left (see the phone image above); a captioned tablet is fitted
+  above (or below) the caption band (see the tablet image). See [Captions](customizing.md#captions).
 - **Status and address bars.** Every phone and tablet scene has a status bar at the top of
   the screen (28 CSS px on a phone, 24 on a tablet): `9:41` at the left, signal, Wi-Fi and
   battery at the right, dark on light or white on near-black by `frame.theme` (an SMS scene
@@ -117,6 +132,11 @@ scenes:
     still: emails/overdue.eml
 ```
 
+<figure markdown="span">
+  ![The reminder email on a phone: a header strip under the status bar with the subject and sender, then a green banner, a list of overdue tasks and an Open my tasks button.](../assets/img/devices/email-phone.webp){ loading=lazy }
+  <figcaption>The <code>overdue</code> scene: an <code>.eml</code> still on a phone, with its compact header strip.</figcaption>
+</figure>
+
 - `email:` takes `from`, `to`, `subject` and `date`, all optional strings (each may be a
   per-language set); one you leave out is not shown. The date is shown as written.
 - A `.eml` still is read with Python's standard `email` package. Its From, To, Subject and
@@ -130,6 +150,12 @@ scenes:
   frame's `background`, `padding`, `theme`, `radius` and `shadow` (with the window defaults,
   padding 48 and `#64748b`, when they are not set). A header line left out is not drawn,
   and the header block shrinks to the lines it has.
+
+    <figure markdown="span">
+      ![A desktop mail window with the subject 3 tasks are overdue in the title bar, From, To and Date lines, and the reminder email below, captioned "And on the desktop."](../assets/img/devices/email-desktop.webp){ loading=lazy }
+      <figcaption>The <code>reminder</code> scene: the desktop mail window.</figcaption>
+    </figure>
+
 - **Touch look.** On `device: phone` or `tablet` the header is a compact 64 px strip
   under the device's status bar: the subject in bold, then sender and date on one line.
   The body renders at the screen less both (390x752 on the default phone). It does not
