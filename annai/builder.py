@@ -34,6 +34,7 @@ from annai.render import (
     CAPTION_SHADOW, RenderError, RenderJob, caption_html, card_look, render_all, render_card,
     render_dir, safe_accent, still_html,
 )
+from annai.say import respell
 from annai.settings import FrameLook, Settings, effective_settings, gif_size_for, scene_voice
 from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
@@ -423,7 +424,8 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         def say(text: str) -> tuple[Path, float]:
             """A caption spoken by ``audio.tts`` (cached), once per distinct text per build."""
             if text not in spoken:
-                wav = speak(tts_argv, text, voice_dir(sc), ident=tts_ident)
+                wav = speak(tts_argv, respell(text, video_look.audio.say), voice_dir(sc),
+                            ident=tts_ident)
                 spoken[text] = (wav, voice_duration(wav))
             return spoken[text]
 

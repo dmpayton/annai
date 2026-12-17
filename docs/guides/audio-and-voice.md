@@ -10,7 +10,8 @@ audio:                        # base or scenario
   duck: 0.35                  # music level while a voice plays, 0-1; 1 = no ducking
   voice_volume: 1.0           # 0-2 (default 1)
   voice: captions             # default for scenes and cards: captions | false
-  tts: piper:en_US-amy-medium # or espeak-ng:en-us, or an argv list (below)
+  tts: piper:en_US-amy-medium # or espeak-ng:en-us, kokoro:af_heart, or an argv list (below)
+  say: { SJVAir: S J V Air }  # how a word is spoken (below); captions on screen are unchanged
 intro: { card: "Taskboard", voice: vo/intro.wav }
 scenes:
   overview:
@@ -66,6 +67,7 @@ audio:
   # tts: hub:glados-english-us-high-quality   # a community voice from piperhub.org
   # tts: piper:voices/amy.onnx       # or a .onnx path, relative to this file
   # tts: espeak-ng:en-us             # an espeak-ng voice (espeak-ng alone: its default)
+  # tts: kokoro:af_heart             # Kokoro, see below (also kokoro-torch:<voice>)
 ```
 
 `piper:<voice>` runs `piper --model <voice>.onnx --output_file <wav>` with the
@@ -182,6 +184,78 @@ its `.onnx.json`, or replacing its `.onnx` with one of a different size means
 `rebuild`, and the spoken captions are made again. A replacement `.onnx` of
 exactly the same size, with the same `.onnx.json`, is not noticed: delete
 `clips/<name>/voice/` after such a swap.
+
+**Kokoro voices: `kokoro:<voice>` and `kokoro-torch:<voice>`.** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
+is a small open (Apache-2.0) model that sounds more natural than piper. Two
+presets run it with annai's own runner (`python -m annai.kokoro`, text on stdin,
+a wav out), and both are optional installs:
+
+<!-- fragment -->
+```yaml
+audio:
+  voice: captions
+  tts: piper:en_US-amy-medium
+  # tts: kokoro:af_heart        # ONNX runtime: uv tool install 'annai[kokoro]'
+  # tts: kokoro-torch:af_heart  # official PyTorch library: uv tool install 'annai[kokoro-torch]'
+```
+
+`<voice>` is a Kokoro v1.0 voice name (`af_heart`, `am_adam`, `bf_emma`,
+`ef_dora`, ...; there is no `@speaker`, and an unknown name lists close matches).
+The first letter is the language: `a` American English, `b` British English,
+`e` Spanish, `f` French, `h` Hindi, `i` Italian, `j` Japanese, `p` Brazilian
+Portuguese, `z` Mandarin. `annai voices` lists every voice by language, whether
+each engine is installed, and where its model files are. The engine counts as
+installed when its library imports in annai's own environment; if not, the load
+error gives the install command.
+
+- `kokoro:` needs `kokoro-v1.0.onnx` (326 MB) and `voices-v1.0.bin` (28 MB) from
+  the `thewh1teagle/kokoro-onnx` GitHub release, in `kokoro/` of the voices
+  directory (the first search directory, as for piper). Spanish voices use Latin
+  American pronunciation.
+- `kokoro-torch:` needs `config.json`, `kokoro-v1_0.pth` and the voices of
+  `hexgrad/Kokoro-82M` (pinned commit) from Hugging Face, in `kokoro-torch/`
+  (about 0.4 GB with all 54 voices). Its install is large (PyTorch) and slow on a
+  CPU. Its Spanish front end is misaki's `es` (Castilian sounds); use `kokoro:`
+  for Spanish. The extra includes spaCy's `en_core_web_sm`, which misaki would
+  otherwise try to install at run time.
+
+The files download the first time a build speaks captions with the preset, the
+same way as piper voices: `annai voices --get kokoro` (or `kokoro-torch`)
+fetches them up front, each file's size and sha256 are checked where annai
+pins one, `annai status` says `missing voice kokoro:af_heart (downloads on
+build)` and never downloads, and `ANNAI_OFFLINE=1` turns the download off (a
+missing model is then a load error naming `annai voices --get kokoro`). A
+Kokoro preset is hashed by its string and the sizes of its model files, never
+by where they are installed. Each caption runs one process that loads the model
+again (about a second for `kokoro:`, a few for `kokoro-torch:`); spoken captions
+are cached, so that cost is paid once per caption text.
+
+**Spoken spellings: `audio.say`.** Maps a word as written in captions to how it
+is spoken, for any engine; the caption on screen never changes:
+
+<!-- fragment -->
+```yaml
+audio:
+  tts: piper:en_US-amy-medium
+  say:
+    SJVAir: S J V Air                 # a respelling: any engine
+    PM2.5: P M two point five
+    # Visalia: /vaɪˈsɛɪljə/           # exact IPA phonemes: kokoro: and kokoro-torch: only
+```
+
+Keys match case-sensitively, as whole words (`SJVAir's` and `(SJVAir)` match,
+`SJVAirport` does not), longest key first, in one pass, so a replacement is never
+replaced again. A value may be a per-language set like other text (section 17).
+`say` is video-wide: set it in the scenario or in an `extends:` base, and bases
+merge per word; scenes cannot set it. A value between slashes is IPA, passed to
+the runner as `[Visalia](/vaɪˈsɛɪljə/)` and converted for each library, so one
+entry works in both Kokoro presets (stress and length marks are kept; `eɪ aɪ oʊ
+aʊ ɔɪ dʒ tʃ` become misaki's single symbols for `kokoro-torch:`). A phoneme entry
+with any other engine (piper, hub, espeak-ng or an argv list) is a load error
+naming the word. The spoken (respelled) text is what is cached, so editing an
+entry speaks again only the captions that contain it; the whole map is a
+compose input, so any edit marks every scene `rebuild` (the voice cache makes it
+cheap). Durations in `status` and the overrun warnings use the spoken text.
 
 **The escape hatch: an argv list.** Any other engine, or other flags, go in a
 raw argv list, run directly without a shell, once per distinct caption text:

@@ -117,12 +117,13 @@ annai voices                            # engines and voices annai can find
 annai voices en_US-amy-medium           # one installed voice, with its speakers
 annai voices --get en_US-amy-medium     # download a piper voice
 annai voices --get hub:glados-english-us-high-quality
+annai voices --get kokoro               # the Kokoro model files (or kokoro-torch)
 ```
 
-Lists the text-to-speech engines (`piper`, `espeak-ng`) that are installed, the
+Lists the text-to-speech engines (`piper`, `espeak-ng`, `kokoro`, `kokoro-torch`) that are installed, the
 piper voices annai finds (by search directory), the PiperHub voices with their
 licences, and where downloads go. With names it shows those voices; with
-`--get` it downloads them (a name is `NAME`, `piper:NAME` or `hub:SLUG`).
+`--get` it downloads them (a name is `NAME`, `piper:NAME`, `hub:SLUG`, `kokoro` or `kokoro-torch`).
 `voices --get` and a `build` that needs a missing voice are the only commands
 that use the network; `ANNAI_OFFLINE=1` turns that off. A download that fails, an unknown name or a voice that is not
 installed exits 1; `--get` with no name, or a name that is not `NAME`,

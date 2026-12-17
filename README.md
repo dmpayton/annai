@@ -71,7 +71,7 @@ annai build tour.yaml      # out/tour.mp4
 annai record SCENARIO [SCENE ...] [--lang TAG]   record all scenes, or only those named
 annai status SCENARIO [--lang TAG]               per scene: ok / rebuild / stale / missing
 annai build  SCENARIO [--strict] [--max-size 10M] [--lang TAG]
-annai voices [--get NAME ...]                    list TTS engines and voices, or download piper voices
+annai voices [--get NAME ...]                    list TTS engines and voices, or download piper and Kokoro voices
 annai --version
 ```
 

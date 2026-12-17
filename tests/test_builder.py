@@ -1434,6 +1434,21 @@ def test_build_speaks_each_caption_after_the_fade(tmp_path, narrated, tts_log):
     assert sorted(p.name for p in voice.iterdir()) == sorted([w1, w2])
 
 
+def test_build_speaks_respelled_text(tmp_path, narrated, tts_log, monkeypatch):
+    sc = make(tmp_path, {"a": {"voice": "captions", "steps": [
+        {"go": "/a"}, {"caption": "SJVAir reports the AQI."}]}},
+        audio={"tts": TTS, "say": {"SJVAir": "S J V Air"}})
+    record(sc, "a")
+    timeline_with(sc, "a", 4.0, tail=0.9, steps=[(1, 0.0), (2, 0.0)])
+    drawn = []
+    real = builder.caption_html
+    monkeypatch.setattr(builder, "caption_html",
+                        lambda text, *a, **k: (drawn.append(text), real(text, *a, **k))[1])
+    build(sc)
+    assert [c["text"] for c in tts_log()] == ["S J V Air reports the AQI."]
+    assert drawn and set(drawn) == {"SJVAir reports the AQI."}  # the screen is unchanged
+
+
 def test_build_skips_whitespace_only_captions_for_tts(tmp_path, narrated, tts_log):
     sc = make(tmp_path, {"a": {"steps": [{"go": "/a"}, {"caption": "  \n "}, {"caption": "Hi"}],
                                "voice": "captions"}},

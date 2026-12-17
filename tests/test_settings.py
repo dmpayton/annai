@@ -327,7 +327,7 @@ DEFAULTS_YAML: dict = {
     "output": {"scale": 1, "size": None, "aspect": None, "formats": ["mp4"],
                "gif_width": None, "gif_fps": 12},
     "audio": {"music": None, "music_volume": 0.25, "music_fade": "1s", "music_loop": True,
-              "duck": 0.35, "voice_volume": 1, "voice": False, "tts": None},
+              "duck": 0.35, "voice_volume": 1, "voice": False, "tts": None, "say": {}},
 }
 
 # A non-default value for every schema key ("block.key").
@@ -356,6 +356,7 @@ SAMPLES: dict = {
     "audio.music": "bed.wav", "audio.music_volume": 0.5, "audio.music_fade": "2s",
     "audio.music_loop": False, "audio.duck": 0.6, "audio.voice_volume": 1.5,
     "audio.voice": "captions", "audio.tts": ["piper", "--output_file", "{out}"],
+    "audio.say": {"SJVAir": "S J V Air"},
 }
 
 # Keys whose sample needs another key to load: set in both scenarios, so only the key moves.

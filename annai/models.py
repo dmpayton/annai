@@ -1056,6 +1056,7 @@ def _check_voices(sc: Scenario, video: Any, fetch: bool) -> None:
         if card is not None and card.voice == "captions":
             raise ScenarioError(f"{which}: key 'voice': cards have no captions to speak")
     if video.audio.tts is not None:
+        _check_say(video.audio)
         spoken = video.audio.voice == "captions" or any(
             scene.voice == "captions" for scene in sc.scenes.values())
         if spoken:
@@ -1067,6 +1068,21 @@ def _check_voices(sc: Scenario, video: Any, fetch: bool) -> None:
     for name, scene in sc.scenes.items():
         if scene.voice == "captions":
             raise ScenarioError(f"scene {name!r}: {needs}")
+
+
+def _check_say(audio: Any) -> None:
+    """A phoneme entry (``/…/``) in ``audio.say`` needs a Kokoro ``audio.tts``: no other
+    engine (piper, hub, espeak-ng, an argv list) reads phonemes."""
+    from annai.say import is_phonemes  # annai.say is a leaf, but keep imports local like voices
+    from annai.voices import KOKORO, TtsPreset
+
+    tts = audio.tts
+    if isinstance(tts, TtsPreset) and tts.engine in KOKORO:
+        return
+    for word, spoken in audio.say:
+        if is_phonemes(spoken):
+            raise ScenarioError(f"audio: key 'say': {word!r} uses phonemes ({spoken}), which "
+                                f"only kokoro: and kokoro-torch: voices read")
 
 
 def _resolve_tts(sc: Scenario, fetch: bool) -> None:

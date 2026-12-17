@@ -19,6 +19,7 @@ from annai.devices import scene_window
 from annai.durations import parse_duration
 from annai.extends import origin
 from annai.models import ScenarioError, _existing, check_color, effective_style, is_safe_color
+from annai.say import SayMap, is_phonemes
 from annai.voices import TtsPreset, parse_preset
 
 if TYPE_CHECKING:
@@ -232,6 +233,30 @@ def choice_set(*values: str) -> Parser:
     return parse
 
 
+def say_map() -> Parser:
+    """``audio.say``: a mapping of a word or phrase to how it is spoken (a respelling, or
+    ``/ipa/`` for the Kokoro engines), returned as a tuple of pairs sorted by word."""
+    def parse(value: Any, dotted: str, base: Path) -> "SayMap":
+        if not isinstance(value, dict):
+            raise _fail(dotted, "must be a mapping of a word to how it is spoken")
+        pairs = []
+        for word, spoken in value.items():
+            if not isinstance(word, str) or not word or word != word.strip():
+                raise _fail(dotted, f"each word must be text without leading or trailing "
+                                    f"spaces, got {word!r}")
+            if isinstance(spoken, bool) or not isinstance(spoken, (str, int, float)):
+                raise _fail(dotted, f"{word!r}: the spoken form must be text")
+            spoken = str(spoken)
+            if not spoken.strip():
+                raise _fail(dotted, f"{word!r}: the spoken form must not be empty")
+            if (spoken.startswith("/") or spoken.endswith("/")) and not is_phonemes(spoken):
+                raise _fail(dotted, f"{word!r}: phonemes are written /…/ with at least one "
+                                    f"character between the slashes, got {spoken!r}")
+            pairs.append((word, spoken))
+        return tuple(sorted(pairs))
+    return parse
+
+
 _PLACEHOLDER = re.compile(r"\{(\w*)\}")
 
 
@@ -365,6 +390,10 @@ SCHEMA: dict[str, dict[str, Key]] = {
         # Or a preset (piper:<voice>, espeak-ng[:<voice>]), hashed by the string and the
         # voice's .onnx size and .onnx.json bytes (fingerprint_inputs), never by a path.
         "tts": Key(tts(), None, "compose"),
+        # Word -> how it is spoken (video-wide; bases merge per word). The caption on screen
+        # is never changed. The whole map is a compose input; the voice cache keeps a rebuild
+        # to the captions whose spoken text changed.
+        "say": Key(say_map(), (), "compose"),
     },
     "style.caption": {
         "position": Key(choice("top", "bottom"), "bottom", "compose"),
@@ -596,6 +625,7 @@ class AudioLook:
     voice_volume: float = 1.0
     voice: Literal["captions", False] = False
     tts: "tuple[str, ...] | TtsPreset | None" = None
+    say: SayMap = ()
 
 
 WINDOW_PADDING = 48  # px around a window when padding is not set
