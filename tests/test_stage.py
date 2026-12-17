@@ -1215,3 +1215,62 @@ def test_stage_dims_with_the_spotlight_radius_of_the_moment():
     stage._apply_spotlight = lambda *a, **k: (calls.append(a[4]), real(*a, **k))[1]
     stage.frame(red_page(), 0.5)
     assert calls == [5 + on.highlight.padding]
+
+
+# --- the band holds a caption that wraps to several lines ------------------------------------
+
+def _tall_box(look, lines):
+    """The caption box's height in CSS px for ``lines`` lines (caption.html: 12 px padding,
+    1.25 line height)."""
+    return 2 * 12 + lines * look.caption.size * 1.25
+
+
+def _layouts_with_height(look, canvas_look, height):
+    """A layout per frame kind on ``canvas_look`` for a caption box of ``height`` CSS px."""
+    def lay(window, **kw):
+        return layout(_replace_window(canvas_look, window) if window != "browser" else canvas_look,
+                      VP, 1, captioned=True, caption_height=height, **kw)
+    return {
+        "browser": lay("browser"), "mail": lay("mail"),
+        "phone": lay("phone", screen=(390, 844), strips=PHONE_STRIPS),
+        "tablet": lay("tablet", screen=(820, 1180), strips=TABLET_STRIPS),
+    }
+
+
+@pytest.mark.parametrize("lines", [2, 3])
+@pytest.mark.parametrize("aspect, kinds", [("16:9", BANDED), ("9:16", BANDED + ["phone"])])
+def test_wrapped_caption_box_stays_clear_of_the_frame(lines, aspect, kinds):
+    look = resolve({"output": {"size": "1080p", "aspect": aspect},
+                    "style.frame": {"window": "browser"}, "style.caption": {"size": 44}})
+    height = _tall_box(look, lines)
+    for kind in kinds:
+        geo = _layouts_with_height(look, look, height)[kind]
+        assert geo.caption_side == 0  # centred: no room beside it
+        u = geo.u
+        shadow = round(CAPTION_SHADOW * u)
+        png = (400, round(height * u) + 2 * shadow)
+        _, y = caption_position(png, geo.canvas, position="bottom",
+                                margin=look.caption.margin, u=u)
+        box_top = y + shadow
+        x, wy, w, h = geo.window
+        assert wy + h <= box_top - round(16 * u) + 1, (kind, lines)
+        # the frame never grows or drops for a taller caption (width-bound ones just rise)
+        one = _layouts_with_height(look, look, None)[kind]
+        assert geo.window[3] <= one.window[3] and wy + h <= one.window[1] + one.window[3]
+
+
+@pytest.mark.parametrize("kind", BANDED + ["phone"])
+def test_one_line_caption_height_keeps_the_old_band(kind):
+    look = resolve({"output": {"size": "1080p", "aspect": "9:16"},
+                    "style.frame": {"window": "browser"}})
+    old = framed_kinds(look)[kind]
+    assert _layouts_with_height(look, look, _tall_box(look, 1))[kind] == old
+    assert _layouts_with_height(look, look, None)[kind] == old
+
+
+def test_caption_band_grows_with_the_measured_height():
+    look = resolve({"style.caption": {"size": 44}})
+    one, two = _tall_box(look, 1), _tall_box(look, 2)
+    assert caption_band(look.caption) == caption_band(look.caption, one) == 22 + one + 16
+    assert caption_band(look.caption, two) == 22 + two + 16
+    assert caption_band(look.caption, 1) == caption_band(look.caption)  # never below a line

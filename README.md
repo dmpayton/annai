@@ -106,7 +106,7 @@ is; a failed scene or build exits 1. See the [CLI reference](docs/reference/cli.
 
 - In an unframed scene the caption bar is drawn over the bottom of the video and
   can cover the bottom of the page. `highlight` scrolls its target clear of the
-  bar. Framed scenes keep a one-line caption clear of the frame.
+  bar. Framed scenes keep a caption, however many lines, clear of the frame.
 - Hooks should move the pointer and wait through `ctx`; raw Playwright mouse
   moves are not drawn, and raw waits freeze the highlight ring.
 - Blur is the one thing annai injects into recorded pages. Everything else is

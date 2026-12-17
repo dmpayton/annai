@@ -105,9 +105,9 @@ CAMERA = 0.4  # the camera dot's diameter over the bezel
 
 # The caption band (compose-side): a framed scene with a caption is fitted into the canvas
 # less a band at the caption's edge, so the frame never runs under the caption box. The band
-# is the caption's margin, its box for one line (caption.html: 12 px padding above and below,
-# line-height 1.25) and a gap, in CSS px times ``u``. Captions of two or more lines are taller
-# than the band and may still overlap the frame a little.
+# is the caption's margin, its box (one line by default: caption.html has 12 px padding above
+# and below and line-height 1.25; a caption whose measured box is taller than that, because
+# it wraps or its template is padded more, passes the measured height) and a gap, in CSS px times ``u``.
 CAPTION_PAD_Y = 12
 CAPTION_LINE_HEIGHT = 1.25
 CAPTION_GAP = 16
@@ -119,11 +119,19 @@ SIDE_BUFFER = 32
 SIDE_MIN = 160
 
 
-def caption_band(look: CaptionLook) -> float:
-    """The caption band in CSS px: ``margin`` + a one-line box at ``size`` + ``CAPTION_GAP``.
-    A size outside 12-96 counts as the default, as the caption page does."""
+def caption_line_box(look: CaptionLook) -> float:
+    """The one-line caption box's height in CSS px at the look's ``size`` (a size outside
+    12-96 counts as the default, as the caption page does)."""
     size = look.size if type(look.size) is int and 12 <= look.size <= 96 else _CAPTION_SIZE
-    return look.margin + 2 * CAPTION_PAD_Y + size * CAPTION_LINE_HEIGHT + CAPTION_GAP
+    return 2 * CAPTION_PAD_Y + size * CAPTION_LINE_HEIGHT
+
+
+def caption_band(look: CaptionLook, height: float | None = None) -> float:
+    """The caption band in CSS px: ``margin`` + the caption box + ``CAPTION_GAP``. The box is
+    one line at ``size`` unless ``height`` (the measured box of the tallest caption, CSS px)
+    is given and taller."""
+    box = max(caption_line_box(look), height or 0)
+    return look.margin + box + CAPTION_GAP
 
 
 def has_caption(scene: "Scene") -> bool:
@@ -146,13 +154,14 @@ def captioned_frame(settings: Settings, scene: "Scene | None",
     return has_caption(scene) or any(text.strip() for text in hook_captions)
 
 
-def _insets(settings: Settings, u: float, captioned: bool) -> tuple[int, int]:
+def _insets(settings: Settings, u: float, captioned: bool,
+            caption_height: float | None = None) -> tuple[int, int]:
     """The (top, bottom) insets in px: the padding, or on the caption's edge of a captioned
     frame the caption band when it is larger."""
     pad = round(settings.frame.padding * u)
     if not captioned or settings.frame.window == "none":
         return pad, pad
-    band = max(pad, math.ceil(caption_band(settings.caption) * u))
+    band = max(pad, math.ceil(caption_band(settings.caption, caption_height) * u))
     return (band, pad) if settings.caption.position == "top" else (pad, band)
 
 
@@ -174,7 +183,8 @@ def mail_header_height(header: Mapping[str, str]) -> int:
 
 def layout(settings: Settings, viewport: tuple[int, int], scale: int,
            screen: tuple[int, int] | None = None, strips: tuple[tuple[str, int], ...] = (),
-           mail_header: int = MAIL_HEADER, captioned: bool = False) -> Geometry:
+           mail_header: int = MAIL_HEADER, captioned: bool = False,
+           caption_height: float | None = None) -> Geometry:
     """Contain the page in the canvas inside the frame's padding and title bar, centred
     (spec 6.1). Sizes in CSS px are multiplied by the UI scale ``u``. Raises ValueError when
     the padding leaves no room for the page.
@@ -190,12 +200,14 @@ def layout(settings: Settings, viewport: tuple[int, int], scale: int,
     and ``SIDE_BUFFER``), unless that leaves under ``SIDE_MIN``. Any other frame (and a
     phone without that room) is fitted clear of the caption band at the caption's edge
     (``caption_band``): the band takes the place of the padding on that edge when it is
-    larger, and the frame is centred in what is left. Unframed layouts ignore it. Only the
+    larger, and the frame is centred in what is left. ``caption_height`` is the measured box
+    of the scene's tallest caption in CSS px: the band holds it when it is taller than one
+    line (``None``: one line). Unframed layouts ignore it. Only the
     frame's place and size change, never the page."""
     width, height = canvas_size(settings.output, viewport, scale)
     u = min(width, height) / min(viewport)
     frame = settings.frame
-    top, bottom = _insets(settings, u, captioned)
+    top, bottom = _insets(settings, u, captioned, caption_height)
     banded = (top, bottom) != (round(frame.padding * u),) * 2
     if frame.window in DEVICE_WINDOWS:
         if screen is None:

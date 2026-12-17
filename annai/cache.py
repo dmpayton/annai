@@ -30,7 +30,7 @@ from annai.timeline import load_timeline
 Status = Literal["ok", "rebuild", "stale", "missing"]
 RECORD_FORMAT = 2
 COMPOSE_FORMAT = 1
-CAPTION_BAND_FORMAT = 1  # the caption band's formula (stage.caption_band)
+CAPTION_BAND_FORMAT = 2  # the caption band's formula (stage.caption_band; 2: measured height)
 _ASSETS = Path(__file__).parent / "assets"
 # The built-in page templates compose_fingerprint hashes. Listed, not globbed: adding a new
 # asset file must not change any existing fingerprint.

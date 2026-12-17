@@ -70,13 +70,17 @@ hook sets with `ctx.caption`), the caption and the frame share the canvas:
   direction, alignment and word breaking are up to the template.
 - **Tablet, desktop window and mail window:** the frame is fitted into the canvas
   less a caption band at the caption's edge, so its outer edge (shadow aside) stays
-  clear of a one-line caption box. The band is `margin` + the box for one line at
-  `size` (12 px padding above and below, line height 1.25) + a 16 px gap; it replaces
-  `frame.padding` on that edge when it is larger. With the defaults that is
-  22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption of two or more lines
-  is taller than the band and may still overlap the frame's edge a little. The band is
-  measured on the built-in caption page: a `caption_template` with more padding is not
-  allowed for. Because
+  clear of the caption box. The band is `margin` + the caption box + a 16 px gap; it
+  replaces `frame.padding` on that edge when it is larger. The box is one line at `size`
+  (12 px padding above and below, line height 1.25), which with the defaults gives
+  22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption that wraps to two or
+  more lines makes the band taller: the build renders the scene's captions first and
+  sizes the band from the tallest box (hook captions included), so the frame never runs
+  under it. A caption box no taller than the one-line box is laid out exactly as before.
+  The box is measured, so a `caption_template` with more padding or a bigger line height
+  is allowed for too: any box taller than one built-in line (by more than 1 px) moves the
+  band, a one-line caption in a padded template included. The render costs one extra
+  Chromium launch per build on a cold cache (none when the captions are cached). Because
   only captioned scenes take the band, the desktop window changes size at a cut between
   a captioned and an uncaptioned desktop scene (the scene fade covers it).
 

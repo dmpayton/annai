@@ -300,6 +300,126 @@ def test_captioned_framed_still_stays_clear_of_the_caption(tmp_path):
     assert (gap[:, 2] > 80).all() and (gap[:, 2] > gap[:, 1]).all()
 
 
+def test_wrapped_caption_gets_a_taller_band_clear_of_the_frame(tmp_path):
+    """A caption that wraps to several lines on a portrait canvas: the band is measured from
+    the rendered caption, so the window ends above the box; a one-line caption keeps the
+    old band."""
+    from annai.render import CAPTION_SHADOW
+    from annai.settings import effective_settings
+    from annai.stage import caption_line_box, layout
+
+    path = tmp_path / "w.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360",
+        "output": {"size": "1080p", "aspect": "9:16"},
+        "style": {"frame": {"window": "browser", "theme": "dark"}, "caption": {"size": 44}},
+        "scenes": {
+            "long": {"still": "shot.png", "hold": "1s",
+                     "caption": "Right there on the board, wrapped over a good few lines of text"},
+            "short": {"still": "shot.png", "hold": "1s", "caption": "Short"}},
+    }, sort_keys=False))
+    Image.new("RGB", (640, 360), (0, 200, 0)).save(tmp_path / "shot.png")
+    sc = load_scenario(path)
+    out = build(sc)
+    look = effective_settings(sc, "long")
+    one = layout(look, sc.viewport, 1, captioned=True)
+    boxes = {}
+    for p in render_dir(sc).glob("*.png"):
+        with Image.open(p) as img:
+            if img.mode == "RGBA":
+                boxes[p] = img.height
+    tall = max(boxes.values()) / one.u - 2 * CAPTION_SHADOW
+    assert tall > caption_line_box(look.caption) + 1
+    geo = layout(look, sc.viewport, 1, captioned=True, caption_height=tall)
+    assert geo.window[1] + geo.window[3] < one.window[1] + one.window[3]
+    frame = decode_at(out, 0.5, geo.canvas)
+    wx, wy, ww, wh = geo.window
+    cx = wx + ww // 2
+    from annai.render import caption_position
+    _, top = caption_position((geo.canvas[0], round((tall + 2 * CAPTION_SHADOW) * geo.u)),
+                              geo.canvas, margin=look.caption.margin, u=geo.u)
+    box_top = top + round(CAPTION_SHADOW * geo.u)
+    assert wy + wh < box_top
+    assert frame[box_top + 6, cx].max() < 70  # inside the caption box, not the window
+    keep = Path(os.environ.get("ANNAI_STAGE_SAMPLES", tmp_path)) / "caption-band-wrapped.png"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame).save(keep)
+
+
+def _banded_build(tmp_path, monkeypatch, template_css, captions, size=31):
+    """Build still scenes in a browser window on a portrait canvas with the built-in caption
+    page's box CSS swapped for ``template_css``; returns {scene: caption_height the build
+    passed to scene_geometry} and the geometry of each scene it laid out last."""
+    import annai.builder as builder
+    from annai.render import CAPTION_SHADOW  # noqa: F401
+    page = (Path(builder.__file__).parent / "assets" / "caption.html").read_text()
+    start = page.index("#box {")
+    page = page[:start] + "#box {" + template_css + "}\n</style>" + page[page.index("</style>") + 8:]
+    (tmp_path / "cap.html").write_text(page)
+    seen: dict[str, float | None] = {}
+    geos = {}
+    real = builder.scene_geometry
+
+    def spy(sc, name, look, video_geo, header=None, caption_height=None):
+        geo = real(sc, name, look, video_geo, header, caption_height)
+        seen[name], geos[name] = caption_height, geo
+        return geo
+
+    monkeypatch.setattr(builder, "scene_geometry", spy)
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({
+        "base_url": "http://127.0.0.1:9", "viewport": "640x360",
+        "output": {"size": "1080p", "aspect": "9:16"},
+        "style": {"frame": {"window": "browser", "theme": "dark"}, "caption_template": "cap.html",
+                  "caption": {"size": size}},
+        "scenes": {name: {"still": "shot.png", "hold": "1s", "caption": text}
+                   for name, text in captions.items()},
+    }, sort_keys=False))
+    Image.new("RGB", (640, 360), (0, 200, 0)).save(tmp_path / "shot.png")
+    sc = load_scenario(path)
+    out = builder.build(sc)
+    return sc, out, seen, geos
+
+
+def _assert_band_clears_box(sc, out, geo, height, look_margin):
+    from annai.render import CAPTION_SHADOW
+    frame = decode_at(out, 0.5, geo.canvas)
+    _, top = caption_position((geo.canvas[0], round((height + 2 * CAPTION_SHADOW) * geo.u)),
+                              geo.canvas, margin=look_margin, u=geo.u)
+    box_top = top + round(CAPTION_SHADOW * geo.u)
+    wx, wy, ww, wh = geo.window
+    assert wy + wh < box_top
+
+
+def test_compact_custom_template_two_lines_still_gets_the_measured_band(tmp_path, monkeypatch):
+    """A 2-line caption in a template with tight padding and line height (an 88 px box at
+    size 40: under 1.5 built-in lines, so the old line-count gate missed it) is taller than the one-line box, so the band is measured: the window no longer
+    runs under the caption. Built-in one-line captions keep the old band."""
+    sc, out, seen, geos = _banded_build(
+        tmp_path, monkeypatch,
+        "box-sizing: border-box; max-width: min(1500px, 90vw); padding: 4px 30px; "
+        "border-radius: 14px; background: rgba(20,16,24,.86); color: #fff; font-weight: 600; "
+        "font-size: 40px; line-height: 1.0; text-align: center;",
+        {"two": "Right there today", "one": "Hi"}, size=40)
+    assert seen["two"] is not None and 80 < seen["two"] < 100  # two lines at 40 px, 1.0
+    assert seen["one"] is None  # 4 + 40 + 4 is below the built-in one-line box (74)
+    _assert_band_clears_box(sc, out, geos["two"], seen["two"], 22)
+
+
+def test_padded_one_line_template_gets_a_band_that_fits_its_real_box(tmp_path, monkeypatch):
+    """A one-line caption in a template with large padding (taller than the built-in
+    one-line box) gets the band of its real box, no more: it is laid out clear of the box
+    rather than under it. The chosen rule is that the band always fits the measured box."""
+    sc, out, seen, geos = _banded_build(
+        tmp_path, monkeypatch,
+        "box-sizing: border-box; padding: 40px 30px; border-radius: 14px; "
+        "background: rgba(20,16,24,.86); color: #fff; font-weight: 600; font-size: 31px; "
+        "line-height: 1.25; text-align: center;",
+        {"one": "Hi"})
+    assert seen["one"] is not None and 115 < seen["one"] < 125  # 80 + 38.75
+    _assert_band_clears_box(sc, out, geos["one"], seen["one"], 22)
+
+
 def decode_at(path, t, size):
     w, h = size
     proc = subprocess.run(

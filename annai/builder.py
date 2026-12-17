@@ -31,15 +31,15 @@ from annai.languages import tag_slug
 from annai.mail import MailError, email_view
 from annai.models import Card, Scenario, Scene, effective_style
 from annai.render import (
-    RenderError, RenderJob, caption_html, card_look, render_all, render_card, render_dir,
-    safe_accent, still_html,
+    CAPTION_SHADOW, RenderError, RenderJob, caption_html, card_look, render_all, render_card,
+    render_dir, safe_accent, still_html,
 )
 from annai.settings import FrameLook, Settings, effective_settings, gif_size_for, scene_voice
 from annai.sms import sms_html, sms_status
 from annai.sprites import parse_color
 from annai.stage import (
-    Geometry, address_segments, device_html, draws_frame, frame_html, full_canvas, layout,
-    mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
+    Geometry, address_segments, caption_line_box, device_html, draws_frame, frame_html,
+    full_canvas, layout, mail_header_height, mail_html, scene_plan, upscale_warning, url_segments,
 )
 from annai.timeline import load_timeline, timeline_tail
 from annai.voices import TtsPreset
@@ -154,7 +154,8 @@ def _voiced_hold(hold: float, fade: float, voice: float) -> float:
 
 
 def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
-                   header: dict[str, str] | None = None) -> Geometry:
+                   header: dict[str, str] | None = None,
+                   caption_height: float | None = None) -> Geometry:
     """Where scene ``name`` (``look``: its settings) goes on the canvas. Cards and desktop
     scenes share ``video_geo``; a desktop email scene has its mail window (``look`` says
     so), its header block as tall as ``header`` needs (the scene's header as ``email_view``
@@ -165,7 +166,8 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
     the page then being the screen as shown (the image is filled to it, never resized
     again). A framed scene with a caption (``cache.scene_captioned``: hook captions count) is fitted clear
     of the caption band, a desktop one in its own geometry. The canvas and ``u`` stay the
-    scenario's. Raises ValueError (no room for the
+    scenario's. ``caption_height``: the measured box of the scene's tallest caption in CSS
+    px, for the band of a caption that wraps to more than one line. Raises ValueError (no room for the
     page) or OSError (an unreadable image)."""
     if name in ("_intro", "_outro"):
         return video_geo
@@ -174,15 +176,18 @@ def scene_geometry(sc: Scenario, name: str, look: Settings, video_geo: Geometry,
     captioned = scene_captioned(sc, name, look)  # framed and captioned (hooks too)
     if not is_touch(scene_device(sc, name)):
         if not is_email(scene):
-            return layout(look, sc.viewport, scale, captioned=True) if captioned else video_geo
+            return (layout(look, sc.viewport, scale, captioned=True, caption_height=caption_height)
+                    if captioned else video_geo)
         return layout(look, sc.viewport, scale, mail_header=mail_header_height(header),
-                      captioned=captioned)
+                      captioned=captioned, caption_height=caption_height)
     if is_email(scene) or scene.still is None or scene.still.suffix.lower() in MARKUP_STILLS:
         return layout(look, sc.viewport, scale, screen=device_viewport(sc, name),
-                      strips=top_strips(sc, name), captioned=captioned)
+                      strips=top_strips(sc, name), captioned=captioned,
+                      caption_height=caption_height)
     with Image.open(scene.still) as img:
         size = img.size
-    geo = layout(look, sc.viewport, scale, screen=size, captioned=captioned)
+    geo = layout(look, sc.viewport, scale, screen=size, captioned=captioned,
+                 caption_height=caption_height)
     return replace(geo, page=(geo.content[2], geo.content[3]))
 
 
@@ -319,6 +324,37 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                              transparent=False, blur=blur, scale=scale)
         return None  # a raster image: fitted (filled on a touch device) at composite time
 
+    def caption_pages(name: str, look: Settings) -> list[str]:
+        """The caption pages of scene ``name`` (hook captions included), as the build renders
+        them, so the PNGs measured here are the ones composed later."""
+        scene = sc.scenes[name]
+        if recorded(sc, name):
+            tl = load_timeline(timeline_path(sc, name))
+            texts = [text for _, _, text in caption_spans(tl, scene)] if tl is not None else []
+        else:
+            texts = [scene.caption] if scene.caption else []
+        return sorted({caption_html(text, style, canvas_css, look.caption)
+                       for text in dict.fromkeys(texts) if text.strip()})
+
+    def caption_boxes(pending: dict[str, list[str]],
+                      boxed: dict[str, Settings]) -> dict[str, float | None]:
+        """Each scene's tallest caption box in CSS px when it is taller than the one-line
+        box of its look (+1 px for rounding), else None. All scenes' captions are rendered in
+        one ``render_all`` (one Chromium launch on a cold cache, none when cached; the PNGs
+        are reused by the compose step), the height read from the PNG less the shadow
+        padding. A custom ``caption_template`` is judged by its measured box, not by a line
+        count: any box taller than one built-in line moves the band."""
+        made = render_all([caption_job(page) for pages in pending.values() for page in pages],
+                          render_dir(sc), executable(sc.site))
+        heights: dict[str, float | None] = {}
+        for name, pages in pending.items():
+            tallest = 0.0
+            for page in pages:
+                with Image.open(made[caption_job(page)]) as img:
+                    tallest = max(tallest, img.height / u - 2 * CAPTION_SHADOW)
+            heights[name] = tallest if tallest > caption_line_box(boxed[name].caption) + 1 else None
+        return heights
+
     out = output_path(sc)
     clips = []
     audio = None
@@ -334,6 +370,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
         geos: dict[str, Geometry] = {}  # each scene's geometry: the video's, or its device's
         # email scene -> (its header as sorted pairs, the .eml body or None for an HTML still)
         mails: dict[str, tuple[tuple[tuple[str, str], ...], str | None]] = {}
+        headers: dict[str, dict[str, str] | None] = {}  # scenes whose band may need measuring
         for name in states:
             try:
                 header = None
@@ -341,8 +378,27 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                     header, body = email_view(sc, name)
                     mails[name] = (tuple(sorted(header.items())), body)
                 geos[name] = scene_geometry(sc, name, looks[name], geo, header)
+                if (not geos[name].caption_side and looks[name].frame.window != "none"
+                        and scene_captioned(sc, name, looks[name])):
+                    headers[name] = header  # a candidate for the measured caption band
             except (ValueError, MailError, OSError) as e:  # OSError: an unreadable image
                 raise BuildError(f"scene {name}: {e}") from None
+        # The caption band holds the scene's tallest caption: measure the rendered boxes (the
+        # real wrapping) of every candidate in one render, and lay a scene out again only when
+        # its box is taller than one line. This starts Chromium (on a cold cache) during
+        # planning, before the cheaper checks below.
+        pages = {name: caption_pages(name, looks[name]) for name in headers}
+        pages = {name: texts for name, texts in pages.items() if texts}
+        if pages:
+            heights = caption_boxes(pages, looks)
+            for name, height in heights.items():
+                if height is not None:
+                    try:
+                        geos[name] = scene_geometry(sc, name, looks[name], geo, headers[name],
+                                                    height)
+                    except (ValueError, MailError, OSError) as e:
+                        raise BuildError(f"scene {name}: {e}") from None
+        for name in states:
             g = geos[name]
             source = sc.scenes[name].still if name in sc.scenes else None
             filmed = name in sc.scenes and (source is None or name in mails
@@ -402,7 +458,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                 texts = [span for span in texts if span[2].strip()]  # whitespace: nothing to say
                 if voice_of[name] == "captions" and texts:
                     said[name] = texts
-                    for _, _, text in texts:  # before Chromium starts: a failure is quick
+                    for _, _, text in texts:  # before the main render: a failure is quick
                         say(text)
                 for _, _, page in spans:
                     caption_job(page)

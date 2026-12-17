@@ -1840,11 +1840,14 @@ the centred caption (§4.3.10) and the frame's usual layout.
   in the canvas less a caption band at the caption's edge, `ceil((margin + 24 + 1.25 * size
   + 16) * u)` px, which replaces `padding * u` on that edge when it is larger, and centred
   between the two insets. A `size` outside 12-96 counts as 31. With the defaults the band is
-  100.75 CSS px. A caption of two or more lines MAY overlap the frame's edge.
+  100.75 CSS px for a one-line caption. When a caption of the scene wraps to two or more
+  lines (the rendered box is taller than the one-line box by more than 1 CSS px, whatever
+  the `caption_template`), the box in the band is the measured height of the scene's tallest caption (hook captions included), so the caption
+  never overlaps the frame.
 - When the padding and the band leave no room, the error at build reads
   `style.frame.padding <p> and the caption band leave no room for the page on the WxH canvas`.
 - **Compose-side.** The page and the recording are unchanged. A captioned scene's compose
-  fingerprint adds `["caption_band", 1]`, so gaining or losing its caption gives `rebuild`.
+  fingerprint adds `["caption_band", 2]`, so gaining or losing its caption gives `rebuild`.
   `highlight`'s record-side clearance band (§4.3.9) is unchanged, phones included.
 
 ### 14.7 Status summary
@@ -1915,13 +1918,17 @@ hook sets with `ctx.caption`), the caption and the frame share the canvas:
   direction, alignment and word breaking are up to the template.
 - **Tablet, desktop window and mail window:** the frame is fitted into the canvas
   less a caption band at the caption's edge, so its outer edge (shadow aside) stays
-  clear of a one-line caption box. The band is `margin` + the box for one line at
-  `size` (12 px padding above and below, line height 1.25) + a 16 px gap; it replaces
-  `frame.padding` on that edge when it is larger. With the defaults that is
-  22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption of two or more lines
-  is taller than the band and may still overlap the frame's edge a little. The band is
-  measured on the built-in caption page: a `caption_template` with more padding is not
-  allowed for. Because
+  clear of the caption box. The band is `margin` + the caption box + a 16 px gap; it
+  replaces `frame.padding` on that edge when it is larger. The box is one line at `size`
+  (12 px padding above and below, line height 1.25), which with the defaults gives
+  22 + 24 + 38.75 + 16 = 100.75 px, times the UI scale. A caption that wraps to two or
+  more lines makes the band taller: the build renders the scene's captions first and
+  sizes the band from the tallest box (hook captions included), so the frame never runs
+  under it. A caption box no taller than the one-line box is laid out exactly as before.
+  The box is measured, so a `caption_template` with more padding or a bigger line height
+  is allowed for too: any box taller than one built-in line (by more than 1 px) moves the
+  band, a one-line caption in a padded template included. The render costs one extra
+  Chromium launch per build on a cold cache (none when the captions are cached). Because
   only captioned scenes take the band, the desktop window changes size at a cut between
   a captioned and an uncaptioned desktop scene (the scene fade covers it).
 

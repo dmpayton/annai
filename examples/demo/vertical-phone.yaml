@@ -1,0 +1,42 @@
+# A 9:16 cut inside a phone frame: aspect sets the canvas, device: phone draws the frame.
+title: Vertical phone cut
+extends: base.yaml
+viewport: 540x960                # sizes the 9:16 canvas, captions and the UI scale
+device: phone                    # every scene is filmed inside the phone frame
+output:
+  scale: 2                       # 540x960 filmed at 2x is 1080x1920
+  size: 1080p
+  aspect: "9:16"                 # build a 1080x1920 canvas
+style:
+  caption:
+    size: 44                     # large enough to read on a phone; a longer caption wraps and the band grows to hold it
+    position: bottom
+
+devices:
+  phone: { viewport: 504x896 }   # 9:16-ish, so the phone fills the tall canvas
+
+scenes:
+  tour:
+    start: /tasks.html
+    setup: ./steps/reset_board.py
+    steps:
+      - caption: "Meet Taskboard."
+        hold: 2s
+      - click: { role: button, name: "Add task" }
+        caption: "Add a task..."
+      - wait_for: "#task-form"
+      - fill: { css: "#title", value: "Ship the vertical cut" }
+        hold: 0.5s
+      - click: { role: button, name: "Save task" }
+        caption: "...in just a few seconds."
+        hold: 1.5s
+      - highlight: ".card.just-added"
+        caption: "Right there on the board."
+        hold: 2.5s
+      - highlight: ""
+        caption: ""
+      - go: /index.html
+        caption: "Your whole list."
+        hold: 2s
+      - scroll: 500
+        hold: 1s
