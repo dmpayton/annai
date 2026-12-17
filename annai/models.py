@@ -8,7 +8,6 @@ import datetime
 import math
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any, Literal
 
@@ -123,7 +122,7 @@ class Locator(BaseModel):
     @field_validator("nth", mode="before")
     @classmethod
     def _check_nth(cls, value: Any) -> Any:
-        if isinstance(value, bool):
+        if isinstance(value, (bool, float)):
             raise ValueError(f"nth must be an index or 'NN%', got {value!r}")
         if isinstance(value, str) and not _NTH_PERCENT.match(value):
             raise ValueError(f"nth must be an index or 'NN%', got {value!r}")
@@ -367,6 +366,8 @@ class _StrictLoader(yaml.SafeLoader):
         if isinstance(node, yaml.MappingNode):
             seen = set()
             for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue  # ``<<: *anchor``: the base class merges it
                 key = self.construct_object(key_node, deep=True)
                 try:
                     dup = key in seen
@@ -406,11 +407,10 @@ def _executable(value: Any, base: Path) -> Path | None:
     if value is None:
         return None
     text = str(value)
-    if text and not text.startswith("~") and not any(c in text for c in ("/", "\\", os.sep)):
-        found = shutil.which(text)
-        if found is None:
-            raise ScenarioError(f"key 'browser.executable': {text!r} was not found on PATH")
-        return Path(found)
+    if not text.strip():
+        raise ScenarioError("key 'browser.executable': must not be empty")
+    if not text.startswith("~") and not any(c in text for c in ("/", "\\", os.sep)):
+        return Path(text)  # a bare name: looked up on PATH at launch (annai.browser)
     return _resolve(value, base)
 
 
@@ -941,10 +941,10 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
         return _build(path, inherited, data, languages, lang, where, fetch_voices)
     except ScenarioError as exc:
         text = str(exc)
-        if not has_bases or text.startswith(("scenario ", "base file ")):
+        if text.startswith(("scenario ", "base file ")):
             raise
-        # a value from a base or the scenario: say the key may be in a base file
-        raise ScenarioError(f"{where}: {text}") from None
+        # name the file; with bases, the key may be in any of them
+        raise type(exc)(f"{where}: {text}") from None
 
 
 def _build(path: Path, inherited: dict, data: dict, languages: list[str],

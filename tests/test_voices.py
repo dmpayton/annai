@@ -160,7 +160,7 @@ def test_offline_unknown_voice_lists_the_dirs_searched(env, monkeypatch):
         with pytest.raises(ScenarioError) as info:
             load_scenario(write(env, {"voice": "captions", "tts": "piper:nope@2"}),
                           fetch_voices=fetch)
-        msg = str(info.value)
+        msg = re.sub(r"^scenario \S+: ", "", str(info.value))
         assert msg.startswith("audio: key 'tts': piper voice 'nope' not found in ")
         for d in (env / "mine", env / "xdg" / "piper-voices", env / "usrlocal", env / "usr"):
             assert str(d) in msg
@@ -645,7 +645,7 @@ def test_unknown_speaker_lists_up_to_20(env):
     multi_voice(env / "xdg" / "piper-voices", "lots", many)
     with pytest.raises(ScenarioError) as info:
         speak_with(env, "piper:lots@bob")
-    msg = str(info.value)
+    msg = re.sub(r"^scenario \S+: ", "", str(info.value))
     assert msg.startswith("audio: key 'tts': unknown speaker 'bob' for piper:lots@bob; "
                           "its 25 speakers: 0 p000, 1 p001, ")
     assert "19 p019" in msg and "20 p020" not in msg
@@ -671,7 +671,7 @@ def test_json_speakers_without_a_sid_input_is_a_clear_load_error(env):
     config = f"{model}.json"
     with pytest.raises(ScenarioError) as info:
         speak_with(env, "piper:bad")
-    msg = str(info.value)
+    msg = re.sub(r"^scenario \S+: ", "", str(info.value))
     assert msg.startswith(f"audio: key 'tts': {config} says num_speakers is 4, but ")
     assert "has no 'sid' input" in msg and '"num_speakers": 1' in msg
     # a model the scanner cannot read is not judged
@@ -725,7 +725,7 @@ def test_unknown_hub_voice_names_the_hub_dirs(env, monkeypatch):
     monkeypatch.setenv("ANNAI_OFFLINE", "1")
     with pytest.raises(ScenarioError) as info:
         speak_with(env, "hub:nope")
-    msg = str(info.value)
+    msg = re.sub(r"^scenario \S+: ", "", str(info.value))
     assert msg.startswith("audio: key 'tts': hub voice 'nope' not found in "
                           f"{env / 'mine' / 'hub'}, {env / 'xdg' / 'piper-voices' / 'hub'}")
     assert msg.endswith("(run: annai voices --get hub:nope)")
@@ -977,7 +977,7 @@ def test_fetch_voices_failure_is_a_clean_load_error(env, hub):
     with pytest.raises(ScenarioError) as info:
         load_scenario(write(env, {"voice": "captions", "tts": "piper:en_US-amyy-medium"}),
                       fetch_voices=True)
-    msg = str(info.value)
+    msg = re.sub(r"^scenario \S+: ", "", str(info.value))
     assert msg.startswith("audio: key 'tts': cannot download piper:en_US-amyy-medium: "
                           "unknown piper voice 'en_US-amyy-medium'; did you mean en_US-amy-medium")
     with pytest.raises(ScenarioError, match="cannot download hub:x: cannot fetch http://127.0.0.1:9/"):

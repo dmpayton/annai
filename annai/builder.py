@@ -593,7 +593,7 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                    if max_size else None)
         done, clips = clips, []  # write_video closes what it is given
         formats = list(video_look.output.formats)
-        titled = {"title": sc.title} if sc.title else {}  # the mp4's title metadata
+        titled = {"title": sc.title} if sc.title and sc.title.strip() else {}  # the mp4's title metadata
         if formats == ["mp4"] and audio is None:
             write_video(done, out, bitrate=bitrate, **titled)
         else:

@@ -538,7 +538,7 @@ def write_outputs(clips: list[VideoClip], outs: dict[str, Path], *, bitrate: int
             bitrate=f"{bitrate}" if bitrate else None,
             ffmpeg_params=[*(["-crf", "23"] if not bitrate else []),
                            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                           *(["-metadata", f"title={title}"] if title else [])],
+                           *(["-metadata", f"title={title}"] if title and title.strip() else [])],
             logger=None,
         )
         for fmt in outs:

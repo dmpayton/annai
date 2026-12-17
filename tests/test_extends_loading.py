@@ -368,27 +368,41 @@ def test_empty_bases_still_say_with_bases(tmp_path):
         load_scenario(path)
 
 
-def test_value_errors_in_a_plain_scenario_keep_their_text(tmp_path):
+def test_value_errors_in_a_plain_scenario_name_the_file(tmp_path):
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "timing": {"fade": "zz"},
                                       "scenes": SCENES})
-    with pytest.raises(ScenarioError, match=r"^timing: key 'fade': "):
+    with pytest.raises(ScenarioError, match=r"^scenario .*t\.yaml: timing: key 'fade': "):
         load_scenario(path)
 
 
-def test_executable_bare_name_searches_path(tmp_path, monkeypatch):
-    import annai.models as models
-    monkeypatch.setattr(models.shutil, "which", lambda name: f"/opt/bin/{name}")
+def test_missing_bare_executable_still_loads(tmp_path):
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
+                                      "browser": {"executable": "no-such-chrome-xyz"}})
+    assert load_scenario(path).site.browser_executable == Path("no-such-chrome-xyz")
+
+
+def test_bare_executable_searches_path_at_launch(tmp_path, monkeypatch):
+    import annai.browser as browser
+    monkeypatch.delenv("ANNAI_CHROMIUM", raising=False)
+    monkeypatch.setattr(browser.shutil, "which", lambda name: f"/opt/bin/{name}")
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
                                       "browser": {"executable": "chromium"}})
-    assert load_scenario(path).site.browser_executable == Path("/opt/bin/chromium")
+    assert browser.executable(load_scenario(path).site) == "/opt/bin/chromium"
 
 
-def test_executable_bare_name_not_on_path_is_an_error(tmp_path, monkeypatch):
-    import annai.models as models
-    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+def test_bare_executable_not_on_path_errors_at_launch(tmp_path, monkeypatch):
+    import annai.browser as browser
+    monkeypatch.setattr(browser.shutil, "which", lambda name: None)
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
                                       "browser": {"executable": "nochrome"}})
     with pytest.raises(ScenarioError, match="'nochrome'.*PATH"):
+        browser.executable(load_scenario(path).site)
+
+
+def test_empty_executable_is_rejected(tmp_path):
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
+                                      "browser": {"executable": ""}})
+    with pytest.raises(ScenarioError, match="browser.executable.*empty"):
         load_scenario(path)
 
 

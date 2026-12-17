@@ -657,3 +657,20 @@ def test_highlight_logs_the_element_corner_radius(tmp_path, base_url, sel, want)
     record_scene(sc, "x")
     tl = load_timeline(timeline_path(sc, "x"))
     assert tl.highlights[0].radius == pytest.approx(want, abs=0.01)
+
+
+def test_int_nth_waits_for_a_late_filling_list(tmp_path, base_url):
+    sc = make(tmp_path, base_url, {"late": {"start": "/late.html", "steps": [
+        {"wait_for": {"css": "li", "nth": 3}},
+        {"hover": {"css": "li", "nth": -1}},
+    ]}})
+    record_scene(sc, "late")
+
+
+def test_int_nth_out_of_range_names_nth_and_count(tmp_path, base_url, monkeypatch):
+    monkeypatch.setattr(recorder, "STEP_TIMEOUT_MS", 1500)
+    sc = make(tmp_path, base_url, {"late": {"start": "/late.html", "steps": [
+        {"hover": {"css": "li", "nth": 9}},
+    ]}})
+    with pytest.raises(RecordError, match=r"nth: 9 but only 4 elements match css 'li'"):
+        record_scene(sc, "late")

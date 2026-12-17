@@ -100,7 +100,7 @@ is fingerprinted as "missing" (§11.3).
 | `style.logo`, `style.card_template` | scenario | scenario dir | yes |
 | card `logo`, `html`, image `background` | scenario | scenario dir | yes |
 | `auth.hook` | the file that holds it (a base file or the scenario) | that file's dir | no |
-| `browser.executable` | the file that holds it | that file's dir; a bare name with no `/` (like `chromium`) is instead searched on `PATH` (§7.2) | no |
+| `browser.executable` | the file that holds it | that file's dir; a bare name with no `/` (like `chromium`) is instead searched on `PATH` at launch (§7.2) | no |
 | `style.logo`, `style.card_template` | a base file | the base file's dir | yes |
 | `extends` | the file that names it | that file's dir | yes |
 
@@ -701,7 +701,7 @@ Each mapping form MAY also have `nth` (§5.2).
 - `role` values are not checked at load.
 - `nth` MUST be an integer or a string matching `^\d+%$`. Otherwise:
   `nth must be an index or 'NN%', got '<v>'`. A quoted number such as `"3"`
-  is rejected, and so is `true` or `false`. Pydantic quietly turns `2.0` into 2.
+  is rejected, and so are `true`, `false` and decimals such as `2.0`.
 - Error details are joined with `; ` and prefixed `key '<verb>': ` (for
   example `key 'drag.to': ...`).
 
@@ -714,8 +714,8 @@ never an error.
 | `nth` | Resolution | Waiting |
 | --- | --- | --- |
 | absent | first match | Lazy: the action waits for the element as usual (10 s). |
-| int ≥ 0 | the match at that index | Waits until at least one match is attached (10 s), then counts. If the index is out of range, it fails at once: `nth=5 is out of range: locator matched 3 elements`. |
-| int < 0 | counts from the end (-1 is the last) | As above; out of range fails at once. |
+| int ≥ 0 | the match at that index | Lazy: the action waits for that match to appear (10 s), so a list that fills in late works. If it never does, the step fails with `nth: 5 but only 3 elements match css 'li'`. |
+| int < 0 | counts from the end (-1 is the last) | Lazy, as above. |
 | `"NN%"` | index = floor(NN × count / 100), capped at count − 1 (so `"0%"` is the first and `"100%"` or more is the last) | Waits until at least one match is attached (10 s). count is taken at that moment, and later matches are not counted. |
 
 ---
@@ -807,9 +807,11 @@ The other `style` keys (`caption`, `caption_template`, `cursor`, `highlight`,
 The browser is chosen in this order, and the first one set wins:
 
 1. the `browser.executable` setting (a base file's or the scenario's). A bare
-   name with no `/` (`chromium`, `google-chrome`) is looked up on `PATH`; if it
-   is not found the load fails with `key 'browser.executable': 'x' was not found
-   on PATH`. Any value with a `/` or a leading `~` is a path, resolved as in
+   name with no `/` (`chromium`, `google-chrome`) is looked up on `PATH` when
+   the browser is launched (record, or a build that renders); loading, `status`
+   and builds with nothing to render do not need it. If it is not found the
+   launch fails with `key 'browser.executable': 'x' was not found on PATH`. An
+   empty value is rejected at load. Any value with a `/` or a leading `~` is a path, resolved as in
    §1;
 2. the `ANNAI_CHROMIUM` environment variable (if it is non-empty);
 3. Playwright's bundled Chromium.
@@ -1066,7 +1068,7 @@ Rules, checked at load:
 - Other errors name the key: `intro: key 'accent': invalid colour '<v>'`,
   `intro: key 'hold': must be greater than 0, got <v>`, and so on.
 
-Errors are prefixed `intro: ` or `outro: `, without the scenario file name.
+Errors read `intro: …` or `outro: …`, after the `scenario <path>: ` prefix every load error gets (§10.1).
 
 ### 9.2 Look of the built-in card
 
@@ -1138,7 +1140,7 @@ caption.
 anything else happens. The first problem found is reported on stderr as one
 message, and the process exits 2.
 
-**Message forms:**
+**Message forms.** Every load error starts with the file it came from: `scenario <path>: ` (or `base file <path>: `), then the form below. The table leaves that prefix out except where it matters.
 
 | Source | Form |
 | --- | --- |
@@ -1605,11 +1607,10 @@ limits remain:
 Behaviour that may surprise you. These are how annai works today; some may
 change.
 
-1. **Errors in a single-file scenario do not repeat the file name.** A value
-   error such as `scene 's': key 'start': must be a path or URL` or
-   `intro: key 'accent': …` is shown as is. When the scenario extends base
-   files, such errors are prefixed `scenario <path> (with bases)` and may not
-   say which of the files wrote the key.
+1. **With `extends`, an error may not say which file wrote the key.** Every load
+   error starts with `scenario <path>:` (a base file's own errors with `base file
+   <path>:`). When the scenario extends base files, errors found after the merge
+   read `scenario <path> (with bases): …`, and the key may be in any of them.
 2. **`caption: null` depends on where it is.** As a verb it clears the
    caption; as a modifier on another verb it leaves the caption unchanged
    (§4.1). Use `""` to clear.

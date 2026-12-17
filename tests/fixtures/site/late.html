@@ -1,0 +1,12 @@
+<!doctype html>
+<html><body>
+<ul id="rows"><li>one</li></ul>
+<script>
+setTimeout(() => {
+  for (const t of ["two", "three", "four"]) {
+    const li = document.createElement("li"); li.textContent = t;
+    document.getElementById("rows").appendChild(li);
+  }
+}, 800);
+</script>
+</body></html>

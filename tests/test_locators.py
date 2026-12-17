@@ -47,15 +47,20 @@ class FakePage:
         return self.base
 
 
-def test_resolve_out_of_range_int_fails_fast():
+def test_resolve_int_nth_stays_lazy():
     from annai.locators import resolve
     from annai.models import Locator
-    with pytest.raises(IndexError, match="nth=5.*3"):
-        resolve(FakePage(3), Locator(css="a", nth=5))
+    page = FakePage(1)
+    assert resolve(page, Locator(css="a", nth=5)) == ("nth", 5)
+    assert resolve(page, Locator(css="a", nth=-1)) == ("nth", -1)
+    assert not page.base.waited
 
 
-def test_resolve_int_in_range_and_negative():
-    from annai.locators import resolve
+def test_nth_timeout_message_names_nth_and_count():
+    from annai.locators import nth_timeout_message
     from annai.models import Locator
-    assert resolve(FakePage(3), Locator(css="a", nth=2)) == ("nth", 2)
-    assert resolve(FakePage(3), Locator(css="a", nth=-1)) == ("nth", 2)
+    msg = nth_timeout_message(FakePage(3), [Locator(css="li", nth=5)])
+    assert msg == "nth: 5 but only 3 elements match css 'li'"
+    assert nth_timeout_message(FakePage(3), [Locator(css="li", nth=2)]) is None
+    assert nth_timeout_message(FakePage(3), [Locator(css="li", nth=-4)]) is not None
+    assert nth_timeout_message(FakePage(3), [Locator(css="li", nth="50%")]) is None
