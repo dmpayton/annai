@@ -1,7 +1,7 @@
 site_name: annai
-# Read the Docs sets READTHEDOCS_CANONICAL_URL; the GitHub Pages workflow sets SITE_URL from
-# actions/configure-pages. Local builds leave it empty (no canonical URL or sitemap host).
-site_url: !ENV [READTHEDOCS_CANONICAL_URL, SITE_URL, ""]
+# The GitHub Pages workflow sets SITE_URL from actions/configure-pages. Local builds leave it
+# empty (no canonical URL or sitemap host).
+site_url: !ENV [SITE_URL, ""]
 site_description: Record scripted browser scenes from a YAML scenario and build them into an mp4.
 repo_url: https://github.com/dmpayton/annai
 repo_name: dmpayton/annai
@@ -12,7 +12,6 @@ strict: true
 exclude_docs: |
   specs/
   plans/
-  requirements.txt
 
 theme:
   name: material
