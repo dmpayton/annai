@@ -11,6 +11,8 @@ style:
   caption:
     size: 44                     # large enough to read on a phone; a longer caption wraps and the band grows to hold it
     position: bottom
+  frame:
+    host: taskboard.app          # shown in the phone's address bar in place of localhost:8765
 
 devices:
   phone: { viewport: 504x896 }   # 9:16-ish, so the phone fills the tall canvas

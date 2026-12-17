@@ -90,6 +90,7 @@ nav:
       - Blurred fields: examples/blur.md
       - A ring that follows: examples/follow.md
       - Vertical social cut: examples/vertical.md
+      - Vertical phone cut: examples/vertical-phone.md
       - Logging in with the auth hook: examples/login.md
       - Zoom and pan: examples/zoom.md
       - Phones, tablets, email and SMS: examples/devices.md

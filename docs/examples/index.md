@@ -33,6 +33,7 @@ kill %1                                              # stop the server
 | [Blurred fields](blur.md) | base and scenario `blur:` lists | 7.5 s |
 | [A ring that follows](follow.md) | a highlight that tracks its element through a scroll | 6.4 s |
 | [Vertical social cut](vertical.md) | a 9:16 canvas, a portrait viewport, phone-sized captions | 14 s |
+| [Vertical phone cut](vertical-phone.md) | a 9:16 canvas with the video inside a phone frame (`device: phone`) | 14.5 s |
 | [Logging in with the auth hook](login.md) | an `auth.hook` cookie that opens a gated page already signed in | 8 s |
 | [Zoom and pan](zoom.md) | an explicit zoom in, a pan with the cursor, a zoom out | 9.9 s |
 | [Phones, tablets, email and SMS](devices.md) | desktop, phone and tablet scenes, two SMS looks, two email scenes, captions beside the phone | 32 s |
@@ -79,6 +80,14 @@ kill %1                                              # stop the server
     <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/vertical.mp4"></video>
 
     A 9:16 cut for phones.
+
+-   **[Vertical phone cut](vertical-phone.md)**
+
+    ---
+
+    <video controls muted playsinline preload="metadata" width="100%" src="../assets/video/vertical-phone.mp4"></video>
+
+    A 9:16 cut inside a phone frame.
 
 -   **[Logging in with the auth hook](login.md)**
 

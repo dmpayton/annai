@@ -22,7 +22,7 @@ brand/intro-bg.svg     the intro card's background image
 brand/bed.ogg          a 14.8 s CC0 loop, the showcase's music bed (see "Music provenance")
 ```
 
-Six shorter scenarios share the same app and base file; each is a page in
+Seven shorter scenarios share the same app and base file; each is a page in
 the docs' examples gallery (`docs/examples/`):
 
 ```
@@ -30,6 +30,7 @@ cards.yaml             a styled intro card, a still and an html: outro (nothing 
 blur.yaml              base and scenario blur: lists together
 follow.yaml            a highlight ring that follows its element through a scroll
 vertical.yaml          a 9:16 (1080x1920) cut: output.aspect, a portrait viewport, phone-sized captions
+vertical-phone.yaml    the same 9:16 cut inside a phone frame: device: phone, devices.phone.viewport 504x896
 login.yaml             the auth hook (steps/login.py) signs in, so site/account.html opens past its "Sign in" wall
 zoom.yaml              a sticky zoom in, a pan with the cursor, a zoom out
 brand/outro.html       the html: outro card used by cards.yaml
