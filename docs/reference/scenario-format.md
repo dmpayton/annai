@@ -100,7 +100,7 @@ is fingerprinted as "missing" (§11.3).
 | `style.logo`, `style.card_template` | scenario | scenario dir | yes |
 | card `logo`, `html`, image `background` | scenario | scenario dir | yes |
 | `auth.hook` | the file that holds it (a base file or the scenario) | that file's dir | no |
-| `browser.executable` | the file that holds it | that file's dir (a bare name like `chromium` is joined to it; `PATH` is not searched) | no |
+| `browser.executable` | the file that holds it | that file's dir; a bare name with no `/` (like `chromium`) is instead searched on `PATH` at launch (§7.2) | no |
 | `style.logo`, `style.card_template` | a base file | the base file's dir | yes |
 | `extends` | the file that names it | that file's dir | yes |
 
@@ -114,9 +114,9 @@ name, not a path (§4.3.12).
 
 ## 2. Scenario file
 
-The file MUST be YAML (it is parsed with `yaml.safe_load`) with a mapping at
-the top level. If the same key appears twice in a mapping, the YAML parser
-keeps the last value and gives no error (§13).
+The file MUST be YAML (it is parsed with a safe loader) with a mapping at
+the top level. A key that appears twice in the same mapping is an error:
+`scenario <path>: line <n>: duplicate key '<k>'` (or `base file <path>: ...`).
 
 ### 2.1 Top-level keys
 
@@ -129,7 +129,7 @@ keys, only the first in sorted order is reported.
 | `base_url` | string | REQUIRED (here or in a base file) | – | MUST be present once the files are merged, else `missing key 'base_url'`. Not checked as a URL. | Base for relative `start` and `go` values (§4.3.1). |
 | `extends` | path \| list of paths | optional | none | Each file MUST exist, be YAML, stay inside the scenario dir and not form a cycle (§7.6). | Base files merged under this scenario (§7). |
 | `scenes` | mapping | REQUIRED | – | Non-empty mapping, else `missing key 'scenes' (expected a mapping of scenes)`. | Scenes in build order (§2.3, §3). |
-| `title` | string \| null | optional | null | Must be a string. | Stored, but not used anywhere: not in cards, metadata or the fingerprint (§13). |
+| `title` | string \| null | optional | null | Must be a string. | Written to the output mp4 as its `title` metadata tag (`-metadata title=…`). No title, no tag. It is not shown on cards and is not in the fingerprint (§11.3); the build always re-encodes the video, so a changed title still reaches the next build. |
 | `viewport` | string | optional | `1920x1080` | §2.2 | The desktop browser viewport. With no `output` block it is also the clip and video size (§15.5). |
 | `intro` | mapping \| null | optional | null | Card schema (§9) | Adds the reserved scene `_intro`. |
 | `outro` | mapping \| null | optional | null | Card schema (§9) | Adds the reserved scene `_outro`. |
@@ -228,8 +228,8 @@ this order:
   a non-string `still`: `scene '<n>': key 'still': must be a file path`.
 - A bad `style`, `voice`, `device`, `email` or `sms` value is an error with
   the messages of the keys' own sections (§14, §15, §16).
-- A non-string `start` is an error at load. The message is pydantic's raw
-  multi-line text, prefixed with `scene '<n>':` (§13).
+- A non-string `start` is an error at load: `scene '<n>': key 'start': must be
+  a path or URL`.
 
 ### 3.2 Still scenes
 
@@ -538,9 +538,10 @@ Glide to the element, then call Playwright's `hover()`, with no pause.
 2. Fill it with `str(value)` at once. There is no typing animation, and the
    field's existing content is replaced.
 
-Because the value goes through `str()`: YAML `null` becomes `"None"`,
-`true` becomes `"True"`, and an unquoted date `2026-12-19` becomes
-`"2026-12-19"` (§13).
+`value: null` (or an empty `value:`) is rejected at load: `key 'fill': 'value'
+must not be null`. Otherwise the value goes through `str()`: `true` becomes
+`"True"`, and an unquoted date `2026-12-19` becomes `"2026-12-19"`. The
+same holds for `select`.
 
 #### 4.3.6 `select`
 
@@ -693,13 +694,14 @@ Each mapping form MAY also have `nth` (§5.2).
   exactly one of text, role, css`.
 - `name` is only allowed together with `role`, else `'name' is only valid
   with 'role'`.
-- No other keys are allowed. The error is pydantic's `Extra inputs are not
-  permitted`, which does not name the key (§13).
-- In mapping form, empty strings (`css: ""`) are accepted at load.
+- No other keys are allowed. The error names the key: `key 'click': unknown
+  key 'foo'`.
+- In mapping form, an empty or blank `css`, `text` or `role` is rejected at
+  load: `'css' must not be empty`.
 - `role` values are not checked at load.
 - `nth` MUST be an integer or a string matching `^\d+%$`. Otherwise:
   `nth must be an index or 'NN%', got '<v>'`. A quoted number such as `"3"`
-  is rejected. Pydantic quietly turns `true` into 1 and `2.0` into 2.
+  is rejected, and so are `true`, `false` and decimals such as `2.0`.
 - Error details are joined with `; ` and prefixed `key '<verb>': ` (for
   example `key 'drag.to': ...`).
 
@@ -712,7 +714,7 @@ never an error.
 | `nth` | Resolution | Waiting |
 | --- | --- | --- |
 | absent | first match | Lazy: the action waits for the element as usual (10 s). |
-| int ≥ 0 | the match at that index | Lazy. If the index is out of range, the action times out after 10 s. |
+| int ≥ 0 | the match at that index | Lazy: the action waits for that match to appear (10 s), so a list that fills in late works. If it never does, the step fails with `nth: 5 but only 3 elements match css 'li'`. |
 | int < 0 | counts from the end (-1 is the last) | Lazy, as above. |
 | `"NN%"` | index = floor(NN × count / 100), capped at count − 1 (so `"0%"` is the first and `"100%"` or more is the last) | Waits until at least one match is attached (10 s). count is taken at that moment, and later matches are not counted. |
 
@@ -804,7 +806,15 @@ The other `style` keys (`caption`, `caption_template`, `cursor`, `highlight`,
 
 The browser is chosen in this order, and the first one set wins:
 
-1. the `browser.executable` setting (a base file's or the scenario's);
+1. the `browser.executable` setting (a base file's or the scenario's). A bare
+   name with no `/` (`chromium`, `google-chrome`) is looked up on `PATH` when
+   the browser is launched (record, or a build that renders); loading, `status`
+   and builds with nothing to render do not need it. If it is not found the
+   launch fails with `key 'browser.executable': 'x' was not found on PATH`. An
+   empty value (or `.` or `..`) is rejected at load. A value written as a bare
+   name that meant a file next to the scenario (`executable: chrome`) must now be
+   written `./chrome`. Any value with a `/` or a leading `~` is a path, resolved as in
+   §1;
 2. the `ANNAI_CHROMIUM` environment variable (if it is non-empty);
 3. Playwright's bundled Chromium.
 
@@ -1060,7 +1070,7 @@ Rules, checked at load:
 - Other errors name the key: `intro: key 'accent': invalid colour '<v>'`,
   `intro: key 'hold': must be greater than 0, got <v>`, and so on.
 
-Errors are prefixed `intro: ` or `outro: `, without the scenario file name.
+Errors read `intro: …` or `outro: …`, after the `scenario <path>: ` prefix every load error gets (§10.1).
 
 ### 9.2 Look of the built-in card
 
@@ -1132,13 +1142,13 @@ caption.
 anything else happens. The first problem found is reported on stderr as one
 message, and the process exits 2.
 
-**Message forms:**
+**Message forms.** Every load error starts with the file it came from: `scenario <path>: ` (or `base file <path>: `), then the form below. The table leaves that prefix out except where it matters.
 
 | Source | Form |
 | --- | --- |
 | file I/O | `cannot read scenario <path>: <reason>` / `cannot read base file <path>: <reason>` |
 | YAML | `scenario <path>: invalid YAML: <detail>` / `base file <path>: invalid YAML: <detail>` |
-| top level | `scenario <path>: expected a mapping at top level`, `scenario <path>: unknown key '<k>'`, `missing key 'base_url'`, `key 'site': site files are gone: …` (§7.7), `extends: cycle: …`, `missing key 'scenes' (expected a mapping of scenes)` |
+| top level | `scenario <path>: expected a mapping at top level`, `scenario <path>: unknown key '<k>'` (several: `unknown keys 'a', 'b'`), `scenario <path>: missing key 'base_url'`, `key 'site': site files are gone: …` (§7.7), `extends: cycle: …`, `scenario <path>: missing key 'scenes' (expected a mapping of scenes)` |
 | viewport | `viewport: …` (§2.2) |
 | style | `scenario <path>: 'style' must be a mapping`, `scenario <path>: unknown key 'style.<k>'`, `style: key '<k>': …` (§7.4) |
 | cards | `intro: …` / `outro: …` (§9.1) |
@@ -1599,56 +1609,41 @@ limits remain:
 Behaviour that may surprise you. These are how annai works today; some may
 change.
 
-1. **Not every load error names the key.** A non-string scene `start` gives
-   pydantic's raw multi-line message prefixed with `scene '<n>':`. An extra
-   locator key gives `Extra inputs are not permitted` without naming the key.
-   An unknown step key is reported as `unknown verb '<k>'`. `missing key
-   'base_url'`, `missing key 'scenes'` and card errors (`intro: …`) have no file
-   prefix. When there are several unknown keys, only the first in sorted
-   order is reported.
+1. **With `extends`, an error may not say which file wrote the key.** Every load
+   error starts with `scenario <path>:` (a base file's own errors with `base file
+   <path>:`). When the scenario extends base files, errors found after the merge
+   read `scenario <path> (with bases): …`, and the key may be in any of them.
 2. **`caption: null` depends on where it is.** As a verb it clears the
    caption; as a modifier on another verb it leaves the caption unchanged
    (§4.1). Use `""` to clear.
-3. **`title` is not used.** It is validated as a string, but it is not shown
-   on cards, written to video metadata or fingerprinted.
-4. **`extends:` paths are checked, but not their contents beyond the keys.** A
+3. **`extends:` paths are checked, but not their contents beyond the keys.** A
    base that loads can still hold values that only fail after merging; those
    errors say `(with bases)` and may not name the file that wrote the key
    (§7).
-5. **`browser.executable` does not search `PATH`.** A bare name such as
-   `chromium` is resolved against the directory of the file that holds it. Give
-   an absolute path, or a `~` path.
-6. **Locator edge cases.** An out-of-range integer `nth` waits the full 10 s
-   timeout, while `"NN%"` fails at once. `nth: true` is read as 1. `css: ""`
-   and `text: ""` in mapping form pass load. `fill` and `select` convert
-   `value` with `str()`, so `null` becomes `"None"`.
-7. **Duplicate YAML keys are accepted.** The YAML parser keeps the last
-   value with no error, so two scenes with the same name silently become
-   one.
-8. **Some inputs are not fingerprinted.** The browser executable, files
+4. **Some inputs are not fingerprinted.** The browser executable, files
    loaded by HTML stills, `html` cards and card templates, and modules that
    hooks import do not affect status (§11.3). Re-record, or edit the HTML
    file, after changing them.
-9. **Devices.** There are no landscape phones and no device variants (iPhone,
+5. **Devices.** There are no landscape phones and no device variants (iPhone,
    Pixel, notch styles); the tablet may be landscape. The status bar always
    shows `9:41` and full signal. A very long caption beside a phone wraps into
    a tall box that can run off the canvas. `drag` on a touch device uses mouse
    events. The address bar follows `start` and `go` steps only.
-10. **Email and SMS scenes.** Email scenes show no attachments, threads or
+6. **Email and SMS scenes.** Email scenes show no attachments, threads or
     reply UI, and have no Gmail or Outlook look. SMS scenes are a still screen:
     no animation, images, reactions, receipts or group chats.
-11. **Output.** The build re-encodes the whole video every time. `webm` and
+7. **Output.** The build re-encodes the whole video every time. `webm` and
     `gif` are transcoded from the finished mp4, and `--max-size` applies to the
     mp4 only. 4k output is slow. `output.scale: 2` roughly quadruples the pixels
     to decode, and recording at 2x on a slow or busy machine may drop frames.
-12. **Captions and layers.** In staged scenes (a frame, a resized canvas or a
+8. **Captions and layers.** In staged scenes (a frame, a resized canvas or a
     moving camera) captions stack above the cursor; in pass-through scenes
     they are drawn below it. Remote URLs in a `caption_template`,
     `card_template` or HTML still are neither offline nor fingerprinted.
-13. **Audio.** A voice that outruns its scene freezes the picture (§16.1); add
+9. **Audio.** A voice that outruns its scene freezes the picture (§16.1); add
     a `hold:` and re-record for a live one. Clips recorded by an older annai
     have no focus boxes, so zoom falls back to a fixed scale at a point.
-14. **Languages.** Right-to-left layout is not mirrored in boxes, cards and
+10. **Languages.** Right-to-left layout is not mirrored in boxes, cards and
     captions (§17).
 
 ---

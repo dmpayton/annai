@@ -19,6 +19,7 @@ from typing import Any
 
 from playwright.sync_api import Locator as PwLocator
 from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from annai.blur import blur_script
 from annai.browser import executable
@@ -30,6 +31,7 @@ from annai.devices import (
     context_options, device_viewport, is_touch, page_viewport, scene_device,
 )
 from annai.hooks import load_hook
+from annai.locators import nth_timeout_message
 from annai.locators import resolve as resolve_locator
 from annai.models import Locator, Scenario, Scene
 from annai.settings import DEFAULT_SETTINGS, Timing, effective_settings
@@ -391,6 +393,20 @@ class Ctx:
         self.hold(self.timing.scroll_pause)
 
     def run_step(self, step, index: int) -> None:
+        try:
+            self._run_step(step, index)
+        except PlaywrightTimeout as exc:
+            found = [v for v in (step.arg.values() if isinstance(step.arg, dict) else [step.arg])
+                     if isinstance(v, Locator)]
+            try:
+                message = nth_timeout_message(self.page, found)
+            except Exception:
+                message = None  # counting failed: the timeout is the real error
+            if message is None:
+                raise
+            raise RuntimeError(message) from exc
+
+    def _run_step(self, step, index: int) -> None:
         """Run one scenario step. Step captions are not logged: the build reads
         them from the scenario at the step's logged start time."""
         self.log.step(index)
@@ -610,7 +626,7 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
         with _lang_env(sc.lang), sync_playwright() as pw:
             args = _launch_args(effective_settings(sc, scene).output.scale)
             browser = phase("browser", pw.chromium.launch,
-                            headless=True, executable_path=executable(sc.site),
+                            headless=True, executable_path=executable(sc.site, sc.path),
                             **({"args": args} if args else {}))
             try:
                 target = _record(sc, scene, browser, tmp, snapshot, phase)

@@ -44,7 +44,7 @@ file and a scenario, record, check status and build.
 
 Instead of `playwright install chromium` you can point annai at an existing
 Chromium or Chrome executable, with the `ANNAI_CHROMIUM` environment variable
-or the `browser.executable` setting. If both are set, the setting wins. In that case also run `playwright install ffmpeg`: Playwright still needs
+or the `browser.executable` setting (a bare name such as `chromium` is looked up on your `PATH`). If both are set, the setting wins. In that case also run `playwright install ffmpeg`: Playwright still needs
 its own ffmpeg to record video.
 
 ```sh

@@ -463,9 +463,11 @@ def close_clip(clip: VideoClip) -> None:
     clip.close()
 
 
-def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None) -> None:
+def write_video(clips: list[VideoClip], out: Path, *, bitrate: int | None,
+                title: str | None = None) -> None:
     """Concatenate and encode to ``out`` (H.264 yuv420p, 25 fps, no audio) via a temp file."""
-    write_outputs(clips, {"mp4": Path(out)}, bitrate=bitrate, gif_width=0, gif_fps=0)
+    write_outputs(clips, {"mp4": Path(out)}, bitrate=bitrate, gif_width=0, gif_fps=0,
+                  title=title)
 
 
 def _has_encoder(name: str) -> bool:
@@ -507,7 +509,8 @@ def transcode(src: Path, dst: Path, fmt: str, *, gif_width: int, gif_fps: int,
 
 
 def write_outputs(clips: list[VideoClip], outs: dict[str, Path], *, bitrate: int | None,
-                  gif_width: int, gif_fps: int, audio: "AudioClip | None" = None) -> None:
+                  gif_width: int, gif_fps: int, audio: "AudioClip | None" = None,
+                  title: str | None = None) -> None:
     """Concatenate and encode the mp4 (H.264 yuv420p, 25 fps), then transcode the other
     ``outs`` ("webm", "gif") from it. Everything is written to ``.<name>.part.<ext>`` files
     and moved into place only once all succeeded (the mp4 last); on any failure no part is
@@ -534,7 +537,8 @@ def write_outputs(clips: list[VideoClip], outs: dict[str, Path], *, bitrate: int
             **sound, preset="medium",
             bitrate=f"{bitrate}" if bitrate else None,
             ffmpeg_params=[*(["-crf", "23"] if not bitrate else []),
-                           "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+                           "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                           *(["-metadata", f"title={title}"] if title and title.strip() else [])],
             logger=None,
         )
         for fmt in outs:

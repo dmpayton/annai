@@ -6,7 +6,7 @@ import html
 import mimetypes
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -453,13 +453,17 @@ def _shoot_offline(browser, job: RenderJob, target: Path) -> None:
         context.close()
 
 
-def render_all(jobs: Iterable[RenderJob], cache: Path, executable: str | None) -> dict[RenderJob, Path]:
+def render_all(jobs: Iterable[RenderJob], cache: Path,
+               executable: "str | None | Callable[[], str | None]") -> dict[RenderJob, Path]:
     """Render each job to ``cache/<key>.png``; Chromium starts only if a PNG is missing.
+    ``executable`` may be a callable, called only when a browser is about to start.
     Offline jobs render in their own context each (``_shoot_offline``)."""
     paths = {job: cache / f"{job.key}.png" for job in jobs}
     todo = [job for job, path in paths.items() if not path.exists()]
     if not todo:
         return paths
+    if callable(executable):
+        executable = executable()
     cache.mkdir(parents=True, exist_ok=True)
     try:
         with sync_playwright() as p:

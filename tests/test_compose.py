@@ -358,6 +358,27 @@ def test_write_video(grey_mp4, tmp_path):
     assert sorted(p.name for p in out.parent.iterdir()) == ["demo.mp4"]
 
 
+def test_write_video_title_is_container_metadata(grey_mp4, tmp_path):
+    clips = [scene_clip(grey_mp4, tl(end=1.0), [], Style())]
+    out = tmp_path / "titled.mp4"
+    write_video(clips, out, bitrate=None, title="My Tour")
+    assert re.search(r"title\s*:\s*My Tour", probe(out))
+
+
+@pytest.mark.parametrize("title", ["Ünï — 日本語 🎬", "-leading dash", "it's a \"quote\" = x"])
+def test_write_video_title_odd_characters(grey_mp4, tmp_path, title):
+    out = tmp_path / "odd.mp4"
+    write_video([scene_clip(grey_mp4, tl(end=1.0), [], Style())], out, bitrate=None, title=title)
+    assert title in probe(out)
+
+
+def test_write_video_without_title_has_none(grey_mp4, tmp_path):
+    clips = [scene_clip(grey_mp4, tl(end=1.0), [], Style())]
+    out = tmp_path / "plain.mp4"
+    write_video(clips, out, bitrate=None)
+    assert not re.search(r"^\s*title\s*:", probe(out), re.M)
+
+
 def test_write_video_failure_leaves_nothing(grey_mp4, tmp_path, monkeypatch):
     from moviepy import VideoClip
 

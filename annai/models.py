@@ -6,6 +6,7 @@ that base's folder, so relative paths written there resolve against it."""
 
 import datetime
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -112,13 +113,17 @@ class Locator(BaseModel):
         chosen = [k for k in ("text", "role", "css") if getattr(self, k) is not None]
         if len(chosen) != 1:
             raise ValueError("locator needs exactly one of text, role, css")
+        if not getattr(self, chosen[0]).strip():
+            raise ValueError(f"{chosen[0]!r} must not be empty")
         if self.name is not None and self.role is None:
             raise ValueError("'name' is only valid with 'role'")
         return self
 
-    @field_validator("nth")
+    @field_validator("nth", mode="before")
     @classmethod
-    def _check_nth(cls, value: int | str | None) -> int | str | None:
+    def _check_nth(cls, value: Any) -> Any:
+        if isinstance(value, (bool, float)):
+            raise ValueError(f"nth must be an index or 'NN%', got {value!r}")
         if isinstance(value, str) and not _NTH_PERCENT.match(value):
             raise ValueError(f"nth must be an index or 'NN%', got {value!r}")
         return value
@@ -131,7 +136,10 @@ def _locator(value: Any, key: str) -> Locator:
     try:
         return Locator.model_validate(value)
     except ValidationError as exc:
-        detail = "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
+        detail = "; ".join(
+            f"unknown key {str(e['loc'][-1])!r}" if e["type"] == "extra_forbidden"
+            else e["msg"].removeprefix("Value error, ")
+            for e in exc.errors())
         raise ValueError(f"key {key!r}: {detail}") from None
 
 
@@ -219,6 +227,8 @@ def _build_arg(verb: str, value: Any, root: Path | None) -> Any:
     if verb in ("fill", "select"):
         if not isinstance(value, dict) or "value" not in value:
             raise ValueError(f"key {verb!r}: needs a locator and 'value'")
+        if value["value"] is None:
+            raise ValueError(f"key {verb!r}: 'value' must not be null")
         rest = {k: v for k, v in value.items() if k != "value"}
         return {"locator": _locator(rest, verb), "value": value["value"]}
     if verb == "drag":
@@ -343,13 +353,41 @@ class Scenario(BaseModel):
         return names
 
 
+class _DuplicateKey(yaml.YAMLError):
+    def __init__(self, key: Any, line: int):
+        super().__init__(f"line {line}: duplicate key {key!r}")
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a mapping key written twice (the later one would
+    silently replace the earlier, e.g. a duplicate scene name dropping the first scene)."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue  # ``<<: *anchor``: the base class merges it
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    dup = key in seen
+                    seen.add(key)
+                except TypeError:
+                    continue  # unhashable: the base class reports it
+                if dup:
+                    raise _DuplicateKey(key, key_node.start_mark.line + 1)
+        return super().construct_mapping(node, deep)
+
+
 def _read_yaml(path: Path, what: str) -> dict:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     except OSError as exc:
         raise ScenarioError(f"cannot read {what} {path}: {exc.strerror}") from None
     except UnicodeDecodeError:
         raise ScenarioError(f"{what} {path}: not valid UTF-8") from None
+    except _DuplicateKey as exc:
+        raise ScenarioError(f"{what} {path}: {exc}") from None
     except yaml.YAMLError as exc:
         raise ScenarioError(f"{what} {path}: invalid YAML: {exc}") from None
     if not isinstance(data, dict):
@@ -363,6 +401,19 @@ def _resolve(value: Any, base: Path) -> Path | None:
     return (origin(value, base) / Path(str(value)).expanduser()).resolve()
 
 
+def _executable(value: Any, base: Path) -> Path | None:
+    """``browser.executable``: a bare name is searched on PATH, anything with a path
+    separator (or ``~``) is a path as written."""
+    if value is None:
+        return None
+    text = str(value)
+    if text.strip() in ("", ".", ".."):
+        raise ScenarioError("key 'browser.executable': must be a program name or file path")
+    if not text.startswith("~") and not any(c in text for c in ("/", "\\", os.sep)):
+        return Path(text)  # a bare name: looked up on PATH at launch (annai.browser)
+    return _resolve(value, base)
+
+
 def _fmt_validation(exc: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(str(p) for p in e['loc']) or 'value'}: {e['msg']}" for e in exc.errors()
@@ -370,9 +421,10 @@ def _fmt_validation(exc: ValidationError) -> str:
 
 
 def _reject_unknown(data: dict, allowed, what: str, prefix: str = "") -> None:
-    unknown = [str(k) for k in data if k not in allowed]
+    unknown = sorted(str(k) for k in data if k not in allowed)
     if unknown:
-        raise ScenarioError(f"{what}: unknown key {prefix + sorted(unknown)[0]!r}")
+        names = ", ".join(repr(prefix + k) for k in unknown)
+        raise ScenarioError(f"{what}: unknown key{'s' if len(unknown) > 1 else ''} {names}")
 
 
 def _check_keys(data: dict, what: str) -> None:
@@ -759,9 +811,7 @@ def _parse_sms(name: str, raw: Any) -> Sms | None:
 def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
     if not isinstance(raw, dict):
         raise ScenarioError(f"scene {name!r}: must be a mapping")
-    unknown = set(raw) - set(SCENE_KEYS)
-    if unknown:
-        raise ScenarioError(f"scene {name!r}: unknown key {sorted(unknown)[0]!r}")
+    _reject_unknown(raw, SCENE_KEYS, f"scene {name!r}")
     is_sms = raw.get("sms") is not None
     if is_sms:
         for key in ("still", "steps", "start", "setup", "email"):
@@ -778,6 +828,9 @@ def _parse_scene(name: str, raw: Any, root: Path) -> Scene:
         for key in ("start", "setup"):
             if raw.get(key) is not None:
                 raise ScenarioError(f"scene {name!r}: {key!r} is not allowed on a still scene")
+    start = raw.get("start")
+    if start is not None and (not isinstance(start, str)):
+        raise ScenarioError(f"scene {name!r}: key 'start': must be a path or URL")
     caption = raw.get("caption")
     if caption is not None and not isinstance(caption, str):
         raise ScenarioError(f"scene {name!r}: key 'caption': must be a string")
@@ -888,10 +941,10 @@ def load_scenario(path: Path, *, fetch_voices: bool = False, lang: str | None = 
         return _build(path, inherited, data, languages, lang, where, fetch_voices)
     except ScenarioError as exc:
         text = str(exc)
-        if not has_bases or text.startswith(("scenario ", "base file ", "missing key")):
+        if text.startswith(("scenario ", "base file ")):
             raise
-        # a value from a base or the scenario: say the key may be in a base file
-        raise ScenarioError(f"{where}: {text}") from None
+        # name the file; with bases, the key may be in any of them
+        raise type(exc)(f"{where}: {text}") from None
 
 
 def _build(path: Path, inherited: dict, data: dict, languages: list[str],
@@ -900,9 +953,9 @@ def _build(path: Path, inherited: dict, data: dict, languages: list[str],
     root = path.parent
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, dict) or not raw_scenes:
-        raise ScenarioError("missing key 'scenes' (expected a mapping of scenes)")
+        raise ScenarioError(f"{where}: missing key 'scenes' (expected a mapping of scenes)")
     if not data.get("base_url"):
-        raise ScenarioError("missing key 'base_url'")
+        raise ScenarioError(f"{where}: missing key 'base_url'")
     sections = {}
     for key, allowed in SECTION_KEYS.items():
         sections[key] = data.get(key) or {}
@@ -933,7 +986,7 @@ def _build(path: Path, inherited: dict, data: dict, languages: list[str],
         site = Site(
             base_url=data["base_url"],
             auth_hook=_resolve(sections["auth"].get("hook"), root),
-            browser_executable=_resolve(sections["browser"].get("executable"), root),
+            browser_executable=_executable(sections["browser"].get("executable"), root),
             blur=site_blur,
         )
         sc = Scenario(

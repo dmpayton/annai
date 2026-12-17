@@ -510,13 +510,13 @@ def test_base_timing_block_parsed(tmp_path):
 
 
 @pytest.mark.parametrize("extra,match", [
-    ({"timing": {"glide_speed": 0}}, r"^timing: key 'glide_speed': must be greater than 0, got 0$"),
+    ({"timing": {"glide_speed": 0}}, r"^scenario .*: timing: key 'glide_speed': must be greater than 0, got 0$"),
     ({"timing": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'timing\.bogus'$"),
     ({"output": {"bogus": 1}}, r"^scenario .*t\.yaml: unknown key 'output\.bogus'$"),
     ({"audio": {"volume": 1}}, r"^scenario .*t\.yaml: unknown key 'audio\.volume'$"),
     ({"timing": 5}, r"^scenario .*t\.yaml: 'timing' must be a mapping$"),
-    ({"style": {"cursor": {"colour": "red"}}}, r"^style: unknown key 'cursor\.colour'$"),
-    ({"style": {"cursor": "big"}}, r"^style: key 'cursor': must be a mapping$"),
+    ({"style": {"cursor": {"colour": "red"}}}, r"^scenario .*: style: unknown key 'cursor\.colour'$"),
+    ({"style": {"cursor": "big"}}, r"^scenario .*: style: key 'cursor': must be a mapping$"),
 ])
 def test_bad_settings_blocks_rejected(tmp_path, extra, match):
     with pytest.raises(ScenarioError, match=match):
@@ -544,11 +544,11 @@ def test_null_blocks_are_unset(tmp_path):
 
 
 @pytest.mark.parametrize("style,match", [
-    ({"frame": {}}, r"^scene 'a': style: key 'frame' is not allowed in a scene$"),
-    ({"accent": "red"}, r"^scene 'a': style: key 'accent' is not allowed in a scene$"),
-    ({"bogus": {}}, r"^scene 'a': style: unknown key 'bogus'$"),
-    ({"cursor": {"bogus": 2}}, r"^scene 'a': style: unknown key 'cursor\.bogus'$"),
-    ("dot", r"^scene 'a': 'style' must be a mapping$"),
+    ({"frame": {}}, r"^scenario .*: scene 'a': style: key 'frame' is not allowed in a scene$"),
+    ({"accent": "red"}, r"^scenario .*: scene 'a': style: key 'accent' is not allowed in a scene$"),
+    ({"bogus": {}}, r"^scenario .*: scene 'a': style: unknown key 'bogus'$"),
+    ({"cursor": {"bogus": 2}}, r"^scenario .*: scene 'a': style: unknown key 'cursor\.bogus'$"),
+    ("dot", r"^scenario .*: scene 'a': 'style' must be a mapping$"),
 ])
 def test_scene_style_restricted(tmp_path, style, match):
     with pytest.raises(ScenarioError, match=match):
@@ -602,8 +602,8 @@ def test_bad_zoom_values_rejected(tmp_path, value, modifier):
     step = {"click": "a", "zoom": value} if modifier else {"zoom": value}
     with pytest.raises(ScenarioError) as info:
         _steps(tmp_path, [{"go": "/"}, step])
-    assert str(info.value) == (f"scene 'a', step 2: key 'zoom': must be a number from 1 to 4 "
-                               f"or 'out', got {value!r}")
+    assert str(info.value).endswith(f"scene 'a', step 2: key 'zoom': must be a number from 1 "
+                                    f"to 4 or 'out', got {value!r}")
 
 
 def test_zoom_above_the_scenes_max_scale_rejected(tmp_path):
@@ -611,12 +611,12 @@ def test_zoom_above_the_scenes_max_scale_rejected(tmp_path):
                                             "style": {"zoom": {"max_scale": 2.5}}}})
     with pytest.raises(ScenarioError) as info:
         load_scenario(path)
-    assert str(info.value) == "scene 'add', step 2: key 'zoom': must be a number from 1 to 2.5 or 'out', got 3"
+    assert str(info.value).endswith("scene 'add', step 2: key 'zoom': must be a number from 1 to 2.5 or 'out', got 3")
 
 
 def test_zoom_verb_above_the_default_max_scale_rejected(tmp_path):
     path = make_scenario(tmp_path, {"add": {"steps": [{"go": "/"}, {"zoom": 2.6}]}})
-    with pytest.raises(ScenarioError, match=r"^scene 'add', step 2: key 'zoom': must be a number from 1 "
+    with pytest.raises(ScenarioError, match=r"^scenario .*: scene 'add', step 2: key 'zoom': must be a number from 1 "
                                             r"to 2\.5 or 'out', got 2\.6$"):
         load_scenario(path)
 
@@ -683,3 +683,108 @@ def test_audio_voice_default_and_captions_without_tts(tmp_path):
     with pytest.raises(ScenarioError, match="audio: key 'voice': must be 'captions' or false"):
         load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
                                     audio={"voice": "vo.wav"}))
+
+
+# --- load errors name the key and the file (s18 item 5) ---
+
+def load_err(tmp_path, scenes=None, **extra):
+    path = make_scenario(tmp_path, scenes if scenes is not None else {"s": {"steps": [{"hold": 1}]}},
+                         **extra)
+    with pytest.raises(ScenarioError) as exc:
+        load_scenario(path)
+    return str(exc.value)
+
+
+def test_non_string_start_is_a_short_error(tmp_path):
+    msg = load_err(tmp_path, {"s": {"start": 5, "steps": [{"hold": 1}]}})
+    assert "scene 's': key 'start': must be a path or URL" in msg
+    assert "\n" not in msg
+
+
+def test_extra_locator_key_is_named(tmp_path):
+    msg = load_err(tmp_path, {"s": {"steps": [{"click": {"css": "a", "foo": 1}}]}})
+    assert "key 'click': unknown key 'foo'" in msg
+
+
+def test_all_unknown_keys_are_listed(tmp_path):
+    msg = load_err(tmp_path, bogus2=1, bogus1=2)
+    assert "unknown keys 'bogus1', 'bogus2'" in msg
+
+
+def test_missing_key_names_the_file(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("scenes:\n  s:\n    steps: [{hold: 1}]\n")
+    with pytest.raises(ScenarioError, match=r"t\.yaml.*missing key 'base_url'"):
+        load_scenario(path)
+
+
+# --- locator edge cases (s18 item 16) ---
+
+def test_nth_bool_rejected():
+    with pytest.raises(ValueError, match="nth"):
+        Locator.model_validate({"css": "a", "nth": True})
+
+
+@pytest.mark.parametrize("key", ["css", "text"])
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_empty_css_or_text_rejected(key, blank):
+    with pytest.raises(ValueError, match=f"{key}.*empty"):
+        Locator.model_validate({key: blank})
+
+
+@pytest.mark.parametrize("verb", ["fill", "select"])
+def test_null_value_rejected(tmp_path, verb):
+    msg = load_err(tmp_path, {"s": {"steps": [{verb: {"css": "input", "value": None}}]}})
+    assert f"key '{verb}'" in msg and "value" in msg and "null" in msg
+
+
+# --- duplicate YAML keys (s18 item 19) ---
+
+def test_duplicate_scene_name_is_an_error(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a:\n    steps: [{hold: 1}]\n"
+                    "  a:\n    steps: [{hold: 2}]\n")
+    with pytest.raises(ScenarioError, match=r"t\.yaml.*line 5.*duplicate key 'a'"):
+        load_scenario(path)
+
+
+def test_duplicate_key_in_base_file_is_an_error(tmp_path):
+    (tmp_path / "base.yaml").write_text("base_url: http://x\nbase_url: http://y\n")
+    path = tmp_path / "t.yaml"
+    path.write_text("extends: base.yaml\nscenes:\n  a:\n    steps: [{hold: 1}]\n")
+    with pytest.raises(ScenarioError, match=r"base\.yaml.*duplicate key 'base_url'"):
+        load_scenario(path)
+
+
+def test_merge_key_loads(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a: &s\n    steps: [{hold: 1}]\n"
+                    "  b:\n    <<: *s\n    caption: hi\n")
+    sc = load_scenario(path)
+    assert sc.scenes["b"].caption == "hi" and len(sc.scenes["b"].steps) == 1
+
+
+def test_merge_key_with_override_loads(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a: &s\n    caption: one\n"
+                    "    steps: [{hold: 1}]\n  b:\n    <<: *s\n    caption: two\n")
+    assert load_scenario(path).scenes["b"].caption == "two"
+
+
+def test_duplicate_next_to_merge_key_is_an_error(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a: &s\n    steps: [{hold: 1}]\n"
+                    "  b:\n    <<: *s\n    caption: hi\n    caption: again\n")
+    with pytest.raises(ScenarioError, match="duplicate key 'caption'"):
+        load_scenario(path)
+
+
+@pytest.mark.parametrize("nth", [1.0, 1.5])
+def test_nth_float_rejected(nth):
+    with pytest.raises(ValueError, match="nth must be"):
+        Locator.model_validate({"css": "a", "nth": nth})
+
+
+def test_single_file_value_errors_name_the_file(tmp_path):
+    msg = load_err(tmp_path, {"s": {"start": 5, "steps": [{"hold": 1}]}})
+    assert msg.startswith("scenario ") and "t.yaml" in msg
