@@ -683,3 +683,74 @@ def test_audio_voice_default_and_captions_without_tts(tmp_path):
     with pytest.raises(ScenarioError, match="audio: key 'voice': must be 'captions' or false"):
         load_scenario(make_scenario(tmp_path, {"a": {"still": "a.png"}},
                                     audio={"voice": "vo.wav"}))
+
+
+# --- load errors name the key and the file (s18 item 5) ---
+
+def load_err(tmp_path, scenes=None, **extra):
+    path = make_scenario(tmp_path, scenes if scenes is not None else {"s": {"steps": [{"hold": 1}]}},
+                         **extra)
+    with pytest.raises(ScenarioError) as exc:
+        load_scenario(path)
+    return str(exc.value)
+
+
+def test_non_string_start_is_a_short_error(tmp_path):
+    msg = load_err(tmp_path, {"s": {"start": 5, "steps": [{"hold": 1}]}})
+    assert "scene 's': key 'start': must be a path or URL" in msg
+    assert "\n" not in msg
+
+
+def test_extra_locator_key_is_named(tmp_path):
+    msg = load_err(tmp_path, {"s": {"steps": [{"click": {"css": "a", "foo": 1}}]}})
+    assert "key 'click': unknown key 'foo'" in msg
+
+
+def test_all_unknown_keys_are_listed(tmp_path):
+    msg = load_err(tmp_path, bogus2=1, bogus1=2)
+    assert "unknown keys 'bogus1', 'bogus2'" in msg
+
+
+def test_missing_key_names_the_file(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("scenes:\n  s:\n    steps: [{hold: 1}]\n")
+    with pytest.raises(ScenarioError, match=r"t\.yaml.*missing key 'base_url'"):
+        load_scenario(path)
+
+
+# --- locator edge cases (s18 item 16) ---
+
+def test_nth_bool_rejected():
+    with pytest.raises(ValueError, match="nth"):
+        Locator.model_validate({"css": "a", "nth": True})
+
+
+@pytest.mark.parametrize("key", ["css", "text"])
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_empty_css_or_text_rejected(key, blank):
+    with pytest.raises(ValueError, match=f"{key}.*empty"):
+        Locator.model_validate({key: blank})
+
+
+@pytest.mark.parametrize("verb", ["fill", "select"])
+def test_null_value_rejected(tmp_path, verb):
+    msg = load_err(tmp_path, {"s": {"steps": [{verb: {"css": "input", "value": None}}]}})
+    assert f"key '{verb}'" in msg and "value" in msg and "null" in msg
+
+
+# --- duplicate YAML keys (s18 item 19) ---
+
+def test_duplicate_scene_name_is_an_error(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a:\n    steps: [{hold: 1}]\n"
+                    "  a:\n    steps: [{hold: 2}]\n")
+    with pytest.raises(ScenarioError, match=r"t\.yaml.*line 5.*duplicate key 'a'"):
+        load_scenario(path)
+
+
+def test_duplicate_key_in_base_file_is_an_error(tmp_path):
+    (tmp_path / "base.yaml").write_text("base_url: http://x\nbase_url: http://y\n")
+    path = tmp_path / "t.yaml"
+    path.write_text("extends: base.yaml\nscenes:\n  a:\n    steps: [{hold: 1}]\n")
+    with pytest.raises(ScenarioError, match=r"base\.yaml.*duplicate key 'base_url'"):
+        load_scenario(path)

@@ -55,7 +55,7 @@ Top-level keys:
 | `base_url` | yes | The app's URL, written here or in a base file. `start` and `go` paths are relative to it. |
 | `extends` | no | A path, or a list of paths, of base files merged under this scenario. See [Sharing settings](extends.md). |
 | `scenes` | yes | The scenes, in build order. |
-| `title` | no | A title for your own reference. annai does not currently use it anywhere. |
+| `title` | no | Written into the output mp4 as its title metadata. It is not drawn in the video. |
 | `viewport` | no | `WIDTHxHEIGHT` (lowercase `x`), default `1920x1080`. Both numbers must be even (H.264 needs it). It is the desktop browser size and, unless `output` says otherwise, the clip and video size. |
 | `intro`, `outro` | no | Title cards before and after the scenes. See [Cards and style](cards-and-style.md). |
 | `blur` | no | CSS selectors to blur, added to the base's. See [Blur and privacy](blur-and-privacy.md). |

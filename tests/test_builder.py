@@ -137,7 +137,7 @@ def fakes(monkeypatch):
         # a staged clip is canvas-sized; pass-through, the canvas is the recording
         return FakeClip(tl.end - tl.start, stage.geo.canvas if stage else tl.viewport)
 
-    def fake_write(clips, out, *, bitrate):
+    def fake_write(clips, out, *, bitrate, title=None):
         calls["write"].append((clips, out, bitrate))
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"mp4")
@@ -172,6 +172,25 @@ def test_build_ok_no_warning_default_crf(tmp_path, fakes):
         build(sc)
     assert fakes["write"][0][2] is None
     assert len(fakes["write"][0][0]) == 2
+
+
+def test_build_passes_title_to_the_mp4_only_when_set(tmp_path, fakes, monkeypatch):
+    seen = []
+
+    def fake_write(clips, out, *, bitrate, title=None):
+        seen.append(title)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+
+    monkeypatch.setattr(builder, "write_video", fake_write)
+    for title in ("Tour", None):
+        sub = tmp_path / str(title)
+        sub.mkdir()
+        sc = make(sub, **({"title": title} if title else {}))
+        record(sc, "a")
+        record(sc, "b")
+        build(sc)
+    assert seen == ["Tour", None]
 
 
 def test_build_writes_manifest_and_status_ok(tmp_path, fakes):

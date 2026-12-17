@@ -33,12 +33,10 @@ def base_locator(page: Page, loc: Locator) -> PwLocator:
 
 
 def resolve(page: Page, loc: Locator) -> PwLocator:
-    """A single-element Playwright locator. Plain indexes stay lazy (Playwright
-    auto-waits); percentages need a count, so wait for the first match first."""
+    """A single-element Playwright locator. An index needs a count to fail fast when it is
+    out of range, so wait for the first match, then index (``IndexError`` past the end)."""
     base = base_locator(page, loc)
     if loc.nth is None:
         return base.first
-    if isinstance(loc.nth, int):
-        return base.nth(loc.nth)
     base.first.wait_for(state="attached")
     return base.nth(nth_index(loc.nth, base.count()))

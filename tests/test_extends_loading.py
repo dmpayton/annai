@@ -2,6 +2,7 @@
 
 import os
 import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -31,7 +32,7 @@ def touch(root, *names):
 
 def test_base_supplies_site_keys(tmp_path):
     write(tmp_path, "base.yaml", {"base_url": "http://x", "auth": {"hook": "hook.py"},
-                                  "browser": {"executable": "chrome"}, "blur": [".k"],
+                                  "browser": {"executable": "./chrome"}, "blur": [".k"],
                                   "style": {"accent": "#111111"}})
     path = write(tmp_path, "t.yaml", {"extends": "base.yaml", "scenes": SCENES})
     sc = load_scenario(path)
@@ -45,7 +46,7 @@ def test_base_supplies_site_keys(tmp_path):
 
 def test_keys_may_live_in_the_scenario(tmp_path):
     path = write(tmp_path, "t.yaml", {"base_url": "http://x", "auth": {"hook": "hook.py"},
-                                      "browser": {"executable": "chrome"}, "scenes": SCENES})
+                                      "browser": {"executable": "./chrome"}, "scenes": SCENES})
     sc = load_scenario(path)
     assert sc.site.base_url == "http://x"
     assert sc.site.auth_hook == (tmp_path / "hook.py").resolve()
@@ -372,3 +373,26 @@ def test_value_errors_in_a_plain_scenario_keep_their_text(tmp_path):
                                       "scenes": SCENES})
     with pytest.raises(ScenarioError, match=r"^timing: key 'fade': "):
         load_scenario(path)
+
+
+def test_executable_bare_name_searches_path(tmp_path, monkeypatch):
+    import annai.models as models
+    monkeypatch.setattr(models.shutil, "which", lambda name: f"/opt/bin/{name}")
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
+                                      "browser": {"executable": "chromium"}})
+    assert load_scenario(path).site.browser_executable == Path("/opt/bin/chromium")
+
+
+def test_executable_bare_name_not_on_path_is_an_error(tmp_path, monkeypatch):
+    import annai.models as models
+    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
+                                      "browser": {"executable": "nochrome"}})
+    with pytest.raises(ScenarioError, match="'nochrome'.*PATH"):
+        load_scenario(path)
+
+
+def test_executable_with_separator_is_a_path(tmp_path):
+    path = write(tmp_path, "t.yaml", {"base_url": "http://x", "scenes": SCENES,
+                                      "browser": {"executable": "bin/chrome"}})
+    assert load_scenario(path).site.browser_executable == (tmp_path / "bin" / "chrome").resolve()

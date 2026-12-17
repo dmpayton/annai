@@ -88,7 +88,7 @@ These are not fingerprinted, so changing them leaves every scene as it was:
 - files loaded by an HTML still, an `html:` card or a card template (images,
   stylesheets);
 - modules your hooks import;
-- `title`, `browser.executable` and `ANNAI_CHROMIUM`, and the Chromium and
+- `title` (it only sets the mp4's title tag), `browser.executable` and `ANNAI_CHROMIUM`, and the Chromium and
   Playwright versions.
 
 ## Building with stale scenes

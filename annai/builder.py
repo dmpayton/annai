@@ -593,12 +593,13 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
                    if max_size else None)
         done, clips = clips, []  # write_video closes what it is given
         formats = list(video_look.output.formats)
+        titled = {"title": sc.title} if sc.title else {}  # the mp4's title metadata
         if formats == ["mp4"] and audio is None:
-            write_video(done, out, bitrate=bitrate)
+            write_video(done, out, bitrate=bitrate, **titled)
         else:
             gif_width, gif_fps = gif_size_for(video_look.output, geo.canvas[0])
             write_outputs(done, output_paths(sc, formats), bitrate=bitrate,
-                          gif_width=gif_width, gif_fps=gif_fps, audio=audio)
+                          gif_width=gif_width, gif_fps=gif_fps, audio=audio, **titled)
         write_manifest(sc, manifest, max_size=max_size, outputs=formats)
         for fmt, stale_out in output_paths(sc, ("webm", "gif")).items():
             if fmt not in formats:  # an earlier build's output that is no longer wanted
