@@ -117,3 +117,9 @@ is; a failed scene or build exits 1. See the [CLI reference](docs/reference/cli.
   still screen, and email scenes show no attachments or threads. See
   [Devices](docs/guides/devices.md).
 - 4k output is slow; `webm` and `gif` are transcoded from the mp4.
+
+## License
+
+MIT; see [LICENSE](LICENSE). This covers the code. Example media keep their own
+licences: the showcase voice is CC BY-NC-SA 4.0 and its music is CC0 (see
+[examples/demo/README.md](examples/demo/README.md)).
