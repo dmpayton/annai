@@ -1350,3 +1350,31 @@ def test_migration_failure_is_a_clear_error_and_loses_nothing(tmp_path, monkeypa
     assert (tmp_path / "clips" / "t" / "a.webm").exists() and (tmp_path / "out" / "t.json").exists()
     monkeypatch.undo()
     assert status(sc) == {"a": "ok", "b": "ok"}  # a later run resumes
+
+
+def test_status_on_a_fresh_project_creates_no_build_dir(tmp_path):
+    sc = build(tmp_path)
+    status(sc)
+    assert not (tmp_path / ".build").exists()
+
+
+def test_fresh_project_on_a_read_only_tree_does_not_fail(tmp_path, monkeypatch):
+    from pathlib import Path
+    sc = build(tmp_path)
+
+    def deny(self, *a, **kw):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(Path, "mkdir", deny)
+    assert status(sc) == {"a": "missing", "b": "missing"}
+
+
+def test_manifest_move_failure_names_the_manifest(tmp_path, monkeypatch):
+    import os
+    import pytest
+    from annai.cache import MigrationError
+    sc = build(tmp_path)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "t.json").write_text("{}")
+    monkeypatch.setattr(os, "rename", lambda s, d: (_ for _ in ()).throw(OSError(18, "nope")))
+    with pytest.raises(MigrationError, match=r"cannot move out/t\.json to \.build/t/manifest\.json: nope; move it by hand"):
+        status(sc)

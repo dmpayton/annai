@@ -86,7 +86,7 @@ class MigrationError(Exception):
 def _move(src: Path, dst: Path) -> bool:
     """Rename ``src`` to ``dst`` unless ``dst`` exists; True if it moved. A ``src`` that is
     gone was moved by another process already."""
-    if dst.exists():
+    if dst.exists() or not os.path.lexists(src):
         return False
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +116,8 @@ def migrate(sc: Scenario) -> None:
     when it moves something; raises ``MigrationError`` when a move fails."""
     legacy = _legacy_clip_dir(sc)
     moved = False
+    old_manifest = sc.root / "out" / f"{_stem(sc)}.json"
+    failing = (legacy, build_dir(sc))
     try:
         if legacy.is_dir():
             try:
@@ -134,12 +136,12 @@ def migrate(sc: Scenario) -> None:
                 _rmdir_if_empty(legacy.parent)
             _rmdir_if_empty(sc.root / "clips" / sc.name)
             _rmdir_if_empty(sc.root / "clips")
-        old_manifest = sc.root / "out" / f"{_stem(sc)}.json"
+        failing = (old_manifest, manifest_path(sc))
         moved_manifest = _move(old_manifest, manifest_path(sc))
     except OSError as exc:
         reason = exc.strerror or str(exc)
         raise MigrationError(
-            f"cannot move {_display(sc, _legacy_clip_dir(sc))} to {_display(sc, build_dir(sc))}: "
+            f"cannot move {_display(sc, failing[0])} to {_display(sc, failing[1])}: "
             f"{reason}; move it by hand") from exc
     if moved or moved_manifest:
         src = legacy if moved else old_manifest
