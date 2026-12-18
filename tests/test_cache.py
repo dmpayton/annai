@@ -6,11 +6,12 @@ from PIL import Image
 import json
 
 from annai.cache import (
-    output_path, manifest_path, output_paths, voice_dir,
+    output_path, manifest_path, output_paths, voice_dir, build_dir, migrate,
     COMPOSE_FORMAT, RECORD_FORMAT, clip_dir, clip_path, compose_fingerprint, fail_path,
     manifest_entry, manifest_path, read_manifest, read_sidecar, record_fingerprint, recorded, sidecar_path,
     status, timeline_path, write_manifest, write_sidecar,
 )
+from annai.languages import tag_slug
 from annai.models import load_scenario
 from annai.timeline import Timeline, save_timeline
 
@@ -45,11 +46,11 @@ def seed_timeline(sc, scene):
 
 def test_paths(tmp_path):
     sc = build(tmp_path)
-    assert clip_dir(sc) == tmp_path / "clips" / "t"
-    assert clip_path(sc, "a") == tmp_path / "clips" / "t" / "a.webm"
-    assert sidecar_path(sc, "a") == tmp_path / "clips" / "t" / "a.json"
-    assert fail_path(sc, "a") == tmp_path / "clips" / "t" / "a.fail.png"
-    assert timeline_path(sc, "a") == tmp_path / "clips" / "t" / "a.timeline.json"
+    assert clip_dir(sc) == tmp_path / ".build" / "t" / "clips"
+    assert clip_path(sc, "a") == tmp_path / ".build" / "t" / "clips" / "a.webm"
+    assert sidecar_path(sc, "a") == tmp_path / ".build" / "t" / "clips" / "a.json"
+    assert fail_path(sc, "a") == tmp_path / ".build" / "t" / "clips" / "a.fail.png"
+    assert timeline_path(sc, "a") == tmp_path / ".build" / "t" / "clips" / "a.timeline.json"
 
 
 SCENES = {
@@ -263,7 +264,7 @@ def test_read_sidecar_rejects_old_format(tmp_path):
 
 def test_manifest_roundtrip(tmp_path):
     sc = build(tmp_path)
-    assert manifest_path(sc) == tmp_path / "out" / "t.json"
+    assert manifest_path(sc) == tmp_path / ".build" / "t" / "manifest.json"
     assert read_manifest(sc) is None
     write_manifest(sc, {"a": {"record": "r", "compose": "c"}})
     data = read_manifest(sc)
@@ -823,19 +824,19 @@ def test_language_paths(tmp_path):
     from annai.render import render_dir
     es = load_scenario(two_lang(tmp_path), lang="es-US")
     root = tmp_path
-    assert clip_dir(es) == root / "clips" / "s" / "es-us"
-    assert voice_dir(es) == root / "clips" / "s" / "es-us" / "voice"
-    assert render_dir(es) == root / "clips" / "s" / "es-us" / "render"
+    assert clip_dir(es) == root / ".build" / "s" / "es-us" / "clips"
+    assert voice_dir(es) == root / ".build" / "s" / "es-us" / "voice"
+    assert render_dir(es) == root / ".build" / "s" / "es-us" / "clips" / "render"
     assert output_path(es) == root / "out" / "s.es-us.mp4"
     assert output_paths(es, ["mp4", "webm", "gif"]) == {
         f: root / "out" / f"s.es-us.{f}" for f in ("mp4", "webm", "gif")}
-    assert manifest_path(es) == root / "out" / "s.es-us.json"
+    assert manifest_path(es) == root / ".build" / "s" / "es-us" / "manifest.json"
 
 
 def test_dotted_scenario_name_keeps_its_dots(tmp_path):
     es = load_scenario(two_lang(tmp_path, name="tour.v2"), lang="es-us")
     assert output_path(es).name == "tour.v2.es-us.mp4"
-    assert manifest_path(es).name == "tour.v2.es-us.json"
+    assert manifest_path(es) == es.root / ".build" / "tour.v2" / "es-us" / "manifest.json"
 
 
 def test_language_enters_record_fingerprint(tmp_path):
@@ -1211,3 +1212,88 @@ def test_hook_captions_count_for_the_caption_layout(tmp_path, monkeypatch):
         assert _band_marker_matters(plain, name, monkeypatch)
     assert not scene_captioned(plain, "d", effective_settings(plain, "d"))  # unframed
     assert not _band_marker_matters(plain, "d", monkeypatch)
+
+
+# --- the .build/ layout and the one-time move from clips/ + out/<stem>.json ---
+
+def _legacy_layout(sc):
+    """Record and build ``sc`` (scenes a and b), as the new code writes it."""
+    take(sc, "a")
+    take(sc, "b")
+    built(sc)
+
+
+def _to_legacy(sc):
+    """Move what ``sc`` wrote under .build/ to the pre-.build paths."""
+    import shutil
+    legacy = sc.root / "clips" / sc.name
+    if sc.lang is not None:
+        legacy = legacy / tag_slug(sc.lang)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(clip_dir(sc)), str(legacy))
+    if voice_dir(sc).exists():
+        shutil.move(str(voice_dir(sc)), str(legacy / "voice"))
+    stem = sc.name if sc.lang is None else f"{sc.name}.{tag_slug(sc.lang)}"
+    (sc.root / "out").mkdir(exist_ok=True)
+    shutil.move(str(manifest_path(sc)), str(sc.root / "out" / f"{stem}.json"))
+
+
+def test_build_dir_paths(tmp_path):
+    sc = build(tmp_path)
+    assert build_dir(sc) == tmp_path / ".build" / "t"
+    assert voice_dir(sc) == tmp_path / ".build" / "t" / "voice"
+    assert manifest_path(sc) == tmp_path / ".build" / "t" / "manifest.json"
+    es = load_scenario(two_lang(tmp_path), lang="es-US")
+    assert build_dir(es) == tmp_path / ".build" / "s" / "es-us"
+
+
+def test_legacy_project_is_migrated_and_still_ok(tmp_path):
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    (voice_dir(sc)).mkdir(parents=True)
+    (voice_dir(sc) / "x.wav").write_bytes(b"w")
+    _to_legacy(sc)
+    assert not clip_dir(sc).exists() and (tmp_path / "out" / "t.json").exists()
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    assert clip_path(sc, "a").exists() and (voice_dir(sc) / "x.wav").read_bytes() == b"w"
+    assert manifest_path(sc).exists() and not (tmp_path / "out" / "t.json").exists()
+    assert not (tmp_path / "clips").exists()  # empty legacy dirs are removed
+    assert (tmp_path / "out" / "t.mp4").exists()
+
+
+def test_migration_keeps_nonempty_legacy_dirs(tmp_path):
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    _to_legacy(sc)
+    (tmp_path / "clips" / "other").mkdir()
+    (tmp_path / "clips" / "other" / "keep.txt").write_text("k")
+    status(sc)
+    assert (tmp_path / "clips" / "other" / "keep.txt").exists()
+
+
+def test_migration_leaves_other_languages_for_their_own_run(tmp_path):
+    plain = build(tmp_path)
+    _legacy_layout(plain)
+    _to_legacy(plain)
+    legacy = tmp_path / "clips" / "t"
+    (legacy / "es-us").mkdir()  # a language build's folder and manifest, in the old places
+    (legacy / "es-us" / "a.webm").write_bytes(b"es")
+    (tmp_path / "out" / "t.es-us.json").write_text("{}")
+    assert status(plain) == {"a": "ok", "b": "ok"}
+    assert clip_path(plain, "a").exists() and not (legacy / "a.webm").exists()
+    assert (legacy / "es-us" / "a.webm").read_bytes() == b"es"  # left for its own migration
+    assert (tmp_path / "out" / "t.es-us.json").exists()
+    assert not (tmp_path / ".build" / "t" / "clips" / "es-us").exists()
+
+
+def test_language_build_migrates_its_own_folder_and_manifest(tmp_path):
+    es = load_scenario(two_lang(tmp_path), lang="es-us")
+    take(es, "overview")
+    built(es)
+    _to_legacy(es)
+    assert (tmp_path / "clips" / "s" / "es-us" / "overview.webm").exists()
+    assert status(es) == {"overview": "ok"}
+    assert clip_path(es, "overview") == tmp_path / ".build" / "s" / "es-us" / "clips" / "overview.webm"
+    assert clip_path(es, "overview").exists() and manifest_path(es).exists()
+    assert not (tmp_path / "clips").exists() and not (tmp_path / "out" / "s.es-us.json").exists()

@@ -4,7 +4,7 @@ A recorded scene has two fingerprints. The *record* fingerprint covers what is f
 (steps without their captions, setup/run/auth hooks, base_url, viewport, blur); it is stored
 in the clip's sidecar, and a mismatch means re-record (``stale``). The *compose*
 fingerprint covers what the build draws on top (captions, style, cards, stills); the build
-stores it with the sidecar's record fingerprint in ``out/<name>.json``, and a mismatch
+stores it with the sidecar's record fingerprint in ``.build/<name>/manifest.json``, and a mismatch
 there means rebuild only (``rebuild``)."""
 
 import hashlib
@@ -55,14 +55,63 @@ def _stem(sc: Scenario) -> str:
     return sc.name if sc.lang is None else f"{sc.name}.{tag_slug(sc.lang)}"
 
 
-def clip_dir(sc: Scenario) -> Path:
-    base = sc.root / "clips" / sc.name
+BUILD_DIR = ".build"
+
+
+def build_dir(sc: Scenario) -> Path:
+    """``.build/<scenario>/[<language slug>/]``: everything a build keeps but ``out/``."""
+    base = sc.root / BUILD_DIR / sc.name
     return base if sc.lang is None else base / tag_slug(sc.lang)
+
+
+def clip_dir(sc: Scenario) -> Path:
+    return build_dir(sc) / "clips"
 
 
 def voice_dir(sc: Scenario) -> Path:
     """Where spoken captions are cached: ``<sha256(argv, text)>.wav`` (spec 9.2)."""
-    return clip_dir(sc) / "voice"
+    return build_dir(sc) / "voice"
+
+
+def _legacy_clip_dir(sc: Scenario) -> Path:
+    base = sc.root / "clips" / sc.name
+    return base if sc.lang is None else base / tag_slug(sc.lang)
+
+
+def _move(src: Path, dst: Path) -> None:
+    if src.exists() and not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, dst)
+
+
+def _rmdir_if_empty(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
+
+
+def migrate(sc: Scenario) -> None:
+    """Move a pre-``.build/`` project's artifacts for this scenario and language into place
+    (``clips/<name>/[<lang>/]`` and ``out/<stem>.json``), once: nothing is copied or
+    deleted, and a legacy folder is removed only when it ends up empty. A language-less
+    scenario leaves the language folders under ``clips/<name>/`` for their own builds."""
+    legacy = _legacy_clip_dir(sc)
+    if legacy.is_dir() and not clip_dir(sc).exists():
+        for child in sorted(legacy.iterdir()):
+            if child.name == "voice" and child.is_dir():
+                _move(child, voice_dir(sc))
+            elif child.is_dir() and not (sc.lang is not None or child.name == "render"):
+                continue  # another language's folder
+            else:
+                _move(child, clip_dir(sc) / child.name)
+        clip_dir(sc).mkdir(parents=True, exist_ok=True)
+        _rmdir_if_empty(legacy)
+        if sc.lang is not None:
+            _rmdir_if_empty(legacy.parent)
+        _rmdir_if_empty(sc.root / "clips" / sc.name)
+        _rmdir_if_empty(sc.root / "clips")
+    _move(sc.root / "out" / f"{_stem(sc)}.json", manifest_path(sc))
 
 
 def clip_path(sc: Scenario, scene: str) -> Path:
@@ -91,7 +140,7 @@ def output_paths(sc: Scenario, formats: Sequence[str]) -> dict[str, Path]:
 
 
 def manifest_path(sc: Scenario) -> Path:
-    return sc.root / "out" / f"{_stem(sc)}.json"
+    return build_dir(sc) / "manifest.json"
 
 
 def _json(value) -> bytes:
@@ -376,6 +425,7 @@ def write_manifest(sc: Scenario, entries: dict[str, dict[str, str | None]], *,
 
 
 def read_manifest(sc: Scenario) -> dict | None:
+    migrate(sc)
     data = _read_json(manifest_path(sc))
     return data if data is not None and isinstance(data.get("scenes"), dict) else None
 
@@ -385,6 +435,7 @@ def status(sc: Scenario) -> dict[str, Status]:
     (filmed inputs changed: re-record), ``rebuild`` (the mp4 is missing or was built from
     other clips, including an older take of the same inputs, or other compose inputs),
     else ``ok``. Cards and stills are never missing or stale."""
+    migrate(sc)
     names = sc.ordered_scene_names()
     formats = list(effective_settings(sc).output.formats)
     manifest = read_manifest(sc) if output_path(sc).exists() else None

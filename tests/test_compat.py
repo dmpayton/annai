@@ -169,12 +169,13 @@ def test_upgrade_status_ok(tmp_path):
         clip = sc.root / "clips" / "compat" / f"{scene}.webm"
         clip.write_bytes(b"x")
     (sc.root / "out" / "compat.mp4").write_bytes(b"x")
-    assert status(sc) == {n: "ok" for n in NAMES}
+    assert status(sc) == {n: "ok" for n in NAMES}  # the legacy layout is moved on first use
+    assert not (sc.root / "clips").exists() and not (sc.root / "out" / "compat.json").exists()
     for scene in ("inbox", "compose"):  # written before focus boxes: they load with none
-        tl = load_timeline(sc.root / "clips" / "compat" / f"{scene}.timeline.json")
+        tl = load_timeline(sc.root / ".build" / "compat" / "clips" / f"{scene}.timeline.json")
         assert tl is not None and tl.focus == []
     for n in NAMES:  # and the manifest on disk is exactly what a build would write today
-        assert json.loads((sc.root / "out" / "compat.json").read_text())["scenes"][n] == manifest_entry(sc, n)
+        assert json.loads((sc.root / ".build" / "compat" / "manifest.json").read_text())["scenes"][n] == manifest_entry(sc, n)
 
 
 def test_extra_asset_changes_nothing(monkeypatch, tmp_path):

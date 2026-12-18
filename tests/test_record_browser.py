@@ -548,7 +548,7 @@ def test_locale_reaches_the_page_and_the_server(tmp_path):
             assert len(fields) == 4, fields
             assert fields[1].startswith(tag), fields
             assert [fields[0], fields[2], fields[3]] == [tag] * 3
-            assert clip_path(sc, "a") == tmp_path / "clips" / "s" / slug / "a.webm"
+            assert clip_path(sc, "a") == tmp_path / ".build" / "s" / slug / "clips" / "a.webm"
             assert clip_path(sc, "a").is_file()
             seen.unlink()
     finally:

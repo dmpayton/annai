@@ -122,9 +122,9 @@ def test_scenario_languages_bad_list(tmp_path):
 def test_plain_scenario_unchanged(tmp_path):
     sc = load_scenario(project(tmp_path, PLAIN))
     assert sc.lang is None
-    assert clip_dir(sc) == sc.root / "clips" / sc.name
+    assert clip_dir(sc) == sc.root / ".build" / sc.name / "clips"
     assert output_path(sc) == sc.root / "out" / f"{sc.name}.mp4"
-    assert manifest_path(sc) == sc.root / "out" / f"{sc.name}.json"
+    assert manifest_path(sc) == sc.root / ".build" / sc.name / "manifest.json"
 
 
 @pytest.mark.parametrize("lang, msg", [

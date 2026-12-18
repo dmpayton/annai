@@ -24,7 +24,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from annai.blur import blur_script
 from annai.browser import executable
 from annai.cache import (
-    clip_dir, clip_path, fail_path, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
+    clip_dir, clip_path, fail_path, migrate, record_fingerprint, recorded, sidecar_path, timeline_path, write_sidecar,
 )
 from annai.compose import TICK
 from annai.devices import (
@@ -453,7 +453,7 @@ def _centre_of(box: tuple[float, float, float, float]) -> tuple[float, float]:
 
 
 def _screenshot_path(sc: Scenario, scene: str, name: Any) -> Path:
-    """``clips/<scenario>/<scene>-<name>.png``; a ``.png`` in ``name`` is not doubled."""
+    """``.build/<scenario>/clips/<scene>-<name>.png``; a ``.png`` in ``name`` is not doubled."""
     name = re.sub(r"[^\w.-]", "_", str(name))
     if name.lower().endswith(".png"):
         name = name[:-4]
@@ -613,6 +613,7 @@ def record_scene(sc: Scenario, scene: str) -> Path | None:
     if not recorded(sc, scene):
         return None
     snapshot = record_fingerprint(sc, scene)  # what we are about to film
+    migrate(sc)
     clip_dir(sc).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="annai-video-"))
 

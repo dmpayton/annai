@@ -478,7 +478,7 @@ def test_offline_route_serves_the_still_once():
 def test_render_dir(tmp_path):
     from annai.models import Scenario
     sc = Scenario.model_construct(root=tmp_path, name="demo")
-    assert render.render_dir(sc) == tmp_path / "clips" / "demo" / "render"
+    assert render.render_dir(sc) == tmp_path / ".build" / "demo" / "clips" / "render"
 
 
 # --- render_all cache -------------------------------------------------------------

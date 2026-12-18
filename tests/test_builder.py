@@ -217,7 +217,7 @@ def test_build_writes_manifest_and_status_ok(tmp_path, fakes):
     assert status(sc) == {"a": "rebuild", "b": "rebuild"}
     build(sc)
     manifest = read_manifest(sc)
-    assert manifest_path(sc) == tmp_path / "out" / "t.json"
+    assert manifest_path(sc) == tmp_path / ".build" / "t" / "manifest.json"
     assert "T" in manifest["built_at"]
     assert manifest["scenes"] == {
         n: {"record": record_fingerprint(sc, n), "take": read_sidecar(sc, n)["take"],
@@ -418,7 +418,7 @@ def test_build_end_to_end_without_browser(tmp_path, monkeypatch):
                           capture_output=True, text=True).stderr
     h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
     assert int(h) * 3600 + int(m) * 60 + float(sec) == pytest.approx(2.0, abs=0.1)
-    assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
+    assert sorted(p.name for p in out.parent.iterdir()) == ["t.mp4"]  # no temp files
     assert "Audio:" not in info  # no music: no audio stream, as before
 
 
@@ -476,7 +476,7 @@ def test_build_card_is_an_opaque_render_job(tmp_path, fakes, stills):
     assert job.html is not None and "Hello" in job.html and "Sub" in job.html
     assert not job.transparent and job.viewport == sc.viewport and job.blur == ()
     image, duration, captions, viewport = stills["image"][0]
-    assert image == tmp_path / "clips" / "t" / "render" / "x.png"
+    assert image == tmp_path / ".build" / "t" / "clips" / "render" / "x.png"
     assert duration == DEFAULT_SETTINGS.timing.card_hold and captions == [] and viewport == sc.viewport
     assert [c.duration for c in fakes["write"][0][0]] == [DEFAULT_SETTINGS.timing.card_hold, 2.0]
 
@@ -1151,7 +1151,7 @@ def test_build_with_music_writes_aac_48k(tmp_path, monkeypatch):
     sc, out = built_with_music(tmp_path, monkeypatch)
     info = probe(out)
     assert re.search(r"Audio: aac.*48000 Hz", info), info
-    assert sorted(p.name for p in out.parent.iterdir()) == ["t.json", "t.mp4"]  # no temp files
+    assert sorted(p.name for p in out.parent.iterdir()) == ["t.mp4"]  # no temp files
     assert not list(tmp_path.glob("*wvf_snd*")) and not list(sc.root.glob("**/*wvf_snd*"))
     assert status(sc) == {"a": "ok", "b": "ok"}
 
