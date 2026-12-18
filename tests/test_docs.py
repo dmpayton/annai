@@ -204,7 +204,7 @@ def test_shown_example_matches_repository(page, line, text):
 def test_docs_have_examples():
     assert len(BLOCKS) >= 10
     assert len(FRAGMENTS) >= 10
-    assert len(UNCHECKED_BLOCKS) <= 6  # only blocks that need a TTS engine
+    assert len(UNCHECKED_BLOCKS) <= 7  # only blocks that need a TTS engine
     assert {p.name for p, _, _ in SHOWN} >= {"task-board.md", "cards.md", "blur.md", "follow.md"}
 
 

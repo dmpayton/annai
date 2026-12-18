@@ -2396,7 +2396,7 @@ at import, so every English caption would fail. Lift the cap only after that is
 fixed upstream. The extra also pins spaCy's `en_core_web_sm` wheel (by sha256),
 which misaki would otherwise try to download at run time:
 
-<!-- fragment -->
+<!-- unchecked -->
 ```yaml
 audio:
   voice: captions
