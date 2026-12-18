@@ -65,6 +65,8 @@ annai status tour.yaml     # ok / rebuild / stale / missing per scene
 annai build tour.yaml      # out/tour.mp4
 ```
 
+Build artifacts live in `.build/`; add `.build/` and `out/` to your `.gitignore`. Projects from before `.build/` (with `clips/` and `out/<name>.json`) are moved over automatically the first time a command runs, with nothing to re-record.
+
 ## Commands
 
 ```

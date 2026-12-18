@@ -122,7 +122,7 @@ annai record tour.yaml
 
 Each scene with steps is filmed in a fresh browser. Cards and stills are not
 filmed; they are rendered by `build`, so `record` lists them and moves on. The
-clips go to `.build/tour/clips/`, next to the scenario. Relative paths in a scenario
+clips go to `.build/tour/clips/`, next to the scenario (add `.build/` and `out/` to your `.gitignore`; a project from before `.build/` is moved over automatically the first time a command runs). Relative paths in a scenario
 resolve against the scenario file's folder, so you can run annai from
 anywhere.
 

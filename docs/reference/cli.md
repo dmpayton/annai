@@ -63,7 +63,9 @@ board     missing  run annai record
 | `missing` | `run annai record` |
 
 See [Status and caching](../guides/status-and-caching.md) for what each state
-means. Exits 0, or 2 if the scenario or a base file is invalid.
+means. Exits 0, 2 if the scenario or a base file is invalid, or 1 if the one-time move of a pre-`.build/` project fails (`cannot move ...; move it by hand`).
+
+On a project laid out the old way (`clips/<scenario>/`, `out/<scenario>.json`), `status`, `record` and `build` first move those files into `.build/` once, and print one line on stderr when they do. `screenshot` PNGs move too, to `.build/<scenario>/[<lang>/]clips/`.
 
 If the scenario speaks its captions with a voice that is not installed yet,
 `status` prints `missing voice piper:NAME (downloads on build)` above the

@@ -129,7 +129,14 @@ out/
 `out/` holds only the final videos; every build artifact is under `.build/`.
 Projects from before `.build/` (with `clips/tour/` and `out/tour.json`) are
 moved over automatically the first time `status`, `record` or `build` runs on
-them, so nothing needs re-recording and nothing shows as stale.
+them, so nothing needs re-recording and nothing shows as stale. Each move prints
+one line on stderr (`annai: moved clips/tour -> .build/tour/ (new layout)`).
+`screenshot` step PNGs move with the clips, to `.build/tour/clips/`: update any
+script or `still:` path that points at the old `clips/tour/` location. If the
+move fails (a read-only tree, another filesystem), the command exits 1 with
+`cannot move ...; move it by hand`; fix that and run it again, and it resumes.
+If `out/tour.json` is left behind because `.build/tour/manifest.json` already
+exists, the notice says so; delete the old file yourself.
 
 Files you list in `base.yaml` and in `extends:` are read when the scenario
 loads, and fingerprints follow the merged result: editing a base file
@@ -146,7 +153,7 @@ language never touches another's.
   the scenario are not in it; the build reads them from the scenario.
 - **Sidecar** (`<scene>.json`): the record fingerprint and a take id; each
   recording gets a new take.
-- **Render cache** (`clips/render/`): captions, cards, stills, email and SMS screens
+- **Render cache** (`.build/<scenario>/clips/render/`): captions, cards, stills, email and SMS screens
   and frames rendered to PNG, named by a hash of their content. A build whose captions and cards
   have not changed does not start Chromium at all. A successful build deletes
   the PNGs it did not use.

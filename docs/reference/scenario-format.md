@@ -1288,7 +1288,7 @@ never a torn write.
 
 With `languages:` every path under `.build/<scenario>/` and `out/` gains the language: `.build/<scenario>/<lang>/…` and `out/<scenario>.<lang>.<ext>` (§17).
 
-Projects built before `.build/` existed keep their `clips/<scenario>/[<lang>/]` folders and `out/<scenario>[.<lang>].json`. The first command that reads or writes a scenario's files (`status`, `record`, `build`) moves them into the layout above, once. Nothing is copied or deleted, nothing becomes stale, and the old folders are removed when they end up empty.
+Projects built before `.build/` existed keep their `clips/<scenario>/[<lang>/]` folders and `out/<scenario>[.<lang>].json`. The first command that reads or writes a scenario's files (`status`, `record`, `build`) moves them into the layout above, once. Nothing is copied or deleted, nothing becomes stale, and the old folders are removed when they end up empty. The move prints one line on stderr; `screenshot` PNGs move too (to `.build/<scenario>/clips/`). A move that fails makes the command exit 1 with `cannot move <old> to <new>: <reason>; move it by hand`, and the next run resumes. Add `.build/` and `out/` to `.gitignore`.
 
 Cards, stills, email scenes and SMS scenes have no clip, timeline or sidecar. Clips left over from
 scenes that are now cards or stills, or from removed scenes, are ignored.
