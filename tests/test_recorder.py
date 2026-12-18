@@ -132,7 +132,7 @@ def test_record_scene_skips_cards_and_stills(tmp_path, monkeypatch):
     monkeypatch.setattr(recorder, "sync_playwright", no_browser)
     assert recorder.record_scene(sc, "_intro") is None
     assert recorder.record_scene(sc, "p") is None
-    assert not (tmp_path / "clips").exists()
+    assert not (tmp_path / ".build").exists()
 
 
 def _live(tmp_path, lang=None, device="desktop"):

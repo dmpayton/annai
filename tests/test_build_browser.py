@@ -103,7 +103,7 @@ def test_cards_and_html_stills_render_at_build(tmp_path, base_url):
         "scenes": {"page": {"still": "still.html", "hold": "1s"}}}))
     sc = load_scenario(path)
     out = build(sc)  # nothing recorded: no clips needed
-    assert not (tmp_path / "clips" / "s" / "_intro.webm").exists()
+    assert not (tmp_path / ".build" / "s" / "clips" / "_intro.webm").exists()
 
     def close(a, b, tol=40):
         return all(abs(int(x) - y) <= tol for x, y in zip(a, b))
@@ -251,7 +251,7 @@ def test_framed_scene_puts_the_page_in_a_window(tmp_path, base_url, monkeypatch)
     assert abs(frame[wy + wh // 2, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12
     assert frame[wy + 3:wy + geo.bar - 3, wx + ww - 12].mean() < 70  # the dark title bar
     # one frame PNG per URL text: the page's URL and the still's file name
-    assert len(list((tmp_path / "clips" / "f" / "render").glob("*.png"))) == 2
+    assert len(list((tmp_path / ".build" / "f" / "clips" / "render").glob("*.png"))) == 2
     still = decode_frame(out, (tl.end - tl.start) + 0.5)  # the still, mid-hold
     assert abs(still[y + h // 2, x + w // 2].astype(int) - (0, 200, 0)).max() <= 12
     assert abs(still[4, 4].astype(int) - (0x64, 0x74, 0x8B)).max() <= 12
@@ -567,7 +567,7 @@ def test_two_languages_record_and_build_separately(tmp_path, base_url, monkeypat
     assert not any(v == "en" and t == "Escribe el nombre" for t, v in spoken)
     assert not any(v == "es" and t == "Type the name" for t, v in spoken)
     for lang in ("en-us", "es-us"):
-        assert len(list((tmp_path / "clips" / "s" / lang / "voice").glob("*.wav"))) == 1
+        assert len(list((tmp_path / ".build" / "s" / lang / "voice").glob("*.wav"))) == 1
 
     # Editing only the Spanish caption makes only Spanish rebuild.
     before = len(_calls(log))
@@ -594,7 +594,7 @@ def test_first_language_failing_stops_the_rest(tmp_path, base_url, monkeypatch):
     path = _lang_scenario(tmp_path, base_url, en_click="#nope")
     result = CliRunner().invoke(cli.app, ["record", str(path)])
     assert result.exit_code == 1
-    assert not (tmp_path / "clips" / "s" / "es-us").exists()
+    assert not (tmp_path / ".build" / "s" / "es-us").exists()
 
     # Build: only es-us is recorded, so en-us (first) fails and es-us is never built.
     path = _lang_scenario(tmp_path, base_url)
