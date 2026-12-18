@@ -112,25 +112,31 @@ Everything lives next to the scenario file:
 ```
 tour.yaml
 base.yaml
-clips/tour/
-  overview.webm             the clean recording (no overlay)
-  overview.timeline.json    what the overlay draws, and when
-  overview.json             sidecar: record fingerprint and take id
-  overview-list.png         from a `screenshot: list` step
-  add_task.fail.png         page at the moment a scene failed
-  render/<hash>.png         cached captions, cards, stills, email and SMS screens, frames
+.build/tour/
+  clips/
+    overview.webm           the clean recording (no overlay)
+    overview.timeline.json  what the overlay draws, and when
+    overview.json           sidecar: record fingerprint and take id
+    overview-list.png       from a `screenshot: list` step
+    add_task.fail.png       page at the moment a scene failed
+    render/<hash>.png       cached captions, cards, stills, email and SMS screens, frames
   voice/<hash>.wav          cached spoken captions (text to speech)
+  manifest.json             manifest: what the video was built from
 out/
   tour.mp4                  the video (and tour.webm, tour.gif if output.formats asks)
-  tour.json                 manifest: what the video was built from
 ```
+
+`out/` holds only the final videos; every build artifact is under `.build/`.
+Projects from before `.build/` (with `clips/tour/` and `out/tour.json`) are
+moved over automatically the first time `status`, `record` or `build` runs on
+them, so nothing needs re-recording and nothing shows as stale.
 
 Files you list in `base.yaml` and in `extends:` are read when the scenario
 loads, and fingerprints follow the merged result: editing a base file
 re-records or rebuilds exactly what the same edit in the scenario would.
 
 With `languages:` everything above lives per language, under
-`clips/tour/<lang>/`, and the outputs are `out/tour.<lang>.mp4`; editing one
+`.build/tour/<lang>/`, and the outputs are `out/tour.<lang>.mp4`; editing one
 language never touches another's.
 
 - **Clip** (`<scene>.webm`): the whole recording of the page, including the
@@ -140,11 +146,11 @@ language never touches another's.
   the scenario are not in it; the build reads them from the scenario.
 - **Sidecar** (`<scene>.json`): the record fingerprint and a take id; each
   recording gets a new take.
-- **Render cache** (`render/`): captions, cards, stills, email and SMS screens
+- **Render cache** (`clips/render/`): captions, cards, stills, email and SMS screens
   and frames rendered to PNG, named by a hash of their content. A build whose captions and cards
   have not changed does not start Chromium at all. A successful build deletes
   the PNGs it did not use.
-- **Manifest** (`out/<scenario>.json`): for each scene, the record fingerprint
+- **Manifest** (`.build/<scenario>/manifest.json`): for each scene, the record fingerprint
   and take of the clip it used and the compose fingerprint. `status` compares
   against it.
 - **Failure screenshot** (`<scene>.fail.png`): written when a scene fails;
@@ -157,7 +163,7 @@ temporary `.part` file and moved into place, so an interrupted record or
 build never leaves one half-written, and a failed build leaves the previous
 mp4 untouched. (`screenshot` and `.fail.png` images are written directly.)
 
-Add `clips/` and `out/` to your `.gitignore`.
+Add `.build/` and `out/` to your `.gitignore`.
 
 ## File size: `--max-size`
 

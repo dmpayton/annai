@@ -122,12 +122,12 @@ annai record tour.yaml
 
 Each scene with steps is filmed in a fresh browser. Cards and stills are not
 filmed; they are rendered by `build`, so `record` lists them and moves on. The
-clips go to `clips/tour/`, next to the scenario. Relative paths in a scenario
+clips go to `.build/tour/clips/`, next to the scenario. Relative paths in a scenario
 resolve against the scenario file's folder, so you can run annai from
 anywhere.
 
 If a scene fails, annai prints `✗ home step 2: <reason>` to stderr, saves a
-screenshot of the page to `clips/tour/home.fail.png`, keeps the previous good
+screenshot of the page to `.build/tour/clips/home.fail.png`, keeps the previous good
 clip, carries on with the other scenes and exits 1.
 
 To re-record only some scenes, name them:

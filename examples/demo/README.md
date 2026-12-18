@@ -51,7 +51,7 @@ Then, from the repository root:
 
 ```sh
 python -m http.server 8765 -d examples/demo/site &   # serve the app
-annai record examples/demo/demo.yaml                 # all scenes -> examples/demo/clips/demo/
+annai record examples/demo/demo.yaml                 # all scenes -> examples/demo/.build/demo/clips/
 annai status examples/demo/demo.yaml                 # ok / rebuild / stale / missing per scene
 annai build  examples/demo/demo.yaml --max-size 10M  # composites the overlay -> examples/demo/out/demo.mp4
 kill %1                                              # stop the server

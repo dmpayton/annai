@@ -42,9 +42,9 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
 - The browser is started with that language as its locale, so a site that
   honours `Accept-Language` or `navigator.language` is filmed translated. A site
   that ignores them is filmed as it is.
-- Outputs are `out/<name>.<lang>.<ext>` and `out/<name>.<lang>.json` (for
+- Outputs are `out/<name>.<lang>.<ext>` (for
   example `out/tour.es-us.mp4`), with the tag in lower case. Clips live under
-  `clips/<name>/<lang>/`.
+  `.build/<name>/<lang>/`.
 - `record`, `build` and `status` run every language; `record` and `status` print
   one block per language. `--lang es-us` (repeatable) runs only the ones you name; a tag the
   scenario does not list is a usage error. A failure in one language stops the

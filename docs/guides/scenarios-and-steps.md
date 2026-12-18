@@ -162,7 +162,7 @@ A step can have only one verb. Every element wait (a click on something not
 there yet, a `wait_for`) gives up after 10 seconds and fails the scene;
 navigation gives up after 30 seconds.
 
-A `screenshot` is written to `clips/<scenario>/<scene>-<name>.png`. It shows
+A `screenshot` is written to `.build/<scenario>/clips/<scene>-<name>.png`. It shows
 the page as filmed: blurred elements are blurred, and there is no cursor,
 caption or ring.
 

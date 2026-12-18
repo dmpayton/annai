@@ -100,9 +100,9 @@ an image still is shown as is.
 - **Shadow DOM.** The style lives in the document, so like any stylesheet it
   does not reach inside a web component's shadow root. Blur the component's
   host element instead.
-- **Clips are clean recordings.** The `.webm` files in `clips/` are already
+- **Clips are clean recordings.** The `.webm` files in `.build/` are already
   blurred, but they hold everything else the browser showed, including the
-  setup and page load the build cuts. Treat `clips/` as private, and keep it
+  setup and page load the build cuts. Treat `.build/` as private, and keep it
   out of version control.
 - **Changing `blur` makes scenes stale.** The selector lists are part of the
   record fingerprint, so `annai status` asks you to re-record.

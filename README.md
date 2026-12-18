@@ -60,7 +60,7 @@ scenes:
 ```
 
 ```sh
-annai record tour.yaml     # clips/tour/home.webm
+annai record tour.yaml     # .build/tour/clips/home.webm
 annai status tour.yaml     # ok / rebuild / stale / missing per scene
 annai build tour.yaml      # out/tour.mp4
 ```

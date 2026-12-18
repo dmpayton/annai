@@ -183,7 +183,7 @@ same project builds the same on another machine. Naming another voice, editing
 its `.onnx.json`, or replacing its `.onnx` with one of a different size means
 `rebuild`, and the spoken captions are made again. A replacement `.onnx` of
 exactly the same size, with the same `.onnx.json`, is not noticed: delete
-`clips/<name>/voice/` after such a swap.
+`.build/<name>/voice/` after such a swap.
 
 **Kokoro voices: `kokoro:<voice>` and `kokoro-torch:<voice>`.** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
 is a small open (Apache-2.0) model that sounds more natural than piper. Two
@@ -302,10 +302,10 @@ spaces, and that is what is spoken. A relative first element such as
 `./voices/say.sh` resolves against the directory you run annai from, not the
 scenario's. A caption that is only whitespace is not spoken. Each call has 120 s;
 a non-zero exit or an empty file fails the build with the last lines of the
-command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv (or
+command's stderr. Results are cached in `.build/<scenario>/voice/` by the argv (or
 the preset) and the text, and pruned after a successful build, so a rebuild with
 unchanged captions runs no TTS. For an argv list only the argv is hashed, not
 the engine or its model: after upgrading the engine or changing the voice model,
-delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
+delete `.build/<name>/voice/` (`.build/<name>/<lang>/voice/` with languages) to re-speak everything.
 
 See it and hear it in the [Music and voice example](../examples/showcase.md): a music bed ducked under a spoken voice, with the scenario and the voice credit.

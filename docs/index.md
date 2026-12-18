@@ -57,7 +57,7 @@ scenes:
 ```
 
 ```sh
-annai record tour.yaml     # films the scenes -> clips/tour/
+annai record tour.yaml     # films the scenes -> .build/tour/clips/
 annai build tour.yaml      # composites and encodes -> out/tour.mp4
 ```
 

@@ -10,7 +10,7 @@ annai --help
 ```
 
 `SCENARIO` is the path to a scenario YAML file. Relative paths inside it, and
-the `clips/` and `out/` folders, are relative to the scenario file's folder,
+the `.build/` and `out/` folders, are relative to the scenario file's folder,
 not the working directory. Every command loads and checks the whole scenario
 and its base files first; see [Load errors](#load-errors).
 

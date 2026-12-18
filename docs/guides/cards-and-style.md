@@ -118,7 +118,7 @@ An `html:` card is rendered as is. It cannot be combined with `card`,
     annai notices when the HTML file itself changes, but not the images or
     stylesheets it loads. After changing one of those, also edit the HTML
     file (the render cache keys on its bytes, so any change will do, such as
-    a comment), or delete `clips/<scenario>/render/`, so the build re-renders
+    a comment), or delete `.build/<scenario>/clips/render/`, so the build re-renders
     it. Touching the file is not enough. The same goes for HTML stills and
     card templates.
 

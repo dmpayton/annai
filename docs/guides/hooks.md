@@ -181,7 +181,7 @@ show slightly before the click lands.
 - If the file is missing, fails to import, or lacks the function, the scene
   fails with a message naming the file. Any exception in a hook fails the
   scene in that phase (`setup: ...`, `auth: ...`, `step 3: ...`), and annai
-  saves `clips/<scenario>/<scene>.fail.png`.
+  saves `.build/<scenario>/clips/<scene>.fail.png`.
 
 ## Hooks and status
 

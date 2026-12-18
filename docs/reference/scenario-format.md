@@ -50,11 +50,11 @@ This document covers:
 | modifier | `caption:` or `hold:` added to a step that has a verb. |
 | locator | A description of which element on the page to act on (§5). |
 | recorded scene | A scene with steps. Only these are filmed. |
-| clip | The recorded video of one steps scene: `clips/<scenario>/<scene>.webm`. It holds the clean page only, no overlay. |
+| clip | The recorded video of one steps scene: `.build/<scenario>/clips/<scene>.webm`. It holds the clean page only, no overlay. |
 | timeline | The JSON log written with a clip: step start times, pointer samples, clicks, highlight boxes, hook captions, and the scene's `start` and `end` (§11.2). |
 | sidecar | The JSON file next to a clip that records its fingerprint and take (§11.3). |
 | take | One recording of a scene. Each take gets a fresh id in its sidecar, so a re-record with unchanged inputs is still a different take. |
-| manifest | `out/<scenario>.json`, written by a successful build: what the mp4 was made of (§11.4). |
+| manifest | `.build/<scenario>/manifest.json`, written by a successful build: what the mp4 was made of (§11.4). |
 | card | A full-screen title page, the reserved scene `_intro` or `_outro`, rendered at build (§9). |
 | still | A scene that shows one image or local HTML or `.eml` file instead of running steps, rendered at build. |
 | SMS scene | A scene with an `sms:` key: a text-message screen drawn from the YAML, rendered at build (§14.5). |
@@ -70,11 +70,12 @@ This document covers:
 - Base files are the paths in the scenario's `extends:` (one path or a list),
   each relative to the file that names it. A base MUST stay inside the scenario
   dir (§7.6). A scenario without `extends:` has no base file.
-- Clips, timelines, sidecars and the render cache go in
-  `<scenario dir>/clips/<scenario name>/`. The video goes to
-  `<scenario dir>/out/<scenario name>.mp4`, with its manifest
-  `out/<scenario name>.json`. Both directories are created when needed
-  (§11.1).
+- Everything a build keeps (clips, timelines, sidecars, the render cache, the
+  voice cache and the manifest) goes in
+  `<scenario dir>/.build/<scenario name>/`. The video goes to
+  `<scenario dir>/out/<scenario name>.mp4`; `out/` holds only the final
+  videos. Both directories are created when needed (§11.1). The name `.build`
+  is fixed.
 - The working directory does not matter. No path depends on it.
 
 ### 1.4 Path resolution
@@ -652,7 +653,7 @@ open highlight after each tick. A value of 0 does nothing.
   2. every character outside `[A-Za-z0-9_.-]` (Unicode word characters are
      also kept) is replaced with `_`;
   3. one trailing `.png` (case-insensitive) is removed.
-- The file is written to `clips/<scenario>/<scene>-<name>.png`.
+- The file is written to `.build/<scenario>/clips/<scene>-<name>.png`.
 - It captures the viewport, not the full page. It is taken at that moment
   and shows the clean page: blurred elements are blurred, and there is no
   cursor, caption or ring (they are drawn only by the build).
@@ -1187,7 +1188,7 @@ come at load or at build.
 **When a scene fails** in any phase except `save` or a `browser` failure
 before the page exists:
 
-- the page is saved as a screenshot to `clips/<scenario>/<scene>.fail.png`
+- the page is saved as a screenshot to `.build/<scenario>/clips/<scene>.fail.png`
   (the clean page, as with `screenshot`);
 - the previous clip, timeline and sidecar are left untouched.
 
@@ -1267,25 +1268,27 @@ All files are under `<scenario dir>`:
 
 | Path | Written by | Meaning |
 | --- | --- | --- |
-| `clips/<scenario>/<scene>.webm` | record | The clip: Playwright's video of the clean page at the viewport size, including the lead-in before the scene start and the time after the scene end. Steps scenes only. |
-| `clips/<scenario>/<scene>.timeline.json` | record | The timeline (§11.2). |
-| `clips/<scenario>/<scene>.json` | record | Sidecar (§11.3). |
-| `clips/<scenario>/<scene>.fail.png` | record (on failure) | Failure screenshot. Removed after the next successful record of that scene. |
-| `clips/<scenario>/<scene>-<name>.png` | `screenshot` step | Never removed by annai. |
-| `clips/<scenario>/render/<key>.png` | build | Render cache: captions, cards, stills, email and SMS screens, frames (§11.6). |
-| `clips/<scenario>/voice/<key>.wav` | build | Spoken captions made by `audio.tts`, keyed by the engine setting and the text (§16.2). |
+| `.build/<scenario>/clips/<scene>.webm` | record | The clip: Playwright's video of the clean page at the viewport size, including the lead-in before the scene start and the time after the scene end. Steps scenes only. |
+| `.build/<scenario>/clips/<scene>.timeline.json` | record | The timeline (§11.2). |
+| `.build/<scenario>/clips/<scene>.json` | record | Sidecar (§11.3). |
+| `.build/<scenario>/clips/<scene>.fail.png` | record (on failure) | Failure screenshot. Removed after the next successful record of that scene. |
+| `.build/<scenario>/clips/<scene>-<name>.png` | `screenshot` step | Never removed by annai. |
+| `.build/<scenario>/clips/render/<key>.png` | build | Render cache: captions, cards, stills, email and SMS screens, frames (§11.6). |
+| `.build/<scenario>/voice/<key>.wav` | build | Spoken captions made by `audio.tts`, keyed by the engine setting and the text (§16.2). |
 | `out/<scenario>.mp4` | build | Output video. Replaced by each successful build. |
 | `out/<scenario>.webm`, `out/<scenario>.gif` | build | The other `output.formats`, transcoded from the mp4 (§15.5). |
-| `out/<scenario>.json` | build | Build manifest (§11.4). |
+| `.build/<scenario>/manifest.json` | build | Build manifest (§11.4). |
 
 Temporary files, removed on success and on failure:
-`clips/<scenario>/.<scene>.webm.part`, `.<scene>.timeline.json.part`,
+`.build/<scenario>/clips/.<scene>.webm.part`, `.<scene>.timeline.json.part`,
 `.<scene>.json.part`, `render/<key>.png.part`, `out/.<scenario>.part.mp4`
-and `out/.<scenario>.json.part`. Every JSON file is written to its `.part`
+and `.build/<scenario>/.manifest.json.part`. Every JSON file is written to its `.part`
 file and moved into place, so a reader sees the old file or the new one,
 never a torn write.
 
-With `languages:` every path under `clips/<scenario>/` and `out/` gains the language: `clips/<scenario>/<lang>/…` and `out/<scenario>.<lang>.<ext>` (§17).
+With `languages:` every path under `.build/<scenario>/` and `out/` gains the language: `.build/<scenario>/<lang>/…` and `out/<scenario>.<lang>.<ext>` (§17).
+
+Projects built before `.build/` existed keep their `clips/<scenario>/[<lang>/]` folders and `out/<scenario>[.<lang>].json`. The first command that reads or writes a scenario's files (`status`, `record`, `build`) moves them into the layout above, once. Nothing is copied or deleted, nothing becomes stale, and the old folders are removed when they end up empty.
 
 Cards, stills, email scenes and SMS scenes have no clip, timeline or sidecar. Clips left over from
 scenes that are now cards or stills, or from removed scenes, are ignored.
@@ -1458,7 +1461,7 @@ scene `rebuild` (§11.5).
 
 ### 11.4 Build manifest
 
-`out/<scenario>.json`, written by a successful build right after the mp4:
+`.build/<scenario>/manifest.json` (`.build/<scenario>/<lang>/manifest.json` for a language), written by a successful build right after the mp4:
 
 ```json
 {
@@ -1521,7 +1524,7 @@ scene `stale`.
      tablet) also get a frame render, and the frame and caption are laid out
      together, §14.6.
    Each distinct caption text is one render job.
-3. **Render.** Each job is rendered to `clips/<scenario>/render/<key>.png`
+3. **Render.** Each job is rendered to `.build/<scenario>/clips/render/<key>.png`
    unless that file exists. `<key>` is a SHA-256 over the job's HTML (or the
    HTML file's resolved path and bytes), viewport, target element,
    transparency, blur radius and selectors, and the built-in templates.
@@ -2379,7 +2382,7 @@ same project builds the same on another machine. Naming another voice, editing
 its `.onnx.json`, or replacing its `.onnx` with one of a different size means
 `rebuild`, and the spoken captions are made again. A replacement `.onnx` of
 exactly the same size, with the same `.onnx.json`, is not noticed: delete
-`clips/<name>/voice/` after such a swap.
+`.build/<name>/voice/` after such a swap.
 
 **Kokoro voices: `kokoro:<voice>` and `kokoro-torch:<voice>`.** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
 is a small open (Apache-2.0) model that sounds more natural than piper. Two
@@ -2498,11 +2501,11 @@ spaces, and that is what is spoken. A relative first element such as
 `./voices/say.sh` resolves against the directory you run annai from, not the
 scenario's. A caption that is only whitespace is not spoken. Each call has 120 s;
 a non-zero exit or an empty file fails the build with the last lines of the
-command's stderr. Results are cached in `clips/<scenario>/voice/` by the argv (or
+command's stderr. Results are cached in `.build/<scenario>/voice/` by the argv (or
 the preset) and the text, and pruned after a successful build, so a rebuild with
 unchanged captions runs no TTS. For an argv list only the argv is hashed, not
 the engine or its model: after upgrading the engine or changing the voice model,
-delete `clips/<name>/voice/` (`clips/<name>/<lang>/voice/` with languages) to re-speak everything.
+delete `.build/<name>/voice/` (`.build/<name>/<lang>/voice/` with languages) to re-speak everything.
 
 
 ---
@@ -2552,9 +2555,9 @@ A complete two-language scenario is in `examples/demo/languages.yaml`.
 - The browser is started with that language as its locale, so a site that
   honours `Accept-Language` or `navigator.language` is filmed translated. A site
   that ignores them is filmed as it is.
-- Outputs are `out/<name>.<lang>.<ext>` and `out/<name>.<lang>.json` (for
+- Outputs are `out/<name>.<lang>.<ext>` (for
   example `out/tour.es-us.mp4`), with the tag in lower case. Clips live under
-  `clips/<name>/<lang>/`.
+  `.build/<name>/<lang>/`.
 - `record`, `build` and `status` run every language; `record` and `status` print
   one block per language. `--lang es-us` (repeatable) runs only the ones you name; a tag the
   scenario does not list is a usage error. A failure in one language stops the
