@@ -1297,3 +1297,56 @@ def test_language_build_migrates_its_own_folder_and_manifest(tmp_path):
     assert clip_path(es, "overview") == tmp_path / ".build" / "s" / "es-us" / "clips" / "overview.webm"
     assert clip_path(es, "overview").exists() and manifest_path(es).exists()
     assert not (tmp_path / "clips").exists() and not (tmp_path / "out" / "s.es-us.json").exists()
+
+
+def test_migration_resumes_from_a_partial_state(tmp_path):
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    _to_legacy(sc)
+    legacy = tmp_path / "clips" / "t"
+    (tmp_path / ".build" / "t" / "clips").mkdir(parents=True)
+    shutil.move(str(legacy / "a.webm"), str(tmp_path / ".build" / "t" / "clips" / "a.webm"))
+    (legacy / "voice").mkdir()
+    (legacy / "voice" / "x.wav").write_bytes(b"w")
+    assert status(sc) == {"a": "ok", "b": "ok"}
+    assert clip_path(sc, "b").exists() and (voice_dir(sc) / "x.wav").exists()
+    assert not (tmp_path / "clips").exists()
+
+
+def test_migration_says_what_it_moved(tmp_path, capsys):
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    _to_legacy(sc)
+    status(sc)
+    assert "annai: moved clips/t -> .build/t/ (new layout)" in capsys.readouterr().err
+    status(sc)
+    assert capsys.readouterr().err == ""
+
+
+def test_migration_reports_a_manifest_left_behind(tmp_path, capsys):
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    _to_legacy(sc)
+    manifest_path(sc).parent.mkdir(parents=True, exist_ok=True)
+    manifest_path(sc).write_text("{}")
+    status(sc)
+    err = capsys.readouterr().err
+    assert "out/t.json left in place" in err and (tmp_path / "out" / "t.json").exists()
+
+
+def test_migration_failure_is_a_clear_error_and_loses_nothing(tmp_path, monkeypatch):
+    import os
+    import pytest
+    from annai.cache import MigrationError
+    sc = build(tmp_path)
+    _legacy_layout(sc)
+    _to_legacy(sc)
+
+    def boom(src, dst):
+        raise OSError(18, "Invalid cross-device link")
+    monkeypatch.setattr(os, "rename", boom)
+    with pytest.raises(MigrationError, match=r"cannot move clips/t to \.build/t: Invalid cross-device link; move it by hand"):
+        status(sc)
+    assert (tmp_path / "clips" / "t" / "a.webm").exists() and (tmp_path / "out" / "t.json").exists()
+    monkeypatch.undo()
+    assert status(sc) == {"a": "ok", "b": "ok"}  # a later run resumes

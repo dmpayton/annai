@@ -490,3 +490,17 @@ def test_with_bases_value_error_names_its_language_once(tmp_path):
     assert result.exit_code == 2
     assert result.output.count("scenario") == 1 and result.output.count("es-us") == 1
     assert f"{path.name} (with bases) (es-us): timing: key 'fade': " in result.output
+
+
+def test_status_reports_a_failed_migration_cleanly(tmp_path, monkeypatch):
+    from annai import cli
+    from annai.cache import MigrationError
+
+    def boom(sc):
+        raise MigrationError("cannot move clips/t to .build/t: nope; move it by hand")
+    monkeypatch.setattr(cli, "status", boom)
+    path = tmp_path / "t.yaml"
+    path.write_text("base_url: http://x\nscenes:\n  a:\n    steps: [{go: /a}]\n")
+    result = CliRunner().invoke(cli.app, ["status", str(path)])
+    assert result.exit_code == 1 and "cannot move clips/t" in result.output
+    assert "Traceback" not in result.output

@@ -2138,3 +2138,11 @@ def test_scene_geometry_counts_hook_captions(tmp_path):
     assert after["p"].window == before["p"].window and after["p"].caption_side > 0
     assert after["t"].window[3] < before["t"].window[3]  # clear of the band
     assert after["d"] == layout(effective_settings(sc, "d"), sc.viewport, 1, captioned=True)
+
+
+def test_build_turns_a_failed_migration_into_a_build_error(tmp_path, monkeypatch):
+    from annai.cache import MigrationError
+    sc = make(tmp_path)
+    monkeypatch.setattr(builder, "migrate", lambda sc: (_ for _ in ()).throw(MigrationError("cannot move x")))
+    with pytest.raises(BuildError, match="cannot move x"):
+        build(sc)

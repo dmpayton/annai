@@ -17,7 +17,7 @@ from annai.audio import (
 )
 from annai.browser import executable
 from annai.cache import (
-    clip_path, manifest_entry, migrate, output_path, output_paths, recorded, scene_captioned, status,
+    clip_path, manifest_entry, MigrationError, migrate, output_path, output_paths, recorded, scene_captioned, status,
     timeline_path, voice_dir, write_manifest,
 )
 from annai.compose import (
@@ -202,7 +202,10 @@ def build(sc: Scenario, *, strict: bool = False, max_size: int | None = None) ->
     if isinstance(tts, TtsPreset) and tts.missing:  # loaded without fetch_voices
         raise BuildError(f"voice {tts.spec} is not installed "
                          f"(run: annai voices --get {tts.get_name})")
-    migrate(sc)
+    try:
+        migrate(sc)
+    except MigrationError as exc:
+        raise BuildError(str(exc)) from exc
     states = status(sc)
     missing = [n for n, s in states.items() if s == "missing"]
     if missing:

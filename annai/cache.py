@@ -10,6 +10,7 @@ there means rebuild only (``rebuild``)."""
 import hashlib
 import json
 import os
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,10 +79,21 @@ def _legacy_clip_dir(sc: Scenario) -> Path:
     return base if sc.lang is None else base / tag_slug(sc.lang)
 
 
-def _move(src: Path, dst: Path) -> None:
-    if src.exists() and not dst.exists():
+class MigrationError(Exception):
+    """The one-time move into ``.build/`` failed (a read-only tree, another filesystem)."""
+
+
+def _move(src: Path, dst: Path) -> bool:
+    """Rename ``src`` to ``dst`` unless ``dst`` exists; True if it moved. A ``src`` that is
+    gone was moved by another process already."""
+    if dst.exists():
+        return False
+    try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         os.rename(src, dst)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _rmdir_if_empty(path: Path) -> None:
@@ -91,27 +103,51 @@ def _rmdir_if_empty(path: Path) -> None:
         pass
 
 
+def _display(sc: Scenario, path: Path) -> str:
+    return path.relative_to(sc.root).as_posix()
+
+
 def migrate(sc: Scenario) -> None:
     """Move a pre-``.build/`` project's artifacts for this scenario and language into place
-    (``clips/<name>/[<lang>/]`` and ``out/<stem>.json``), once: nothing is copied or
-    deleted, and a legacy folder is removed only when it ends up empty. A language-less
-    scenario leaves the language folders under ``clips/<name>/`` for their own builds."""
+    (``clips/<name>/[<lang>/]`` and ``out/<stem>.json``), once. Resumable and idempotent:
+    a child whose destination exists stays where it is. Nothing is copied or deleted, and a
+    legacy folder is removed only when it ends up empty. A language-less scenario leaves
+    the language folders under ``clips/<name>/`` for their own builds. Says so on stderr
+    when it moves something; raises ``MigrationError`` when a move fails."""
     legacy = _legacy_clip_dir(sc)
-    if legacy.is_dir() and not clip_dir(sc).exists():
-        for child in sorted(legacy.iterdir()):
-            if child.name == "voice" and child.is_dir():
-                _move(child, voice_dir(sc))
-            elif child.is_dir() and not (sc.lang is not None or child.name == "render"):
-                continue  # another language's folder
-            else:
-                _move(child, clip_dir(sc) / child.name)
-        clip_dir(sc).mkdir(parents=True, exist_ok=True)
-        _rmdir_if_empty(legacy)
-        if sc.lang is not None:
-            _rmdir_if_empty(legacy.parent)
-        _rmdir_if_empty(sc.root / "clips" / sc.name)
-        _rmdir_if_empty(sc.root / "clips")
-    _move(sc.root / "out" / f"{_stem(sc)}.json", manifest_path(sc))
+    moved = False
+    try:
+        if legacy.is_dir():
+            try:
+                children = sorted(legacy.iterdir())
+            except FileNotFoundError:
+                children = []
+            for child in children:
+                if child.name == "voice" and child.is_dir():
+                    moved |= _move(child, voice_dir(sc))
+                elif child.is_dir() and not (sc.lang is not None or child.name == "render"):
+                    continue  # another language's folder
+                else:
+                    moved |= _move(child, clip_dir(sc) / child.name)
+            _rmdir_if_empty(legacy)
+            if sc.lang is not None:
+                _rmdir_if_empty(legacy.parent)
+            _rmdir_if_empty(sc.root / "clips" / sc.name)
+            _rmdir_if_empty(sc.root / "clips")
+        old_manifest = sc.root / "out" / f"{_stem(sc)}.json"
+        moved_manifest = _move(old_manifest, manifest_path(sc))
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        raise MigrationError(
+            f"cannot move {_display(sc, _legacy_clip_dir(sc))} to {_display(sc, build_dir(sc))}: "
+            f"{reason}; move it by hand") from exc
+    if moved or moved_manifest:
+        src = legacy if moved else old_manifest
+        print(f"annai: moved {_display(sc, src)} -> {_display(sc, build_dir(sc))}/ (new layout)",
+              file=sys.stderr)
+    if moved and old_manifest.exists() and manifest_path(sc).exists():
+        print(f"annai: {_display(sc, old_manifest)} left in place: "
+              f"{_display(sc, manifest_path(sc))} already exists", file=sys.stderr)
 
 
 def clip_path(sc: Scenario, scene: str) -> Path:

@@ -11,7 +11,7 @@ import typer
 
 from annai import voices as voice_lookup
 from annai.builder import BuildError, build, parse_size
-from annai.cache import output_paths, recorded, status
+from annai.cache import MigrationError, migrate, output_paths, recorded, status
 from annai.languages import canonical_tag, tag_slug
 from annai.models import Scenario, ScenarioError, load_scenario, scenario_languages
 from annai.recorder import RecordError, record_scene
@@ -136,6 +136,10 @@ def record(
             if index:
                 typer.echo("")
             typer.echo(_slug(sc))
+        try:
+            migrate(sc)
+        except MigrationError as exc:
+            raise _fail(str(exc), 1) from None
         failed = False
         for name in scenes or sc.ordered_scene_names():
             if not recorded(sc, name):
@@ -176,7 +180,10 @@ def status_cmd(scenario: ScenarioArg, lang: LangOpt = None) -> None:
         tts = effective_settings(sc).audio.tts
         if isinstance(tts, voice_lookup.TtsPreset) and tts.missing:  # status never downloads
             typer.echo(f"{pad}missing voice {tts.spec} (downloads on build)")
-        states = status(sc)
+        try:
+            states = status(sc)
+        except MigrationError as exc:
+            raise _fail(str(exc), 1) from None
         width = max(len(n) for n in states)
         state_width = max(len(s) for s in states.values())
         for name, state in states.items():
